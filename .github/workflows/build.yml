@@ -1,6 +1,6 @@
 name: Build e Release
 
-# - Todo push: roda os testes e gera o instalador como artefato (para testar).
+# Só Windows. Todo push: roda os testes e gera o instalador como artefato.
 # - Push na main com uma versão (prisma_rgb/__init__.py) que ainda não tem
 #   Release, ou tag "v1.2.3": publica a Release com o instalador, que é o
 #   que o app usa para se atualizar sozinho.
@@ -14,18 +14,7 @@ permissions:
   contents: write
 
 jobs:
-  test:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - run: pip install -e ".[dev]"
-      - run: pytest -q
-
   windows:
-    needs: test
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -54,7 +43,10 @@ jobs:
           Write-Host "Versão: $v"
 
       - name: Instalar dependências
-        run: pip install . pyinstaller
+        run: pip install ".[dev]" pyinstaller
+
+      - name: Testes
+        run: pytest -q
 
       # ---- Núcleo do OpenRGB embutido (C++) ----
       - name: Cache do núcleo do OpenRGB
