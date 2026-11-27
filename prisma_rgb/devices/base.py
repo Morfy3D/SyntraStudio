@@ -1,0 +1,74 @@
+"""Interface comum para todos os dispositivos."""
+
+from __future__ import annotations
+
+import threading
+from abc import ABC, abstractmethod
+from dataclasses import dataclass, field
+
+from ..color import RGB
+from ..transport import Transport
+
+
+@dataclass
+class Zone:
+    """Um conjunto de LEDs endereçáveis (teclado inteiro, canal ARGB...)."""
+
+    name: str
+    led_count: int
+    # Para zonas em matriz (teclado): (linhas, colunas). LED i = linha*cols + col.
+    matrix: tuple[int, int] | None = None
+    # Rótulo opcional de cada LED (ex.: nome da tecla).
+    labels: list[str] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class HardwareEffect:
+    """Efeito executado pelo próprio firmware do dispositivo."""
+
+    id: str
+    name: str
+    colors: int = 0  # quantas cores o efeito aceita (0, 1 ou 2)
+    has_speed: bool = False
+    has_direction: bool = False
+
+
+class Device(ABC):
+    kind: str = "device"
+
+    def __init__(self, transport: Transport, name: str, serial: str = "") -> None:
+        self.transport = transport
+        self.name = name
+        self.serial = serial
+        self.lock = threading.Lock()
+
+    @property
+    def id(self) -> str:
+        return f"{self.kind}:{self.serial or self.name}"
+
+    @property
+    @abstractmethod
+    def zones(self) -> list[Zone]: ...
+
+    @abstractmethod
+    def set_frame(self, frame: dict[int, list[RGB]]) -> None:
+        """Envia cores por LED. ``frame`` mapeia índice da zona -> lista de cores."""
+
+    def hardware_effects(self) -> list[HardwareEffect]:
+        return []
+
+    def apply_hardware_effect(
+        self,
+        effect_id: str,
+        colors: list[RGB] | None = None,
+        speed: int = 2,
+        direction: int = 1,
+    ) -> None:
+        raise NotImplementedError(f"{self.name} não suporta efeitos de hardware")
+
+    def set_brightness(self, value: float) -> bool:
+        """Brilho por hardware (0-1). Retorna False se não suportado."""
+        return False
+
+    def close(self) -> None:
+        self.transport.close()

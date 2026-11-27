@@ -1,1 +1,125 @@
-# prisma-rgb
+# Prisma RGB
+
+App para controlar o RGB dos seus periféricos, sem depender do Razer Synapse nem do software da Nollie.
+
+**Dispositivos suportados**
+
+| Dispositivo | Recursos |
+|---|---|
+| Razer BlackWidow V3 (também V3 Pro, TKL e Mini) | Cor por tecla (pintar), efeitos em software, efeitos de hardware (onda, espectro, respiração, reativo, starlight), brilho |
+| Controladoras ARGB Nollie (1, 8, 16, 32 canais, firmwares OS2/OS2.1, Nollie 8 Plus, Prism 8) | Cor por LED em cada porta, efeitos em software, sincronizados com o teclado |
+
+> Só o BlackWidow V3 com cabo (`1532:024E`) e as Nollie são o foco inicial. As outras variantes do V3 usam os mesmos parâmetros do OpenRGB, mas ainda não foram testadas no hardware.
+
+## Instalação
+
+Requer Python 3.10 ou mais novo.
+
+```bash
+git clone https://github.com/VelaSmart/prisma-rgb.git
+```
+
+```bash
+cd prisma-rgb
+```
+
+```bash
+python -m venv .venv
+```
+
+Ative o ambiente (`.venv\Scripts\activate` no Windows, `source .venv/bin/activate` no Linux/macOS) e instale:
+
+```bash
+pip install -e .
+```
+
+### Antes de usar
+
+* **Feche o Razer Synapse e o software da Nollie.** Eles disputam o acesso ao USB e sobrescrevem as cores.
+* **Linux:** instale as regras udev para não precisar de root:
+
+  ```bash
+  sudo cp packaging/linux/60-prisma-rgb.rules /etc/udev/rules.d/
+  ```
+
+  ```bash
+  sudo udevadm control --reload-rules && sudo udevadm trigger
+  ```
+
+  Se o driver `openrazer` estiver carregado, ele também disputa o teclado. Descarregue-o antes de usar.
+
+## Uso
+
+### Interface gráfica
+
+```bash
+prisma-rgb
+```
+
+* Escolha o dispositivo na lateral, o **Modo**, as cores, a velocidade e o brilho. As mudanças são aplicadas na hora e salvas sozinhas.
+* **Personalizado (pintar LEDs):** clique e arraste nas teclas da prévia para pintá-las com a cor 1.
+* **Nollie:** informe quantos LEDs existem em cada porta em *Portas ARGB* e clique em **Aplicar portas**. A controladora não detecta isso sozinha.
+* **Sincronizar todos os dispositivos:** o mesmo efeito em tudo, no mesmo ritmo.
+* Ao fechar a janela, o app continua na bandeja do sistema para manter os efeitos animados. Para sair, use **Sair** no menu da bandeja.
+* `prisma-rgb --minimized` inicia direto na bandeja (bom para colocar na inicialização do sistema).
+* `prisma-rgb --demo` abre com dispositivos simulados, para testar sem hardware.
+
+### Linha de comando
+
+```bash
+prisma-rgb-cli list
+```
+
+```bash
+prisma-rgb-cli nollie --leds 30,30,24
+```
+
+```bash
+prisma-rgb-cli set --mode sw:static --color "#ff0044"
+```
+
+```bash
+prisma-rgb-cli set --device razer --mode hw:wave
+```
+
+```bash
+prisma-rgb-cli set --mode sw:color_wave --color "#00ffcc" --color "#ff00aa" --speed 1.5
+```
+
+```bash
+prisma-rgb-cli run
+```
+
+Os modos `sw:*` são calculados pelo app; os animados exigem o app (ou `prisma-rgb-cli run`) rodando. Os modos `hw:*` ficam gravados no teclado e funcionam com o app fechado.
+
+## Como funciona
+
+```
+prisma_rgb/
+  devices/razer.py    protocolo Razer "extended matrix" (feature reports de 90 bytes, interface 3)
+  devices/nollie.py   protocolo Nollie (pacotes de 64 bytes "FS" ou 1024 bytes "HS")
+  devices/registry.py detecção via hidapi
+  effects.py          efeitos em software e loop a ~30 fps
+  manager.py          liga configuração, dispositivos e efeitos
+  config.py           configuração em JSON (%APPDATA%/prisma-rgb ou ~/.config/prisma-rgb)
+  gui/app.py          interface PySide6
+  cli.py              linha de comando
+```
+
+Os valores dos protocolos (IDs USB, comandos, mapas de canais) foram conferidos com o [OpenRazer](https://github.com/openrazer/openrazer) e o [OpenRGB](https://gitlab.com/CalcProgrammer1/OpenRGB). O código é próprio.
+
+### Adicionando um novo periférico
+
+Crie uma classe em `prisma_rgb/devices/` que herde de `Device`, implemente `zones` e `set_frame()` (e, se houver, `hardware_effects()`/`apply_hardware_effect()`), escreva uma função `match()` e registre-a em `registry.py`.
+
+## Testes
+
+```bash
+pip install -e ".[dev]"
+```
+
+```bash
+pytest
+```
+
+Os testes conferem byte a byte os pacotes enviados a cada dispositivo, usando um transporte USB falso.
