@@ -118,6 +118,19 @@ class NollieController(Device):
         return self._zones
 
     @property
+    def type_name(self) -> str:
+        return "Controladora ARGB"
+
+    def resizable_zones(self) -> list[tuple[int, int, int]]:
+        return [(i, 0, self.model.max_leds) for i in range(self.model.channels)]
+
+    def resize_zones(self, sizes: dict[int, int]) -> None:
+        counts = self.led_counts
+        for i, n in sizes.items():
+            counts[i] = n
+        self.configure(counts)
+
+    @property
     def led_counts(self) -> list[int]:
         return [z.led_count for z in self._zones]
 

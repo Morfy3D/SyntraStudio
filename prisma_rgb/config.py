@@ -34,7 +34,13 @@ class Config:
     sync_all: bool = False
     check_updates: bool = True
     skipped_version: str = ""
-    nollie_led_counts: dict[str, list[int]] = field(default_factory=dict)
+    # LEDs por zona/porta de dispositivos configuráveis (Nollie, headers ARGB do OpenRGB)
+    zone_sizes: dict[str, list[int]] = field(default_factory=dict)
+    openrgb_enabled: bool = True
+    openrgb_host: str = "127.0.0.1"
+    openrgb_port: int = 6742
+    # Se um dispositivo aparecer pelo driver próprio e pelo OpenRGB, qual usar
+    prefer_openrgb: bool = False
     devices: dict[str, DeviceSettings] = field(default_factory=dict)
     global_settings: DeviceSettings = field(default_factory=DeviceSettings)
 
@@ -52,7 +58,12 @@ class Config:
             sync_all=bool(raw.get("sync_all", False)),
             check_updates=bool(raw.get("check_updates", True)),
             skipped_version=str(raw.get("skipped_version", "")),
-            nollie_led_counts={k: [int(x) for x in v] for k, v in raw.get("nollie_led_counts", {}).items()},
+            zone_sizes={k: [int(x) for x in v]
+                        for k, v in {**raw.get("nollie_led_counts", {}), **raw.get("zone_sizes", {})}.items()},
+            openrgb_enabled=bool(raw.get("openrgb_enabled", True)),
+            openrgb_host=str(raw.get("openrgb_host", "127.0.0.1")),
+            openrgb_port=int(raw.get("openrgb_port", 6742)),
+            prefer_openrgb=bool(raw.get("prefer_openrgb", False)),
             devices={k: ds(v) for k, v in raw.get("devices", {}).items()},
             global_settings=ds(raw.get("global_settings", {})),
         )

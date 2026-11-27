@@ -41,6 +41,7 @@ from ..color import RGB
 from ..config import config_dir
 from ..devices.base import Device, Zone
 from ..devices.nollie import NollieController
+from ..devices.openrgb import OpenRGBDevice
 from ..effects import EFFECTS_BY_ID, EffectState, render
 from ..manager import Manager, mode_options
 from .update_ui import UpdateController
@@ -91,6 +92,22 @@ def app_icon() -> QIcon:
         p.drawEllipse(QRectF(8 + i * 12, 14 + (i % 2) * 8, 28, 28))
     p.end()
     return QIcon(pm)
+
+
+def approximate_effect(name: str, has_colors: bool) -> str:
+    """Efeito em software parecido com um modo de hardware, só para a prévia."""
+    n = name.lower()
+    for keys, eff in (
+        (("off", "deslig"), "off"),
+        (("breath", "respira", "pulse"), "breathing"),
+        (("star", "twinkle", "sparkle"), "starlight"),
+        (("spectrum", "cycle", "ciclo", "espectro"), "spectrum"),
+        (("wave", "onda", "rainbow", "arco", "marquee", "chase"), "rainbow"),
+        (("static", "estático", "direct", "reativo", "reactive"), "static"),
+    ):
+        if any(k in n for k in keys):
+            return eff
+    return "static" if has_colors else "rainbow"
 
 
 class ColorButton(QPushButton):
@@ -203,7 +220,8 @@ class DevicePanel(QWidget):
 
         title = QLabel(device.name)
         title.setObjectName("title")
-        sub = QLabel(device.id)
+        via = " · via OpenRGB" if isinstance(device, OpenRGBDevice) else ""
+        sub = QLabel(f"{device.type_name}{via}")
         sub.setObjectName("subtitle")
         root.addWidget(title)
         root.addWidget(sub)
@@ -244,7 +262,8 @@ class DevicePanel(QWidget):
         self.brightness.setRange(0, 100)
         self.brightness.setValue(round(s.brightness * 100))
         self.brightness.valueChanged.connect(self._changed)
-        form.addRow("Brilho", self.brightness)
+        self.brightness_label = QLabel("Brilho")
+        form.addRow(self.brightness_label, self.brightness)
 
         self.direction = QComboBox()
         self.direction.addItem("Esquerda → direita", 1)
@@ -288,28 +307,32 @@ class DevicePanel(QWidget):
             row.addStretch()
             prev.addLayout(row)
 
-        # --- Portas da Nollie ---
-        if isinstance(device, NollieController):
-            ports = self._card(root, "PORTAS ARGB")
-            info = QLabel(
-                "A Nollie não detecta quantos LEDs estão ligados. Informe a quantidade em cada porta "
-                f"(máx. {device.model.max_leds})."
+        # --- Zonas configuráveis (portas da Nollie, headers ARGB via OpenRGB) ---
+        resizable = device.resizable_zones()
+        if resizable:
+            ports = self._card(root, "PORTAS ARGB" if isinstance(device, NollieController) else "ZONAS CONFIGURÁVEIS")
+            text = (
+                "A Nollie não detecta quantos LEDs estão ligados. Informe a quantidade em cada porta."
+                if isinstance(device, NollieController)
+                else "Informe quantos LEDs estão ligados em cada conector ARGB (ex.: fitas e fans)."
             )
+            info = QLabel(text)
             info.setObjectName("subtitle")
             info.setWordWrap(True)
             ports.addWidget(info)
             grid = QGridLayout()
-            self.port_spins: list[QSpinBox] = []
-            for i, zone in enumerate(device.zones):
+            self.port_spins: list[tuple[int, QSpinBox]] = []
+            for n, (zi, lo, hi) in enumerate(resizable):
                 sp = QSpinBox()
-                sp.setRange(0, device.model.max_leds)
-                sp.setValue(zone.led_count)
-                self.port_spins.append(sp)
-                r, c = divmod(i, 4)
-                grid.addWidget(QLabel(zone.name), r, c * 2)
+                sp.setRange(lo, hi)
+                sp.setValue(device.zones[zi].led_count)
+                sp.setToolTip(f"{lo} a {hi} LEDs")
+                self.port_spins.append((zi, sp))
+                r, c = divmod(n, 4 if len(resizable) > 2 else 2)
+                grid.addWidget(QLabel(device.zones[zi].name), r, c * 2)
                 grid.addWidget(sp, r, c * 2 + 1)
             ports.addLayout(grid)
-            apply_btn = QPushButton("Aplicar portas")
+            apply_btn = QPushButton("Aplicar")
             apply_btn.setObjectName("primary")
             apply_btn.clicked.connect(self._apply_ports)
             ports.addWidget(apply_btn, alignment=Qt.AlignLeft)
@@ -331,19 +354,27 @@ class DevicePanel(QWidget):
         return lay
 
     # -- estado ------------------------------------------------------------
+    def _hw_effect(self):
+        mid = self.mode.currentData() or "sw:static"
+        kind, _, eff = mid.partition(":")
+        return {e.id: e for e in self.device.hardware_effects()}.get(eff) if kind == "hw" else None
+
     def _mode_info(self) -> tuple[str, str, int, bool, bool]:
         """(tipo, efeito, nº de cores, tem velocidade, tem direção)"""
         mid = self.mode.currentData() or "sw:static"
         kind, _, eff = mid.partition(":")
-        if kind == "hw":
-            hw = {e.id: e for e in self.device.hardware_effects()}.get(eff)
-            if hw:
-                return kind, eff, hw.colors, hw.has_speed, hw.has_direction
+        hw = self._hw_effect()
+        if hw:
+            return kind, eff, hw.colors, hw.has_speed, hw.has_direction
         info = EFFECTS_BY_ID.get(eff)
         return kind, eff, (info.colors if info else 1), bool(info and info.animated), False
 
     def _update_visibility(self) -> None:
         kind, eff, ncolors, has_speed, has_dir = self._mode_info()
+        hw = self._hw_effect()
+        show_brightness = hw is None or hw.has_brightness
+        self.brightness.setVisible(show_brightness)
+        self.brightness_label.setVisible(show_brightness)
         for i, b in enumerate(self.color_btns):
             b.setVisible(i < ncolors)
         self.colors_label.setVisible(ncolors > 0)
@@ -397,8 +428,12 @@ class DevicePanel(QWidget):
         self.window.apply_device(self.device)
 
     def _apply_ports(self) -> None:
-        counts = [sp.value() for sp in self.port_spins]
-        self.manager.configure_nollie(self.device, counts)
+        sizes = {zi: sp.value() for zi, sp in self.port_spins}
+        try:
+            self.manager.resize_zones(self.device, sizes)
+        except Exception as exc:
+            QMessageBox.warning(self, "Prisma RGB", f"Não foi possível alterar as zonas: {exc}")
+            return
         self.manager.save()
         self.window.rebuild_panel()
 
@@ -410,10 +445,9 @@ class DevicePanel(QWidget):
         for v in self.views:
             zi = v.property("zone_idx")
             if kind == "hw":
-                # não temos como ler o efeito do firmware; mostra uma aproximação
-                approx = {"static": "static", "breathing": "breathing", "spectrum": "spectrum", "wave": "rainbow",
-                          "starlight": "starlight", "reactive": "static", "breathing_random": "spectrum"}.get(eff, "off")
-                eff_sw = approx
+                # não dá para ler o efeito do firmware; mostra uma aproximação pelo nome
+                hw = self._hw_effect()
+                eff_sw = approximate_effect(hw.name if hw else eff, bool(hw and hw.colors))
             else:
                 eff_sw = eff
             custom = [RGB.from_hex(c) for c in s.custom] if eff_sw == "custom" else None
@@ -461,6 +495,15 @@ class MainWindow(QMainWindow):
         scan = QPushButton("Procurar dispositivos")
         scan.clicked.connect(self.scan)
         side.addWidget(scan)
+        orgb_row = QHBoxLayout()
+        self.openrgb_label = QLabel()
+        self.openrgb_label.setObjectName("subtitle")
+        self.openrgb_label.setWordWrap(False)
+        orgb_btn = QPushButton("OpenRGB…")
+        orgb_btn.clicked.connect(self._openrgb_settings)
+        orgb_row.addWidget(self.openrgb_label, 1)
+        orgb_row.addWidget(orgb_btn)
+        side.addLayout(orgb_row)
         bottom = QHBoxLayout()
         self.version_label = QLabel(f"v{__version__}")
         self.version_label.setObjectName("subtitle")
@@ -489,31 +532,72 @@ class MainWindow(QMainWindow):
         self._errors = QTimer(self, interval=1000)
         self._errors.timeout.connect(self._show_errors)
         self._errors.start()
+        # OpenRGB: rescaneia se a lista dele mudar ou se ele for aberto depois do Prisma
+        self._openrgb_timer = QTimer(self, interval=5000)
+        self._openrgb_timer.timeout.connect(self._watch_openrgb)
+        self._openrgb_timer.start()
 
         self.updates = UpdateController(self, manager.config, manager.save, self.quit)
         self._setup_tray()
 
     # -- dispositivos ------------------------------------------------------
     def scan(self) -> None:
+        current = self.current_device()
+        current_id = current.id if current else None
         if self.demo:
             from .demo import demo_devices
 
-            self.manager.devices = demo_devices(self.manager.config)
+            self.manager.scan(native=demo_devices(self.manager.config))
         else:
             self.manager.scan()
         self.list.clear()
         for d in self.manager.devices:
-            kind = "Teclado" if d.zones and d.zones[0].matrix else "Controladora ARGB"
-            item = QListWidgetItem(f"{d.name}\n{kind}")
+            via = " · OpenRGB" if isinstance(d, OpenRGBDevice) else ""
+            item = QListWidgetItem(f"{d.name}\n{d.type_name}{via}")
             self.list.addItem(item)
+        self._update_openrgb_label()
         log.info("dispositivos: %s", [d.name for d in self.manager.devices] or "nenhum")
         self.manager.apply_all()
         if self.manager.devices:
-            self.list.setCurrentRow(0)
+            ids = [d.id for d in self.manager.devices]
+            self.list.setCurrentRow(ids.index(current_id) if current_id in ids else 0)
             self.statusBar().showMessage(f"{len(self.manager.devices)} dispositivo(s) encontrado(s)", 5000)
         else:
             self.rebuild_panel()
             self.statusBar().showMessage("Nenhum dispositivo encontrado", 5000)
+
+    # -- OpenRGB -------------------------------------------------------------
+    def _update_openrgb_label(self) -> None:
+        status = self.manager.openrgb_status
+        color = "#3ddc84" if status.startswith("conectado") else "#8c8ca3"
+        self.openrgb_label.setText(f"<span style='color:{color}'>●</span> OpenRGB {status}")
+
+    def _watch_openrgb(self) -> None:
+        cfg = self.manager.config
+        if not cfg.openrgb_enabled:
+            return
+        if self.manager.openrgb_list_changed():
+            log.info("lista do OpenRGB mudou; procurando dispositivos de novo")
+            self.scan()
+            return
+        if self.manager.openrgb is None or not self.manager.openrgb.connected:
+            import socket
+
+            try:
+                with socket.create_connection((cfg.openrgb_host, cfg.openrgb_port), timeout=0.2):
+                    pass
+            except OSError:
+                return
+            log.info("OpenRGB apareceu; procurando dispositivos")
+            self.scan()
+
+    def _openrgb_settings(self) -> None:
+        from .openrgb_dialog import OpenRGBDialog
+
+        dlg = OpenRGBDialog(self, self.manager.config)
+        if dlg.exec():
+            self.manager.save()
+            self.scan()
 
     def current_device(self) -> Device | None:
         row = self.list.currentRow()
@@ -690,8 +774,15 @@ def main(argv: list[str] | None = None) -> int:
     if not args.demo and _notify_running_instance():
         return 0
 
+    demo_server = None
     if args.demo:
+        from ..devices.openrgb_fake import FakeOpenRGBServer
+
         manager = Manager(config_path=config_dir() / "demo.json")
+        demo_server = FakeOpenRGBServer()  # simula o OpenRGB com alguns dispositivos
+        manager.config.openrgb_enabled = True
+        manager.config.openrgb_host = "127.0.0.1"
+        manager.config.openrgb_port = demo_server.port
     else:
         manager = Manager()
     win = MainWindow(manager, demo=args.demo)

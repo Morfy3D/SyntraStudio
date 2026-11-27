@@ -4,7 +4,7 @@ Exemplos:
     prisma-rgb-cli list
     prisma-rgb-cli set --mode sw:static --color "#ff0000"
     prisma-rgb-cli set --device razer --mode hw:wave
-    prisma-rgb-cli nollie --leds 30,30,0,0,0,0,0,0
+    prisma-rgb-cli zones --device nollie --leds 30,30,0,0,0,0,0,0
     prisma-rgb-cli run            # mantém efeitos animados rodando
 """
 
@@ -41,9 +41,9 @@ def main(argv: list[str] | None = None) -> int:
     ps.add_argument("--brightness", type=float, help="0.0 a 1.0")
     ps.add_argument("--no-run", action="store_true", help="não fica rodando após aplicar")
 
-    pn = sub.add_parser("nollie", help="define LEDs por porta de uma Nollie")
+    pn = sub.add_parser("zones", aliases=["nollie"], help="define LEDs por porta/zona (Nollie, headers ARGB)")
     pn.add_argument("--device", help="filtro por nome/id")
-    pn.add_argument("--leds", required=True, help="lista separada por vírgula, ex.: 30,30,24")
+    pn.add_argument("--leds", required=True, help="lista separada por vírgula, na ordem das zonas configuráveis")
 
     sub.add_parser("run", help="aplica a configuração salva e mantém os efeitos rodando")
 
@@ -54,28 +54,28 @@ def main(argv: list[str] | None = None) -> int:
     m.scan()
 
     if args.cmd == "list":
+        print(f"OpenRGB: {m.openrgb_status}")
         if not m.devices:
             print("Nenhum dispositivo suportado encontrado.")
             return 1
         for d in m.devices:
-            print(f"{d.id}  —  {d.name}")
+            print(f"{d.id}  —  {d.name} [{d.type_name}]")
             for zi, z in enumerate(d.zones):
                 if z.led_count:
                     print(f"    zona {zi}: {z.name} ({z.led_count} LEDs)")
             print("    modos: " + ", ".join(mid for mid, _ in mode_options(d)))
         return 0
 
-    if args.cmd == "nollie":
-        from .devices.nollie import NollieController
-
-        targets = [d for d in _select(m, args.device) if isinstance(d, NollieController)]
+    if args.cmd in ("zones", "nollie"):
+        targets = [d for d in _select(m, args.device) if d.resizable_zones()]
         if not targets:
-            print("Nenhuma Nollie encontrada.", file=sys.stderr)
+            print("Nenhum dispositivo com zonas configuráveis encontrado.", file=sys.stderr)
             return 1
         counts = [int(x) for x in args.leds.split(",") if x.strip()]
         for d in targets:
-            m.configure_nollie(d, counts)
-            print(f"{d.name}: {d.led_counts}")
+            zones = d.resizable_zones()
+            m.resize_zones(d, {zi: n for (zi, _lo, _hi), n in zip(zones, counts)})
+            print(f"{d.name}: " + ", ".join(f"{d.zones[zi].name}={d.zones[zi].led_count}" for zi, *_ in zones))
         m.save()
         m.engine.tick()
         return 0

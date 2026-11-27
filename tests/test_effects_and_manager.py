@@ -41,8 +41,8 @@ def test_detect_and_apply(tmp_path):
         transports[info.path] = FakeTransport()
         return transports[info.path]
 
-    cfg = Config(nollie_led_counts={"nollie:NL1": [10, 0, 0, 0, 0, 0, 0, 0]})
-    devs = registry.detect_devices(_infos(), opener, cfg.nollie_led_counts)
+    cfg = Config(zone_sizes={"nollie:NL1": [10, 0, 0, 0, 0, 0, 0, 0]})
+    devs = registry.detect_devices(_infos(), opener, cfg.zone_sizes)
     assert [d.name for d in devs] == ["Razer BlackWidow V3", "Nollie 8CH"]
     assert devs[1].led_counts[0] == 10
 
@@ -61,7 +61,7 @@ def test_detect_and_apply(tmp_path):
     m.save()
     loaded = Config.load(tmp_path / "c.json")
     assert loaded.devices["razer:KB1"].mode == "hw:wave"
-    assert loaded.nollie_led_counts["nollie:NL1"][0] == 10
+    assert loaded.zone_sizes["nollie:NL1"][0] == 10
 
 
 def test_static_not_resent_every_tick(tmp_path):

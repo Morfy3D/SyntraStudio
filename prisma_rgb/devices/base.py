@@ -31,6 +31,7 @@ class HardwareEffect:
     colors: int = 0  # quantas cores o efeito aceita (0, 1 ou 2)
     has_speed: bool = False
     has_direction: bool = False
+    has_brightness: bool = True
 
 
 class Device(ABC):
@@ -41,6 +42,8 @@ class Device(ABC):
         self.name = name
         self.serial = serial
         self.lock = threading.Lock()
+        self.usb_ids: tuple[int, int] | None = None  # (vid, pid) quando conhecido
+        self.location: str = ""                       # caminho HID quando conhecido
 
     @property
     def id(self) -> str:
@@ -65,6 +68,20 @@ class Device(ABC):
         direction: int = 1,
     ) -> None:
         raise NotImplementedError(f"{self.name} não suporta efeitos de hardware")
+
+    @property
+    def type_name(self) -> str:
+        return "Teclado" if self.zones and self.zones[0].matrix else "Dispositivo"
+
+    def resizable_zones(self) -> list[tuple[int, int, int]]:
+        """Zonas cujo nº de LEDs o usuário define: (índice, mínimo, máximo)."""
+        return []
+
+    def resize_zones(self, sizes: dict[int, int]) -> None:
+        raise NotImplementedError
+
+    def on_software_mode(self) -> None:
+        """Chamado quando o app passa a controlar os LEDs diretamente."""
 
     def set_brightness(self, value: float) -> bool:
         """Brilho por hardware (0-1). Retorna False se não suportado."""

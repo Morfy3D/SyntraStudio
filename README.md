@@ -9,6 +9,8 @@ App para controlar o RGB dos seus periféricos, sem depender do Razer Synapse ne
 | Razer BlackWidow V3 (também V3 Pro, TKL e Mini) | Cor por tecla (pintar), efeitos em software, efeitos de hardware (onda, espectro, respiração, reativo, starlight), brilho |
 | Controladoras ARGB Nollie (1, 8, 16, 32 canais, firmwares OS2/OS2.1, Nollie 8 Plus, Prism 8) | Cor por LED em cada porta, efeitos em software, sincronizados com o teclado |
 
+**E todo o resto que o OpenRGB reconhece.** Se o [OpenRGB](https://openrgb.org) estiver aberto com o *SDK Server* ligado, o Prisma RGB se conecta a ele e passa a mostrar e controlar também placa-mãe, memórias, placa de vídeo, mouse, headset, fans etc., com os mesmos efeitos e a mesma sincronização. Veja [Integração com o OpenRGB](#integração-com-o-openrgb).
+
 > Só o BlackWidow V3 com cabo (`1532:024E`) e as Nollie são o foco inicial. As outras variantes do V3 usam os mesmos parâmetros do OpenRGB, mas ainda não foram testadas no hardware.
 
 ## Download (Windows)
@@ -103,12 +105,24 @@ prisma-rgb-cli run
 
 Os modos `sw:*` são calculados pelo app; os animados exigem o app (ou `prisma-rgb-cli run`) rodando. Os modos `hw:*` ficam gravados no teclado e funcionam com o app fechado.
 
+## Integração com o OpenRGB
+
+1. Instale o [OpenRGB](https://openrgb.org) (versão 0.9 ou mais nova).
+2. No OpenRGB, abra a aba **SDK Server** e clique em **Start Server**. Para não precisar repetir, em *Settings → General* marque *Start at login*, *Start minimized* e *Start server*.
+3. Pronto: o Prisma RGB conecta sozinho, mesmo se o OpenRGB for aberto depois. O status aparece na lateral, embaixo de *Procurar dispositivos*.
+
+* Os dispositivos aparecem na lista marcados com **OpenRGB**. Todos os efeitos do app funcionam neles, e os modos próprios de cada aparelho aparecem no seletor como *(OpenRGB)*.
+* Conectores ARGB da placa-mãe começam com 0 LEDs no OpenRGB. Informe a quantidade em **Zonas configuráveis**; o Prisma RGB guarda e reaplica sempre que conectar.
+* Se o teclado Razer ou a Nollie aparecerem pelos dois caminhos, o app usa o **driver próprio** e ignora a cópia do OpenRGB. Se preferir o contrário (por exemplo, se o driver próprio não funcionar com o seu aparelho), marque a opção no botão **OpenRGB…**.
+* Sem o OpenRGB, o app continua funcionando normalmente com os drivers próprios.
+
 ## Como funciona
 
 ```
 prisma_rgb/
   devices/razer.py    protocolo Razer "extended matrix" (feature reports de 90 bytes, interface 3)
   devices/nollie.py   protocolo Nollie (pacotes de 64 bytes "FS" ou 1024 bytes "HS")
+  devices/openrgb.py   cliente do SDK do OpenRGB (protocolo de rede, porta 6742)
   devices/registry.py detecção via hidapi
   effects.py          efeitos em software e loop a ~30 fps
   manager.py          liga configuração, dispositivos e efeitos

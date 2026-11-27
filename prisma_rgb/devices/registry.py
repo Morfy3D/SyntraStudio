@@ -17,15 +17,15 @@ TransportFactory = Callable[[HidInfo], Transport]
 def detect_devices(
     infos: list[HidInfo] | None = None,
     open_transport: TransportFactory | None = None,
-    nollie_led_counts: dict[str, list[int]] | None = None,
+    zone_sizes: dict[str, list[int]] | None = None,
 ) -> list[Device]:
-    """Procura teclados Razer e controladoras Nollie suportados.
+    """Procura (pelos drivers próprios) teclados Razer e controladoras Nollie.
 
-    ``nollie_led_counts`` mapeia o id do dispositivo -> LEDs por porta (vem da configuração).
+    ``zone_sizes`` mapeia o id do dispositivo -> LEDs por porta (vem da configuração).
     """
     infos = enumerate_hid() if infos is None else infos
     open_transport = open_transport or (lambda info: HidTransport(info.path))
-    nollie_led_counts = nollie_led_counts or {}
+    zone_sizes = zone_sizes or {}
     devices: list[Device] = []
     seen: set[tuple[int, int, str, bytes]] = set()
 
@@ -44,8 +44,11 @@ def detect_devices(
             log.warning("não foi possível abrir %s: %s", info.product_string or hex(info.product_id), exc)
             continue
         if rz:
-            devices.append(razer.RazerKeyboard(transport, rz, info.serial_number))
+            dev: Device = razer.RazerKeyboard(transport, rz, info.serial_number)
         else:
             dev_id = f"nollie:{info.serial_number or nl.name}"
-            devices.append(nollie.NollieController(transport, nl, info.serial_number, nollie_led_counts.get(dev_id)))
+            dev = nollie.NollieController(transport, nl, info.serial_number, zone_sizes.get(dev_id))
+        dev.usb_ids = (info.vendor_id, info.product_id)
+        dev.location = info.path.decode(errors="replace") if isinstance(info.path, bytes) else str(info.path)
+        devices.append(dev)
     return devices
