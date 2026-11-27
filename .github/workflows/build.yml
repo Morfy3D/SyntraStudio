@@ -54,7 +54,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: native/out
-          key: orgb-win64-${{ hashFiles('native/CMakeLists.txt', 'native/bridge/**', 'native/fetch_openrgb.py') }}
+          key: orgb-win64-rwdi-${{ hashFiles('native/CMakeLists.txt', 'native/bridge/**', 'native/fetch_openrgb.py') }}
 
       - name: Compilar núcleo do OpenRGB
         if: steps.orgb-cache.outputs.cache-hit != 'true'
@@ -63,11 +63,12 @@ jobs:
           python native/fetch_openrgb.py
           cmake -S native -B native/build -A x64
           if ($LASTEXITCODE -ne 0) { throw "falha ao configurar o CMake" }
-          cmake --build native/build --config Release --parallel
+          cmake --build native/build --config RelWithDebInfo --parallel
           if ($LASTEXITCODE -ne 0) { throw "falha ao compilar o OpenRGB" }
           $dep = "native/third_party/OpenRGB/dependencies"
           New-Item -ItemType Directory -Force native/out/modules | Out-Null
-          Copy-Item native/build/Release/prisma_openrgb.dll native/out/
+          Copy-Item native/build/RelWithDebInfo/prisma_openrgb.dll native/out/
+          Copy-Item native/build/RelWithDebInfo/prisma_openrgb.pdb native/out/
           Copy-Item "$dep/libusb-1.0.27/VS2019/MS64/dll/libusb-1.0.dll" native/out/
           Copy-Item "$dep/hidapi-hotplug-win/x64/hidapi-hotplug.dll" native/out/
           Copy-Item "$dep/PawnIO/PawnIOLib.dll" native/out/
@@ -81,6 +82,24 @@ jobs:
         with:
           path: native/out
           key: ${{ steps.orgb-cache.outputs.cache-primary-key }}
+
+      - name: Diagnóstico de carregamento da DLL
+        shell: pwsh
+        run: |
+          $env:PATH = "$env:GITHUB_WORKSPACE\native\out;$env:PATH"
+          $py = "import ctypes, os, sys; print('load', flush=True); ctypes.CDLL(r'$env:GITHUB_WORKSPACE\native\out\prisma_openrgb.dll'); print('carregou', flush=True)"
+          $p = Start-Process python -ArgumentList "-c", "`"$py`"" -PassThru -NoNewWindow -RedirectStandardOutput diag_out.txt -RedirectStandardError diag_err.txt
+          $exited = $p.WaitForExit(30000)
+          Get-Content diag_out.txt, diag_err.txt
+          if ($exited) { Write-Host "DLL carregou normalmente (código $($p.ExitCode))"; exit 0 }
+          Write-Host "TRAVOU ao carregar; pilhas das threads:"
+          $cdb = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (!$cdb) { $cdb = Get-ChildItem -Recurse "C:\Program Files (x86)\Windows Kits" -Filter cdb.exe -ErrorAction SilentlyContinue | Where-Object { $_.FullName -match 'x64' } | Select-Object -First 1 }
+          if ($cdb) {
+            & $cdb.FullName -p $p.Id -pv -y "srv*C:\symbols*https://msdl.microsoft.com/download/symbols;$env:GITHUB_WORKSPACE\native\out" -c ".reload; !locks; ~*kn 60; qd"
+          } else { Write-Host "cdb não encontrado" }
+          Stop-Process -Id $p.Id -Force
+          exit 0
 
       - name: Testar núcleo do OpenRGB (dispositivos de depuração)
         shell: pwsh
