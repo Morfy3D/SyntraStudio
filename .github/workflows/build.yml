@@ -1,0 +1,90 @@
+name: Build e Release
+
+# - Todo push: roda os testes e gera o instalador como artefato (para testar).
+# - Tag "v1.2.3": além disso publica uma Release com o instalador, que é
+#   o que o app usa para se atualizar sozinho.
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -e ".[dev]"
+      - run: pytest -q
+
+  windows:
+    needs: test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Definir versão
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_REF_TYPE -eq 'tag') {
+            $v = $env:GITHUB_REF_NAME.TrimStart('v')
+          } else {
+            $base = (Select-String -Path prisma_rgb/__init__.py -Pattern '__version__ = "(.+)"').Matches[0].Groups[1].Value
+            $v = "$base.dev$env:GITHUB_RUN_NUMBER"
+          }
+          "VERSION=$v" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          (Get-Content prisma_rgb/__init__.py) -replace '__version__ = ".*"', "__version__ = `"$v`"" | Set-Content prisma_rgb/__init__.py
+          Write-Host "Versão: $v"
+
+      - name: Instalar dependências
+        run: pip install . pyinstaller
+
+      - name: Gerar executável
+        shell: pwsh
+        run: |
+          python packaging/windows/make_version_info.py $env:VERSION
+          pyinstaller --noconfirm --log-level WARN packaging/windows/prisma-rgb.spec
+          if (!(Test-Path dist/PrismaRGB/PrismaRGB.exe)) { throw "PrismaRGB.exe não foi gerado" }
+
+      - name: Testar executável (modo demo)
+        shell: pwsh
+        run: |
+          $p = Start-Process dist/PrismaRGB/PrismaRGB.exe -ArgumentList "--demo" -PassThru
+          Start-Sleep -Seconds 12
+          if ($p.HasExited) { throw "o app fechou sozinho (código $($p.ExitCode))" }
+          Stop-Process -Id $p.Id -Force
+          $log = Join-Path $env:APPDATA "prisma-rgb/prisma-rgb.log"
+          Get-Content $log
+          if (!(Select-String -Path $log -Pattern "Razer BlackWidow V3" -Quiet)) { throw "o app não iniciou corretamente" }
+
+      - name: Gerar instalador
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (!(Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+          }
+          & $iscc /Q "/DAppVersion=$env:VERSION" packaging\windows\installer.iss
+          if ($LASTEXITCODE -ne 0) { throw "falha no Inno Setup" }
+          Get-ChildItem dist/*.exe
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PrismaRGB-Setup-${{ env.VERSION }}
+          path: dist/PrismaRGB-Setup-*.exe
+
+      - name: Publicar release
+        if: github.ref_type == 'tag'
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/PrismaRGB-Setup-*.exe
+          generate_release_notes: true

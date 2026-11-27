@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import argparse
 import logging
+import logging.handlers
 import sys
 import time
+from pathlib import Path
 
 from PySide6.QtCore import QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtGui import QAction, QColor, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
@@ -33,11 +36,19 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .. import __version__, autostart
 from ..color import RGB
+from ..config import config_dir
 from ..devices.base import Device, Zone
 from ..devices.nollie import NollieController
 from ..effects import EFFECTS_BY_ID, EffectState, render
 from ..manager import Manager, mode_options
+from .update_ui import UpdateController
+
+log = logging.getLogger("prisma_rgb")
+
+ICON_PATH = Path(__file__).resolve().parent.parent / "assets" / "icon.png"
+INSTANCE_KEY = "prisma-rgb-single-instance"
 
 STYLE = """
 * { font-family: 'Segoe UI', 'Inter', 'Noto Sans', sans-serif; font-size: 13px; color: #e6e6ef; }
@@ -68,6 +79,8 @@ def qcolor(c: RGB) -> QColor:
 
 
 def app_icon() -> QIcon:
+    if ICON_PATH.exists():
+        return QIcon(str(ICON_PATH))
     pm = QPixmap(64, 64)
     pm.fill(Qt.transparent)
     p = QPainter(pm)
@@ -428,9 +441,15 @@ class MainWindow(QMainWindow):
         lay.setSpacing(16)
 
         side = QVBoxLayout()
+        brand_row = QHBoxLayout()
+        logo = QLabel()
+        logo.setPixmap(app_icon().pixmap(32, 32))
         brand = QLabel("Prisma RGB")
         brand.setObjectName("title")
-        side.addWidget(brand)
+        brand_row.addWidget(logo)
+        brand_row.addWidget(brand)
+        brand_row.addStretch()
+        side.addLayout(brand_row)
         self.list = QListWidget()
         self.list.setFixedWidth(260)
         self.list.currentRowChanged.connect(lambda _: self.rebuild_panel())
@@ -442,6 +461,15 @@ class MainWindow(QMainWindow):
         scan = QPushButton("Procurar dispositivos")
         scan.clicked.connect(self.scan)
         side.addWidget(scan)
+        bottom = QHBoxLayout()
+        self.version_label = QLabel(f"v{__version__}")
+        self.version_label.setObjectName("subtitle")
+        upd = QPushButton("Verificar atualizações")
+        upd.clicked.connect(lambda: self.updates.check(silent=False))
+        bottom.addWidget(self.version_label)
+        bottom.addStretch()
+        bottom.addWidget(upd)
+        side.addLayout(bottom)
         lay.addLayout(side)
 
         self.scroll = QScrollArea()
@@ -462,6 +490,7 @@ class MainWindow(QMainWindow):
         self._errors.timeout.connect(self._show_errors)
         self._errors.start()
 
+        self.updates = UpdateController(self, manager.config, manager.save, self.quit)
         self._setup_tray()
 
     # -- dispositivos ------------------------------------------------------
@@ -477,6 +506,7 @@ class MainWindow(QMainWindow):
             kind = "Teclado" if d.zones and d.zones[0].matrix else "Controladora ARGB"
             item = QListWidgetItem(f"{d.name}\n{kind}")
             self.list.addItem(item)
+        log.info("dispositivos: %s", [d.name for d in self.manager.devices] or "nenhum")
         self.manager.apply_all()
         if self.manager.devices:
             self.list.setCurrentRow(0)
@@ -554,10 +584,30 @@ class MainWindow(QMainWindow):
         quit_ = QAction("Sair", self)
         quit_.triggered.connect(self.quit)
         menu.addAction(show)
+        menu.addSeparator()
+        if autostart.supported():
+            auto = QAction("Iniciar com o Windows", self, checkable=True)
+            auto.setChecked(autostart.is_enabled())
+            auto.toggled.connect(self._toggle_autostart)
+            menu.addAction(auto)
+        check = QAction("Verificar atualizações", self)
+        check.triggered.connect(lambda: self.updates.check(silent=False))
+        menu.addAction(check)
+        about = QAction(f"Prisma RGB v{__version__}", self)
+        about.setEnabled(False)
+        menu.addAction(about)
+        menu.addSeparator()
         menu.addAction(quit_)
+        self._tray_menu = menu
         self.tray.setContextMenu(menu)
         self.tray.activated.connect(lambda r: self._show() if r == QSystemTrayIcon.Trigger else None)
         self.tray.show()
+
+    def _toggle_autostart(self, on: bool) -> None:
+        try:
+            autostart.set_enabled(on)
+        except OSError as exc:
+            QMessageBox.warning(self, "Prisma RGB", f"Não foi possível alterar a inicialização: {exc}")
 
     def _show(self) -> None:
         self.showNormal()
@@ -580,22 +630,67 @@ class MainWindow(QMainWindow):
         QApplication.quit()
 
 
+def _setup_logging(verbose: bool) -> None:
+    level = logging.DEBUG if verbose else logging.INFO
+    handlers: list[logging.Handler] = []
+    if sys.stderr is not None:  # no .exe sem console stderr é None
+        handlers.append(logging.StreamHandler())
+    try:
+        config_dir().mkdir(parents=True, exist_ok=True)
+        handlers.append(logging.handlers.RotatingFileHandler(
+            config_dir() / "prisma-rgb.log", maxBytes=512_000, backupCount=1, encoding="utf-8"))
+    except OSError:
+        pass
+    logging.basicConfig(level=level, format="%(asctime)s %(levelname)s %(name)s: %(message)s", handlers=handlers)
+
+
+def _notify_running_instance() -> bool:
+    sock = QLocalSocket()
+    sock.connectToServer(INSTANCE_KEY)
+    if sock.waitForConnected(300):
+        sock.write(b"show")
+        sock.waitForBytesWritten(300)
+        sock.disconnectFromServer()
+        return True
+    return False
+
+
+def _listen_for_instances(win: "MainWindow") -> QLocalServer | None:
+    server = QLocalServer(win)
+    QLocalServer.removeServer(INSTANCE_KEY)  # limpa sobra de um encerramento anormal
+    if not server.listen(INSTANCE_KEY):
+        return None
+
+    def on_connection() -> None:
+        conn = server.nextPendingConnection()
+        if conn:
+            conn.readyRead.connect(lambda: (conn.readAll(), win._show()))
+            conn.disconnected.connect(conn.deleteLater)
+
+    server.newConnection.connect(on_connection)
+    return server
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="prisma-rgb")
     p.add_argument("--demo", action="store_true", help="usa dispositivos simulados (sem hardware)")
     p.add_argument("--minimized", action="store_true", help="inicia escondido na bandeja")
     p.add_argument("-v", "--verbose", action="store_true")
     args = p.parse_args(argv)
-    logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO, format="%(levelname)s %(message)s")
+    _setup_logging(args.verbose)
 
+    log.info("Prisma RGB %s iniciando", __version__)
     app = QApplication(sys.argv[:1])
     app.setApplicationName("Prisma RGB")
     app.setStyleSheet(STYLE)
     app.setQuitOnLastWindowClosed(False)
+    app.setWindowIcon(app_icon())
+
+    # Instância única: se já estiver aberto, só traz a janela para frente
+    if not args.demo and _notify_running_instance():
+        return 0
 
     if args.demo:
-        from ..config import config_dir
-
         manager = Manager(config_path=config_dir() / "demo.json")
     else:
         manager = Manager()
@@ -604,8 +699,14 @@ def main(argv: list[str] | None = None) -> int:
     win.scan()
     if not (args.minimized and win.tray):
         win.show()
+    server = None if args.demo else _listen_for_instances(win)
+    if manager.config.check_updates and not args.demo:
+        QTimer.singleShot(4000, lambda: win.updates.check(silent=True))
     try:
-        return app.exec()
+        rc = app.exec()
+        if server:
+            server.close()
+        return rc
     except Exception as exc:  # pragma: no cover
         QMessageBox.critical(None, "Prisma RGB", str(exc))
         return 1

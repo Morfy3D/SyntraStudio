@@ -11,7 +11,18 @@ App para controlar o RGB dos seus periféricos, sem depender do Razer Synapse ne
 
 > Só o BlackWidow V3 com cabo (`1532:024E`) e as Nollie são o foco inicial. As outras variantes do V3 usam os mesmos parâmetros do OpenRGB, mas ainda não foram testadas no hardware.
 
-## Instalação
+## Download (Windows)
+
+Baixe o instalador **PrismaRGB-Setup-x.y.z.exe** na página de [Releases](https://github.com/VelaSmart/prisma-rgb/releases/latest) e execute-o. Ele não pede administrador.
+
+* Cria atalhos no Menu Iniciar e, se você quiser, na área de trabalho.
+* Opção de **iniciar com o Windows**, que dá para mudar depois pelo menu do ícone na bandeja.
+* **Atualização automática:** ao abrir, o app consulta o GitHub. Se houver versão nova, mostra as novidades e, com um clique, baixa, instala e reabre sozinho. Também dá para verificar manualmente em *Verificar atualizações*.
+* O log fica em `%APPDATA%\prisma-rgb\prisma-rgb.log`, útil se algo der errado.
+
+> Por enquanto o instalador não tem assinatura digital, então o Windows SmartScreen pode avisar "o Windows protegeu o computador". Clique em **Mais informações → Executar assim mesmo**.
+
+## Instalação a partir do código (Windows, Linux, macOS)
 
 Requer Python 3.10 ou mais novo.
 
@@ -111,6 +122,23 @@ Os valores dos protocolos (IDs USB, comandos, mapas de canais) foram conferidos 
 ### Adicionando um novo periférico
 
 Crie uma classe em `prisma_rgb/devices/` que herde de `Device`, implemente `zones` e `set_frame()` (e, se houver, `hardware_effects()`/`apply_hardware_effect()`), escreva uma função `match()` e registre-a em `registry.py`.
+
+## Lançando uma nova versão
+
+1. Atualize `__version__` em `prisma_rgb/__init__.py` (ex.: `0.2.0`) e faça commit na `main`.
+2. Crie e envie a tag:
+
+   ```bash
+   git tag v0.2.0
+   ```
+
+   ```bash
+   git push origin v0.2.0
+   ```
+
+3. O GitHub Actions (`.github/workflows/build.yml`) roda os testes, gera o `PrismaRGB.exe` com PyInstaller, testa se ele abre, monta o instalador com Inno Setup e publica a Release com o `PrismaRGB-Setup-0.2.0.exe`. A partir daí, quem tem o app instalado recebe o aviso de atualização.
+
+Todo push, mesmo sem tag, também gera o instalador como *artefato* do Actions, para testar antes de lançar.
 
 ## Testes
 

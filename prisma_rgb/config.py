@@ -32,6 +32,8 @@ class DeviceSettings:
 @dataclass
 class Config:
     sync_all: bool = False
+    check_updates: bool = True
+    skipped_version: str = ""
     nollie_led_counts: dict[str, list[int]] = field(default_factory=dict)
     devices: dict[str, DeviceSettings] = field(default_factory=dict)
     global_settings: DeviceSettings = field(default_factory=DeviceSettings)
@@ -48,6 +50,8 @@ class Config:
             return DeviceSettings(**{k: v for k, v in d.items() if k in known})
         return cls(
             sync_all=bool(raw.get("sync_all", False)),
+            check_updates=bool(raw.get("check_updates", True)),
+            skipped_version=str(raw.get("skipped_version", "")),
             nollie_led_counts={k: [int(x) for x in v] for k, v in raw.get("nollie_led_counts", {}).items()},
             devices={k: ds(v) for k, v in raw.get("devices", {}).items()},
             global_settings=ds(raw.get("global_settings", {})),

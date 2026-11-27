@@ -24,3 +24,6 @@ include = ["prisma_rgb*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.setuptools.package-data]
+prisma_rgb = ["assets/*.png"]
