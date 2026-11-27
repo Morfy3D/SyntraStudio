@@ -225,10 +225,11 @@ INTEGRATION = textwrap.dedent("""
 @pytest.mark.skipif(o.find_library() is None, reason="biblioteca do OpenRGB não compilada (veja native/)")
 def test_real_embedded_core_with_debug_devices(tmp_path):
     script = tmp_path / "run.py"
-    script.write_text(INTEGRATION)
+    script.write_text(INTEGRATION, encoding="utf-8")
     try:
-        out = subprocess.run([sys.executable, str(script), str(tmp_path / "cfg")], capture_output=True, text=True,
-                             timeout=180, cwd=os.getcwd(), env={**os.environ, "PYTHONPATH": os.getcwd()})
+        out = subprocess.run([sys.executable, str(script), str(tmp_path / "cfg")], capture_output=True,
+                             encoding="utf-8", errors="replace", timeout=180, cwd=os.getcwd(),
+                             env={**os.environ, "PYTHONPATH": os.getcwd(), "PYTHONIOENCODING": "utf-8"})
     except subprocess.TimeoutExpired as exc:
         pytest.fail(f"travou. stdout:\n{(exc.stdout or '')[-4000:]}\nstderr:\n{(exc.stderr or '')[-4000:]}")
     print(out.stderr[-4000:])
