@@ -1,8 +1,9 @@
 name: Build e Release
 
 # - Todo push: roda os testes e gera o instalador como artefato (para testar).
-# - Tag "v1.2.3": além disso publica uma Release com o instalador, que é
-#   o que o app usa para se atualizar sozinho.
+# - Push na main com uma versão (prisma_rgb/__init__.py) que ainda não tem
+#   Release, ou tag "v1.2.3": publica a Release com o instalador, que é o
+#   que o app usa para se atualizar sozinho.
 on:
   push:
     branches: ["**"]
@@ -35,13 +36,20 @@ jobs:
       - name: Definir versão
         shell: pwsh
         run: |
+          $base = (Select-String -Path prisma_rgb/__init__.py -Pattern '__version__ = "(.+)"').Matches[0].Groups[1].Value
+          $release = 'false'
           if ($env:GITHUB_REF_TYPE -eq 'tag') {
             $v = $env:GITHUB_REF_NAME.TrimStart('v')
+            $release = 'true'
+          } elseif ($env:GITHUB_REF_NAME -eq 'main' -and -not (git ls-remote --tags origin "refs/tags/v$base")) {
+            # versão nova na main: vira Release (a tag é criada pela própria Release)
+            $v = $base
+            $release = 'true'
           } else {
-            $base = (Select-String -Path prisma_rgb/__init__.py -Pattern '__version__ = "(.+)"').Matches[0].Groups[1].Value
             $v = "$base.dev$env:GITHUB_RUN_NUMBER"
           }
           "VERSION=$v" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "RELEASE=$release" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           (Get-Content prisma_rgb/__init__.py) -replace '__version__ = ".*"', "__version__ = `"$v`"" | Set-Content prisma_rgb/__init__.py
           Write-Host "Versão: $v"
 
@@ -83,8 +91,11 @@ jobs:
           path: dist/PrismaRGB-Setup-*.exe
 
       - name: Publicar release
-        if: github.ref_type == 'tag'
+        if: env.RELEASE == 'true'
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: v${{ env.VERSION }}
+          name: Prisma RGB ${{ env.VERSION }}
+          target_commitish: ${{ github.sha }}
           files: dist/PrismaRGB-Setup-*.exe
           generate_release_notes: true

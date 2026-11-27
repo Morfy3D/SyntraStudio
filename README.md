@@ -125,20 +125,12 @@ Crie uma classe em `prisma_rgb/devices/` que herde de `Device`, implemente `zone
 
 ## Lançando uma nova versão
 
-1. Atualize `__version__` em `prisma_rgb/__init__.py` (ex.: `0.2.0`) e faça commit na `main`.
-2. Crie e envie a tag:
+1. Mude `__version__` em `prisma_rgb/__init__.py` (ex.: `0.2.0`).
+2. Faça commit e envie para a `main`.
 
-   ```bash
-   git tag v0.2.0
-   ```
+O GitHub Actions (`.github/workflows/build.yml`) percebe que a versão `v0.2.0` ainda não existe, roda os testes, gera o `PrismaRGB.exe` com PyInstaller, testa se ele abre, monta o instalador com Inno Setup e publica a Release com o `PrismaRGB-Setup-0.2.0.exe` (criando a tag). A partir daí, quem tem o app instalado recebe o aviso de atualização. Enviar uma tag `v*` manualmente também funciona.
 
-   ```bash
-   git push origin v0.2.0
-   ```
-
-3. O GitHub Actions (`.github/workflows/build.yml`) roda os testes, gera o `PrismaRGB.exe` com PyInstaller, testa se ele abre, monta o instalador com Inno Setup e publica a Release com o `PrismaRGB-Setup-0.2.0.exe`. A partir daí, quem tem o app instalado recebe o aviso de atualização.
-
-Todo push, mesmo sem tag, também gera o instalador como *artefato* do Actions, para testar antes de lançar.
+Todo push que não seja uma versão nova também gera o instalador como *artefato* do Actions, para testar antes de lançar.
 
 ## Testes
 
