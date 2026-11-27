@@ -7,6 +7,7 @@
 #ifdef _WIN32
 #include <windows.h>
 #include <timeapi.h>
+#include "wmi.h"
 #endif
 
 #include <atomic>
@@ -76,6 +77,9 @@ PRISMA_API int prisma_orgb_init(const char* config_dir)
 #ifdef _WIN32
     /* como o main() do OpenRGB: temporizador de 1 ms para o ritmo dos comandos USB */
     timeBeginPeriod(1);
+    /* WMI (nome da placa-mãe etc.): no OpenRGB.exe isso é um inicializador
+       estático; numa DLL precisa ser feito aqui, fora do carregamento. */
+    Wmi::init();
 #endif
     ResourceManager* rm = ResourceManager::get();
     if(config_dir && config_dir[0])
