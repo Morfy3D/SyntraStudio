@@ -170,6 +170,9 @@ def test_openrgb_disabled():
 INTEGRATION = textwrap.dedent("""
     import json, sys, time
     from pathlib import Path
+    T0 = time.time()
+    def stage(name):
+        print(f"[{time.time() - T0:6.1f}s] {name}", file=sys.stderr, flush=True)
     from prisma_rgb.color import RGB
     from prisma_rgb.devices import openrgb as o
 
@@ -178,12 +181,18 @@ INTEGRATION = textwrap.dedent("""
         {"type": "keyboard", "keyboard": True, "underglow": True},
         {"type": "argb", "single": False, "linear": False, "resizable": True},
         {"type": "mouse"}]}})
+    stage("carregando biblioteca")
     core = o.EmbeddedOpenRGB(o.find_library(), cfg)
+    stage("iniciando núcleo")
     core.start()
+    stage("núcleo iniciado; aguardando detecção")
     t0 = time.time()
     while core.is_detecting() and time.time() - t0 < 60:
-        time.sleep(0.1)
+        time.sleep(0.5)
+        stage(f"detectando {core.detection_percent()}%")
+    stage(f"detecção terminou={not core.is_detecting()}, {core.controller_count()} controladores")
     ctrls = core.controllers()
+    stage(f"lidos: {[c.name for c in ctrls]}")
     names = [c.name for c in ctrls]
     kb = next(c for c in ctrls if c.type == 5)
     kbd = o.OpenRGBDevice(core, kb)
@@ -191,6 +200,8 @@ INTEGRATION = textwrap.dedent("""
     dev = o.OpenRGBDevice(core, kb)
     frame = {zi: [RGB(255, 0, 0)] * z.led_count for zi, z in enumerate(dev.zones)}
     dev.set_frame(frame)
+    stage("cores enviadas")
+    time.sleep(0.5)
     after = core.controller(kb.index)
     effects = dev.hardware_effects()
     if effects:
@@ -204,8 +215,10 @@ INTEGRATION = textwrap.dedent("""
     print(json.dumps({"names": names, "zones": [(z.name, z.led_count, z.matrix) for z in kbd.zones],
                       "esc": "Esc" in (matrix_zone.labels if matrix_zone else []),
                       "red": sum(c == RGB(255, 0, 0) for c in after.colors), "leds": len(after.colors),
-                      "modes": [e.name for e in effects], "resized": resized, "version": core.version}))
+                      "modes": [e.name for e in effects], "resized": resized, "version": core.version}), flush=True)
+    stage("encerrando núcleo")
     core.shutdown()
+    stage("núcleo encerrado; saindo do processo")
 """)
 
 
@@ -213,9 +226,13 @@ INTEGRATION = textwrap.dedent("""
 def test_real_embedded_core_with_debug_devices(tmp_path):
     script = tmp_path / "run.py"
     script.write_text(INTEGRATION)
-    out = subprocess.run([sys.executable, str(script), str(tmp_path / "cfg")], capture_output=True, text=True,
-                         timeout=180, cwd=os.getcwd(), env={**os.environ, "PYTHONPATH": os.getcwd()})
-    assert out.returncode == 0, out.stderr[-3000:]
+    try:
+        out = subprocess.run([sys.executable, str(script), str(tmp_path / "cfg")], capture_output=True, text=True,
+                             timeout=180, cwd=os.getcwd(), env={**os.environ, "PYTHONPATH": os.getcwd()})
+    except subprocess.TimeoutExpired as exc:
+        pytest.fail(f"travou. stdout:\n{(exc.stdout or '')[-4000:]}\nstderr:\n{(exc.stderr or '')[-4000:]}")
+    print(out.stderr[-4000:])
+    assert out.returncode == 0, out.stderr[-4000:]
     r = json.loads(out.stdout.strip().splitlines()[-1])
     assert any("Debug Keyboard" in n for n in r["names"]), r
     assert r["leds"] > 0 and r["red"] == r["leds"], r  # todas as teclas ficaram vermelhas no núcleo

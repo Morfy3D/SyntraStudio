@@ -59,7 +59,7 @@ jobs:
       # ---- Núcleo do OpenRGB embutido (C++) ----
       - name: Cache do núcleo do OpenRGB
         id: orgb-cache
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: native/out
           key: orgb-win64-${{ hashFiles('native/CMakeLists.txt', 'native/bridge/**', 'native/fetch_openrgb.py') }}
@@ -82,6 +82,13 @@ jobs:
           Copy-Item "$dep/PawnIO/modules/*.bin" native/out/modules/
           Copy-Item native/third_party/OpenRGB/LICENSE native/out/OpenRGB-LICENSE.txt
           Get-ChildItem -Recurse native/out
+
+      - name: Salvar cache do núcleo do OpenRGB
+        if: steps.orgb-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: native/out
+          key: ${{ steps.orgb-cache.outputs.cache-primary-key }}
 
       - name: Testar núcleo do OpenRGB (dispositivos de depuração)
         shell: pwsh
