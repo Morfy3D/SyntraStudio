@@ -7,7 +7,7 @@ import re
 from pathlib import Path
 
 from .color import RGB
-from .config import Config, DeviceSettings
+from .config import Config, DeviceSettings, config_dir
 from .devices import Device, detect_devices
 from .devices import openrgb
 from .effects import EFFECTS_BY_ID, DeviceJob, EffectEngine
@@ -54,13 +54,16 @@ def same_device(native: Device, ctrl: openrgb.ORGBController) -> bool:
 
 
 class Manager:
-    def __init__(self, config: Config | None = None, config_path: Path | None = None) -> None:
+    def __init__(self, config: Config | None = None, config_path: Path | None = None, openrgb_backend=None) -> None:
         self.config_path = config_path
         self.config = config or Config.load(config_path)
         self.devices: list[Device] = []
         self.engine = EffectEngine()
         self.errors: list[str] = []
-        self.openrgb: openrgb.OpenRGBClient | None = None
+        # Núcleo do OpenRGB embutido (ou um substituto nos testes/demo)
+        self.openrgb = openrgb_backend
+        self.openrgb_error = ""
+        self._seen_version = -1
 
         def on_error(device: Device, exc: Exception) -> None:
             self.errors.append(f"{device.name}: {exc}")
@@ -72,53 +75,70 @@ class Manager:
     def openrgb_status(self) -> str:
         if not self.config.openrgb_enabled:
             return "desativado"
-        if self.openrgb and self.openrgb.connected:
-            n = sum(isinstance(d, openrgb.OpenRGBDevice) for d in self.devices)
-            return f"conectado ({n})"
-        return "não encontrado"
+        if self.openrgb is None or not self.openrgb.connected:
+            return "indisponível"
+        if self.openrgb.is_detecting():
+            return f"procurando… {self.openrgb.detection_percent()}%"
+        n = sum(isinstance(d, openrgb.OpenRGBDevice) for d in self.devices)
+        return f"{n} dispositivo(s)"
 
     def openrgb_list_changed(self) -> bool:
-        """True se o OpenRGB avisou que a lista de dispositivos mudou (ou caiu)."""
-        c = self.openrgb
-        if c is None:
+        """True quando o OpenRGB terminou uma detecção ainda não refletida na lista."""
+        b = self.openrgb
+        if b is None or not b.connected or not self.config.openrgb_enabled:
             return False
-        if not c.connected:
-            return any(isinstance(d, openrgb.OpenRGBDevice) for d in self.devices)
-        return c.list_changed.is_set()
+        return not b.is_detecting() and b.list_version() != self._seen_version
 
     def _release(self) -> None:
         for d in self.devices:
             self.engine.set_job(d, None)
             d.close()
-        if self.openrgb:
-            self.openrgb.close()
-            self.openrgb = None
+        self.devices = []
 
-    def scan(self, native: list[Device] | None = None) -> list[Device]:
+    def _ensure_openrgb(self, native: list[Device]) -> None:
+        """Liga o núcleo do OpenRGB na primeira vez (uma vez por processo)."""
+        if not self.config.openrgb_enabled:
+            return
+        if self.openrgb is None:
+            lib = openrgb.find_library()
+            if lib is None:
+                self.openrgb_error = "biblioteca do OpenRGB não encontrada"
+                log.warning("OpenRGB embutido indisponível: %s", self.openrgb_error)
+                return
+            try:
+                self.openrgb = openrgb.EmbeddedOpenRGB(lib, config_dir() / "openrgb")
+            except Exception as exc:
+                self.openrgb_error = str(exc)
+                log.warning("OpenRGB embutido indisponível: %s", exc)
+                return
+        if not self.openrgb.connected:
+            config_path = getattr(self.openrgb, "config_dir", None)
+            if config_path is not None:
+                # O driver próprio fica com o Razer/Nollie encontrados: o OpenRGB nem abre esses aparelhos
+                disabled = [] if self.config.prefer_openrgb else openrgb.detectors_for(native)
+                openrgb.write_openrgb_settings(Path(config_path), disabled)
+            self.openrgb.start()
+
+    def scan(self, native: list[Device] | None = None, rescan: bool = False) -> list[Device]:
         """Detecta tudo de novo. ``native`` substitui a detecção USB (usado no modo demo)."""
         self._release()
         if native is None:
             native = detect_devices(zone_sizes=self.config.zone_sizes)
-        merged = self.merge_openrgb(native, self._fetch_openrgb())
-        self.devices = merged
-        return merged
-
-    def _fetch_openrgb(self) -> list[openrgb.ORGBController]:
-        if not self.config.openrgb_enabled:
-            return []
-        client = openrgb.connect(self.config.openrgb_host, self.config.openrgb_port)
-        if client is None:
-            log.info("OpenRGB não encontrado em %s:%s", self.config.openrgb_host, self.config.openrgb_port)
-            return []
-        try:
-            ctrls = client.controllers()
-        except Exception as exc:
-            log.warning("falha ao listar dispositivos do OpenRGB: %s", exc)
-            client.close()
-            return []
-        self.openrgb = client
-        log.info("OpenRGB conectado (protocolo %s): %s", client.protocol, [c.name for c in ctrls])
-        return ctrls
+        ctrls: list[openrgb.ORGBController] = []
+        self._ensure_openrgb(native)
+        b = self.openrgb if self.config.openrgb_enabled else None
+        if b is not None and b.connected:
+            if rescan:
+                b.rescan()
+            self._seen_version = b.list_version()
+            try:
+                ctrls = b.controllers()
+            except Exception as exc:
+                log.warning("falha ao listar dispositivos do OpenRGB: %s", exc)
+            if ctrls:
+                log.info("OpenRGB: %s", [c.name for c in ctrls])
+        self.devices = self.merge_openrgb(native, ctrls)
+        return self.devices
 
     def merge_openrgb(self, native: list[Device], ctrls: list[openrgb.ORGBController]) -> list[Device]:
         """Junta os dois mundos sem duplicar o mesmo hardware."""
@@ -201,3 +221,5 @@ class Manager:
     def shutdown(self) -> None:
         self.engine.stop()
         self._release()
+        if self.openrgb is not None:
+            self.openrgb.shutdown()

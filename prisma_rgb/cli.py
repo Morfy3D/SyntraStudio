@@ -51,7 +51,18 @@ def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.WARNING, format="%(levelname)s %(message)s")
 
     m = Manager()
+    try:
+        return _run(args, m)
+    finally:
+        m.shutdown()
+
+
+def _run(args, m: Manager) -> int:
     m.scan()
+    if m.openrgb is not None and m.openrgb.connected and m.openrgb.is_detecting():
+        print("OpenRGB procurando dispositivos…", file=sys.stderr)
+        m.openrgb.wait_detection()
+        m.scan()
 
     if args.cmd == "list":
         print(f"OpenRGB: {m.openrgb_status}")
@@ -116,7 +127,6 @@ def main(argv: list[str] | None = None) -> int:
     m.start()
     print("Rodando efeitos… Ctrl+C para sair.")
     stop.wait()
-    m.shutdown()
     return 0
 
 

@@ -129,18 +129,20 @@ class EffectEngine:
         self._states: dict[str, EffectState] = {}
         self._dirty: set[str] = set()
         self._lock = threading.Lock()
+        self._tick_lock = threading.Lock()  # set_job(None) espera o quadro em andamento
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._t0 = time.monotonic()
 
     def set_job(self, device: Device, job: DeviceJob | None) -> None:
-        with self._lock:
-            if job is None:
+        if job is None:
+            with self._tick_lock, self._lock:
                 self._jobs.pop(device.id, None)
-            else:
-                self._jobs[device.id] = (device, job)
-                self._states.setdefault(device.id, EffectState())
-                self._dirty.add(device.id)
+            return
+        with self._lock:
+            self._jobs[device.id] = (device, job)
+            self._states.setdefault(device.id, EffectState())
+            self._dirty.add(device.id)
 
     def start(self) -> None:
         if self._thread and self._thread.is_alive():
@@ -156,6 +158,10 @@ class EffectEngine:
 
     def tick(self) -> None:
         """Renderiza um quadro para todos os jobs (público para testes)."""
+        with self._tick_lock:
+            self._tick()
+
+    def _tick(self) -> None:
         t = time.monotonic() - self._t0
         with self._lock:
             jobs = list(self._jobs.items())

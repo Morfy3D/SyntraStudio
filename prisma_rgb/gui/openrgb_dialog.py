@@ -1,68 +1,68 @@
-"""Configurações da integração com o OpenRGB."""
+"""Configurações do OpenRGB embutido."""
 
 from __future__ import annotations
 
-from PySide6.QtWidgets import (
-    QCheckBox,
-    QDialog,
-    QDialogButtonBox,
-    QFormLayout,
-    QLabel,
-    QLineEdit,
-    QSpinBox,
-    QVBoxLayout,
-)
+from PySide6.QtWidgets import QCheckBox, QDialog, QDialogButtonBox, QLabel, QPushButton, QVBoxLayout
+
+from .. import elevation
 
 HELP = (
-    "<p>Com o <b>OpenRGB</b> aberto, o Prisma RGB controla todos os dispositivos que ele reconhece "
-    "(placa-mãe, memórias, placa de vídeo, mouse, headset…).</p>"
-    "<p><b>Como ligar:</b> no OpenRGB, abra a aba <i>SDK Server</i> e clique em <i>Start Server</i>. "
-    "Para ficar automático, em <i>Settings → General</i> marque <i>Start at login</i>, "
-    "<i>Start minimized</i> e <i>Start server</i>.</p>"
-    "<p>Baixe o OpenRGB em <a href='https://openrgb.org'>openrgb.org</a>.</p>"
+    "<p>O Prisma RGB traz o <b>núcleo do OpenRGB embutido</b>: ele reconhece placa-mãe, memórias, "
+    "placa de vídeo, mouse, headset, fans e centenas de outros dispositivos, sem instalar nem abrir o OpenRGB.</p>"
+    "<p><b>Memória RAM e placa-mãe</b> no Windows precisam do driver <b>PawnIO</b> (opção no instalador) "
+    "e de o Prisma RGB rodar como administrador.</p>"
 )
 
 
 class OpenRGBDialog(QDialog):
-    def __init__(self, parent, config) -> None:
+    def __init__(self, parent, config, backend=None) -> None:
         super().__init__(parent)
         self.config = config
-        self.setWindowTitle("OpenRGB")
+        self.setWindowTitle("OpenRGB embutido")
         self.setMinimumWidth(460)
         lay = QVBoxLayout(self)
 
         help_label = QLabel(HELP)
         help_label.setWordWrap(True)
-        help_label.setOpenExternalLinks(True)
         lay.addWidget(help_label)
+        version = getattr(backend, "version", None)
+        if version:
+            v = QLabel(f"Núcleo do OpenRGB {version} (GPL-2.0)")
+            v.setObjectName("subtitle")
+            lay.addWidget(v)
 
-        form = QFormLayout()
-        self.enabled = QCheckBox("Usar dispositivos do OpenRGB")
+        self.enabled = QCheckBox("Reconhecer dispositivos pelo OpenRGB")
         self.enabled.setChecked(config.openrgb_enabled)
-        form.addRow(self.enabled)
-        self.host = QLineEdit(config.openrgb_host)
-        form.addRow("Endereço", self.host)
-        self.port = QSpinBox()
-        self.port.setRange(1, 65535)
-        self.port.setValue(config.openrgb_port)
-        form.addRow("Porta", self.port)
+        lay.addWidget(self.enabled)
         self.prefer = QCheckBox("Para o Razer e a Nollie, usar o OpenRGB em vez do driver próprio")
         self.prefer.setChecked(config.prefer_openrgb)
         self.prefer.setToolTip(
-            "Quando um dispositivo aparece nos dois, o Prisma RGB usa o driver próprio por padrão. "
-            "Marque se o driver próprio não funcionar bem com o seu aparelho."
+            "Por padrão o Prisma RGB usa o driver próprio para esses aparelhos. "
+            "Marque se o driver próprio não funcionar bem com o seu. Requer reiniciar o app."
         )
-        form.addRow(self.prefer)
-        lay.addLayout(form)
+        lay.addWidget(self.prefer)
+
+        self.relaunch_requested = False
+        if elevation.supported() and not elevation.is_admin():
+            admin = QLabel("O Prisma RGB está rodando sem permissão de administrador: memória RAM e "
+                           "alguns componentes da placa-mãe não aparecem.")
+            admin.setObjectName("subtitle")
+            admin.setWordWrap(True)
+            lay.addWidget(admin)
+            btn = QPushButton("Reabrir como administrador")
+            btn.clicked.connect(self._relaunch)
+            lay.addWidget(btn)
 
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         buttons.accepted.connect(self._save)
         buttons.rejected.connect(self.reject)
         lay.addWidget(buttons)
 
+    def _relaunch(self) -> None:
+        self.relaunch_requested = True
+        self._save()
+
     def _save(self) -> None:
         self.config.openrgb_enabled = self.enabled.isChecked()
-        self.config.openrgb_host = self.host.text().strip() or "127.0.0.1"
-        self.config.openrgb_port = self.port.value()
         self.config.prefer_openrgb = self.prefer.isChecked()
         self.accept()

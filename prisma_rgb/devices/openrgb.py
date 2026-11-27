@@ -1,45 +1,32 @@
-"""Cliente do servidor SDK do OpenRGB (protocolo de rede, porta 6742).
+"""OpenRGB embutido: o núcleo do OpenRGB roda dentro do Prisma RGB.
 
-Com o OpenRGB aberto e o "SDK Server" ligado, o Prisma RGB passa a enxergar
-e controlar todos os dispositivos que o OpenRGB reconhece.
+O núcleo (detecção e drivers de ~200 famílias de dispositivos) é compilado
+como biblioteca (``prisma_openrgb.dll`` / ``.so``, ver ``native/``) e
+carregado aqui via ctypes. Não é preciso instalar nem abrir o OpenRGB.
 
-Formato (little endian), conferido com o código do OpenRGB 0.9 / 1.x:
-
-    cabeçalho (16 bytes): "ORGB" | dev_idx u32 | pkt_id u32 | pkt_size u32
-
-Negociamos o protocolo 4 (OpenRGB 0.9); servidores mais novos respondem no
-formato da versão pedida pelo cliente.
+A ponte devolve os dados de cada dispositivo no formato binário do protocolo
+SDK do OpenRGB (versão 4), lido por ``parse_controller``.
 """
 
 from __future__ import annotations
 
+import ctypes
+import json
 import logging
-import queue
-import socket
+import os
 import struct
+import sys
 import threading
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from ..color import BLACK, RGB
 from .base import Device, HardwareEffect, Zone
 
 log = logging.getLogger(__name__)
 
-DEFAULT_HOST = "127.0.0.1"
-DEFAULT_PORT = 6742
-CLIENT_PROTOCOL = 4
-MAGIC = b"ORGB"
-HEADER = struct.Struct("<4sIII")
-
-PKT_CONTROLLER_COUNT = 0
-PKT_CONTROLLER_DATA = 1
-PKT_PROTOCOL_VERSION = 40
-PKT_SET_CLIENT_NAME = 50
-PKT_DEVICE_LIST_UPDATED = 100
-PKT_RESIZE_ZONE = 1000
-PKT_UPDATE_LEDS = 1050
-PKT_SET_CUSTOM_MODE = 1100
-PKT_UPDATE_MODE = 1101
+PROTOCOL = 4
+LIB_ABI_VERSION = 1
 
 FLAG_HAS_SPEED = 1 << 0
 FLAG_HAS_DIRECTION_LR = 1 << 1
@@ -204,112 +191,191 @@ def parse_controller(data: bytes, index: int, proto: int) -> ORGBController:
                           active_mode, modes, zones, led_names, colors)
 
 
+def leds_payload(colors: list[RGB]) -> bytes:
+    """Corpo do comando UPDATELEDS: u32 tamanho | u16 n | n cores."""
+    body = struct.pack("<H", len(colors)) + b"".join(pack_color(c) for c in colors)
+    return struct.pack("<I", 4 + len(body)) + body
+
+
+def mode_payload(mode_idx: int, mode: ORGBMode, proto: int = PROTOCOL) -> bytes:
+    """Corpo do comando UPDATEMODE: u32 tamanho | i32 modo | descrição."""
+    body = struct.pack("<i", mode_idx) + pack_mode(mode, proto)
+    return struct.pack("<I", 4 + len(body)) + body
+
+
 # --------------------------------------------------------------------------
-# Cliente de rede
+# Núcleo embutido (biblioteca nativa)
 # --------------------------------------------------------------------------
-class OpenRGBClient:
-    def __init__(self, host: str = DEFAULT_HOST, port: int = DEFAULT_PORT, name: str = "Prisma RGB", timeout: float = 1.0) -> None:
-        self.host, self.port = host, port
-        self.sock = socket.create_connection((host, port), timeout=timeout)
-        self.sock.settimeout(None)
-        self._send_lock = threading.Lock()
-        self._replies: dict[int, queue.Queue] = {}
-        self._closed = threading.Event()
-        self.list_changed = threading.Event()
-        self._thread = threading.Thread(target=self._read_loop, name="openrgb-reader", daemon=True)
-        self._thread.start()
-        try:
-            server = self._request(PKT_PROTOCOL_VERSION, payload=struct.pack("<I", CLIENT_PROTOCOL), timeout=1.0)
-            self.protocol = min(CLIENT_PROTOCOL, struct.unpack("<I", server)[0])
-        except TimeoutError:
-            self.protocol = 0  # servidores muito antigos não respondem
-        self.send(PKT_SET_CLIENT_NAME, _pack_string(name)[2:])
+LIB_NAME = {"win32": "prisma_openrgb.dll", "darwin": "prisma_openrgb.dylib"}.get(sys.platform, "prisma_openrgb.so")
+
+# (vid, pid) -> nome do detector no OpenRGB, para os aparelhos com driver próprio
+DETECTOR_BY_USB = {
+    (0x1532, 0x024E): "Razer Blackwidow V3",
+    (0x1532, 0x025A): "Razer Blackwidow V3 Pro (Wired)",
+    (0x1532, 0x025C): "Razer Blackwidow V3 Pro (Wireless)",
+    (0x1532, 0x0A24): "Razer Blackwidow V3 TKL",
+    (0x1532, 0x0258): "Razer Blackwidow V3 Mini (Wired)",
+    (0x1532, 0x0271): "Razer Blackwidow V3 Mini (Wireless)",
+    (0x3061, 0x4714): "Nollie 32CH",
+    (0x3061, 0x4716): "Nollie 16CH",
+    (0x16D2, 0x1F01): "Nollie 8CH",
+    (0x16D2, 0x1F11): "Nollie 1CH",
+    (0x16D2, 0x1616): "Nollie 28 12",
+    (0x16D2, 0x1617): "Nollie 28 L1",
+    (0x16D2, 0x1618): "Nollie 28 L2",
+    (0x16D5, 0x4714): "Nollie 32_OS2",
+    (0x16D5, 0x4716): "Nollie 16_OS2",
+    (0x16D5, 0x1F01): "Nollie 8_OS2",
+    (0x16D5, 0x1F11): "Nollie 1_OS2",
+    (0x16D5, 0x2A32): "Nollie 32_OS2_1",
+    (0x16D5, 0x2A16): "Nollie 16_OS2_1",
+    (0x16D5, 0x2A08): "Nollie 8_OS2_1",
+    (0x16D5, 0x2C08): "Prism8 8_OS2_1",
+    (0x16D5, 0x2A01): "Nollie 1_OS2_1",
+    (0x3A59, 0x92A8): "Nollie 8 Plus",
+}
+
+
+def detectors_for(devices: list[Device]) -> list[str]:
+    """Detectores do OpenRGB a desligar porque o driver próprio já cuida desses aparelhos."""
+    return sorted({DETECTOR_BY_USB[d.usb_ids] for d in devices if d.usb_ids in DETECTOR_BY_USB})
+
+
+def find_library() -> Path | None:
+    """Procura a biblioteca: variável de ambiente, executável congelado, pacote, build local."""
+    candidates = []
+    if os.environ.get("PRISMA_OPENRGB_LIB"):
+        candidates.append(Path(os.environ["PRISMA_OPENRGB_LIB"]))
+    if getattr(sys, "frozen", False):
+        base = Path(getattr(sys, "_MEIPASS", Path(sys.executable).parent))
+        candidates += [base / LIB_NAME, Path(sys.executable).parent / LIB_NAME]
+    here = Path(__file__).resolve().parent.parent
+    candidates += [here / "native" / LIB_NAME, here.parent / "native" / "build" / LIB_NAME,
+                   here.parent / "native" / "build" / "Release" / LIB_NAME]
+    return next((c for c in candidates if c.is_file()), None)
+
+
+def write_openrgb_settings(config_dir: Path, disabled_detectors: list[str], extra: dict | None = None) -> None:
+    """Ajusta o OpenRGB.json do núcleo embutido (detectores desligados etc.)."""
+    config_dir.mkdir(parents=True, exist_ok=True)
+    path = config_dir / "OpenRGB.json"
+    try:
+        settings = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        settings = {}
+    detectors = settings.setdefault("Detectors", {}).setdefault("detectors", {})
+    for name in DETECTOR_BY_USB.values():
+        detectors[name] = name not in disabled_detectors
+    for key, value in (extra or {}).items():
+        settings[key] = value
+    path.write_text(json.dumps(settings, indent=4), encoding="utf-8")
+
+
+class EmbeddedOpenRGB:
+    """Acesso ao núcleo do OpenRGB compilado dentro do app.
+
+    O núcleo é um singleton em C++: inicializa uma vez por processo e só é
+    encerrado na saída do app.
+    """
+
+    protocol = PROTOCOL
+
+    def __init__(self, lib_path: Path, config_dir: Path) -> None:
+        self.lib_path = lib_path
+        self.config_dir = config_dir
+        self._lib = ctypes.CDLL(str(lib_path))
+        L = self._lib
+        L.prisma_orgb_abi_version.restype = ctypes.c_int
+        L.prisma_orgb_openrgb_version.restype = ctypes.c_char_p
+        L.prisma_orgb_init.argtypes = [ctypes.c_char_p]
+        L.prisma_orgb_is_detecting.restype = ctypes.c_int
+        L.prisma_orgb_detection_percent.restype = ctypes.c_int
+        L.prisma_orgb_list_version.restype = ctypes.c_uint32
+        L.prisma_orgb_count.restype = ctypes.c_int
+        L.prisma_orgb_describe.argtypes = [ctypes.c_int, ctypes.c_uint32, ctypes.c_char_p, ctypes.c_uint32]
+        L.prisma_orgb_describe.restype = ctypes.c_int
+        L.prisma_orgb_update_leds.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_uint32]
+        L.prisma_orgb_set_custom_mode.argtypes = [ctypes.c_int]
+        L.prisma_orgb_update_mode.argtypes = [ctypes.c_int, ctypes.c_uint32, ctypes.c_char_p, ctypes.c_uint32]
+        L.prisma_orgb_resize_zone.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_int]
+        abi = L.prisma_orgb_abi_version()
+        if abi != LIB_ABI_VERSION:
+            raise RuntimeError(f"biblioteca do OpenRGB incompatível (ABI {abi}, esperado {LIB_ABI_VERSION})")
+        self.version = L.prisma_orgb_openrgb_version().decode()
+        self._lock = threading.RLock()
+        self._started = False
 
     @property
     def connected(self) -> bool:
-        return not self._closed.is_set()
+        return self._started
 
-    def send(self, pkt_id: int, payload: bytes = b"", dev_idx: int = 0) -> None:
-        if self._closed.is_set():
-            raise ConnectionError("conexão com o OpenRGB encerrada")
-        with self._send_lock:
-            self.sock.sendall(HEADER.pack(MAGIC, dev_idx, pkt_id, len(payload)) + payload)
+    def start(self) -> None:
+        with self._lock:
+            if not self._started:
+                self._lib.prisma_orgb_init(str(self.config_dir).encode("utf-8"))
+                self._started = True
+                log.info("OpenRGB %s embutido iniciado (%s)", self.version, self.lib_path.name)
 
-    def _request(self, pkt_id: int, payload: bytes = b"", dev_idx: int = 0, timeout: float = 5.0) -> bytes:
-        q = self._replies.setdefault(pkt_id, queue.Queue())
-        while not q.empty():
-            q.get_nowait()
-        self.send(pkt_id, payload, dev_idx)
-        try:
-            return q.get(timeout=timeout)
-        except queue.Empty:
-            raise TimeoutError(f"OpenRGB não respondeu ao pacote {pkt_id}") from None
+    def is_detecting(self) -> bool:
+        return bool(self._lib.prisma_orgb_is_detecting())
 
-    def _recv_exact(self, n: int) -> bytes:
-        buf = bytearray()
-        while len(buf) < n:
-            chunk = self.sock.recv(n - len(buf))
-            if not chunk:
-                raise ConnectionError("OpenRGB fechou a conexão")
-            buf += chunk
-        return bytes(buf)
+    def detection_percent(self) -> int:
+        return int(self._lib.prisma_orgb_detection_percent())
 
-    def _read_loop(self) -> None:
-        try:
-            while True:
-                magic, _dev, pkt_id, size = HEADER.unpack(self._recv_exact(HEADER.size))
-                if magic != MAGIC:
-                    raise ConnectionError("pacote inválido do OpenRGB")
-                data = self._recv_exact(size) if size else b""
-                if pkt_id == PKT_DEVICE_LIST_UPDATED:
-                    self.list_changed.set()
-                else:
-                    self._replies.setdefault(pkt_id, queue.Queue()).put(data)
-        except (OSError, ConnectionError, struct.error) as exc:
-            if not self._closed.is_set():
-                log.info("conexão com o OpenRGB encerrada: %s", exc)
-        finally:
-            self._closed.set()
+    def wait_detection(self) -> None:
+        self._lib.prisma_orgb_wait_detection()
+
+    def list_version(self) -> int:
+        return int(self._lib.prisma_orgb_list_version())
+
+    def rescan(self) -> None:
+        with self._lock:
+            self._lib.prisma_orgb_rescan()
 
     def controller_count(self) -> int:
-        return struct.unpack("<I", self._request(PKT_CONTROLLER_COUNT))[0]
+        return int(self._lib.prisma_orgb_count())
 
     def controller(self, index: int) -> ORGBController:
-        payload = struct.pack("<I", self.protocol) if self.protocol else b""
-        data = self._request(PKT_CONTROLLER_DATA, payload, dev_idx=index)
-        return parse_controller(data, index, self.protocol)
+        with self._lock:
+            size = self._lib.prisma_orgb_describe(index, PROTOCOL, None, 0)
+            if size < 0:
+                raise IndexError(f"dispositivo {index} não existe")
+            buf = ctypes.create_string_buffer(size)
+            self._lib.prisma_orgb_describe(index, PROTOCOL, buf, size)
+            return parse_controller(buf.raw[:size], index, PROTOCOL)
 
     def controllers(self) -> list[ORGBController]:
+        if self.is_detecting():
+            return []  # a lista muda durante a detecção; esperamos ela terminar
         return [self.controller(i) for i in range(self.controller_count())]
 
+    def _check(self, rc: int, what: str) -> None:
+        if rc != 0:
+            raise RuntimeError(f"OpenRGB: falha em {what} (código {rc})")
+
     def update_leds(self, index: int, colors: list[RGB]) -> None:
-        body = struct.pack("<H", len(colors)) + b"".join(pack_color(c) for c in colors)
-        self.send(PKT_UPDATE_LEDS, struct.pack("<I", 4 + len(body)) + body, index)
+        data = leds_payload(colors)
+        with self._lock:
+            self._check(self._lib.prisma_orgb_update_leds(index, data, len(data)), "atualizar LEDs")
 
     def set_custom_mode(self, index: int) -> None:
-        self.send(PKT_SET_CUSTOM_MODE, b"", index)
+        with self._lock:
+            self._check(self._lib.prisma_orgb_set_custom_mode(index), "modo direto")
 
     def update_mode(self, index: int, mode_idx: int, mode: ORGBMode) -> None:
-        body = struct.pack("<i", mode_idx) + pack_mode(mode, self.protocol)
-        self.send(PKT_UPDATE_MODE, struct.pack("<I", 4 + len(body)) + body, index)
+        data = mode_payload(mode_idx, mode)
+        with self._lock:
+            self._check(self._lib.prisma_orgb_update_mode(index, PROTOCOL, data, len(data)), "trocar modo")
 
     def resize_zone(self, index: int, zone_idx: int, size: int) -> None:
-        self.send(PKT_RESIZE_ZONE, struct.pack("<ii", zone_idx, size), index)
+        with self._lock:
+            self._check(self._lib.prisma_orgb_resize_zone(index, zone_idx, size), "redimensionar zona")
 
-    def close(self) -> None:
-        self._closed.set()
-        try:
-            self.sock.shutdown(socket.SHUT_RDWR)
-        except OSError:
-            pass
-        self.sock.close()
-
-
-def connect(host: str = DEFAULT_HOST, port: int = DEFAULT_PORT, timeout: float = 0.5) -> OpenRGBClient | None:
-    try:
-        return OpenRGBClient(host, port, timeout=timeout)
-    except OSError:
-        return None
+    def shutdown(self) -> None:
+        with self._lock:
+            if self._started:
+                self._lib.prisma_orgb_shutdown()
+                self._started = False
 
 
 # --------------------------------------------------------------------------
@@ -321,11 +387,11 @@ class _NullTransport:
 
 
 class OpenRGBDevice(Device):
-    """Um dispositivo controlado através do OpenRGB."""
+    """Um dispositivo controlado pelo núcleo do OpenRGB embutido."""
 
     kind = "openrgb"
 
-    def __init__(self, client: OpenRGBClient, ctrl: ORGBController) -> None:
+    def __init__(self, client, ctrl: ORGBController) -> None:
         super().__init__(_NullTransport(), ctrl.name, ctrl.serial)
         self.client = client
         self.ctrl = ctrl
@@ -469,11 +535,30 @@ class OpenRGBDevice(Device):
             self._build_zones()
 
     def close(self) -> None:
-        pass  # a conexão é compartilhada e fechada pelo gerenciador
+        pass  # o núcleo é compartilhado e encerrado pelo gerenciador
+
+
+_KEY_ABBREV = {
+    "Escape": "Esc", "Print Screen": "PrtSc", "Scroll Lock": "ScrLk", "Pause/Break": "Pause",
+    "Backspace": "Bksp", "Insert": "Ins", "Page Up": "PgUp", "Page Down": "PgDn", "Delete": "Del",
+    "Caps Lock": "Caps", "Left Shift": "Shift", "Right Shift": "Shift", "Left Control": "Ctrl",
+    "Right Control": "Ctrl", "Left Windows": "Win", "Right Windows": "Win", "Left Alt": "Alt",
+    "Right Alt": "AltGr", "Left Fn": "Fn", "Right Fn": "Fn", "Up Arrow": "↑", "Down Arrow": "↓",
+    "Left Arrow": "←", "Right Arrow": "→", "Num Lock": "Num", "Number Pad Enter": "Ent",
+    "Enter (ISO)": "Enter", "Windows Lock": "WinLk", "Media Play/Pause": "⏯", "Media Previous": "⏮",
+    "Media Next": "⏭", "Media Stop": "⏹", "Media Mute": "Mute", "Media Volume -": "Vol-",
+    "Media Volume +": "Vol+", "Brightness": "Brilho",
+}
 
 
 def _short(name: str) -> str:
+    """Rótulo curto para a tecla/LED desenhado na prévia."""
     for prefix in ("Key: ", "Keyboard ", "LED "):
         if name.startswith(prefix):
             name = name[len(prefix):]
+    if name in _KEY_ABBREV:
+        return _KEY_ABBREV[name]
+    if name.startswith("Number Pad "):
+        return name[len("Number Pad "):]
+    name = name.replace(" (ANSI)", "").replace(" (ISO)", "")
     return name if len(name) <= 6 else name[:6]

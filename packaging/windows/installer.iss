@@ -22,6 +22,7 @@ PrivilegesRequired=lowest
 OutputDir=..\..\dist
 OutputBaseFilename=PrismaRGB-Setup-{#AppVersion}
 SetupIconFile=icon.ico
+LicenseFile=..\..\LICENSE
 UninstallDisplayIcon={app}\PrismaRGB.exe
 UninstallDisplayName=Prisma RGB
 Compression=lzma2/max
@@ -39,6 +40,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
 Name: "autostart"; Description: "Iniciar o Prisma RGB junto com o Windows"; GroupDescription: "Inicialização:"
+Name: "pawnio"; Description: "Baixar e instalar o driver PawnIO (necessário para o RGB da memória RAM e de algumas placas-mãe)"; GroupDescription: "Drivers opcionais:"; Flags: unchecked
 
 [InstallDelete]
 ; remove arquivos da versão anterior para não sobrar DLL velha
@@ -59,6 +61,31 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 Filename: "{app}\PrismaRGB.exe"; Description: "{cm:LaunchProgram,Prisma RGB}"; Flags: nowait postinstall skipifsilent
 ; atualização silenciosa (vinda do próprio app): reabre sozinho
 Filename: "{app}\PrismaRGB.exe"; Flags: nowait; Check: WizardSilent
+
+[Code]
+{ Baixa o instalador oficial do PawnIO (github.com/namazso/PawnIO.Setup) e o abre.
+  O próprio instalador do PawnIO pede permissão de administrador. Não roda em
+  atualizações silenciosas feitas pelo app. }
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  ErrorCode: Integer;
+  SetupPath: String;
+begin
+  if (CurStep = ssPostInstall) and WizardIsTaskSelected('pawnio') and not WizardSilent then
+  begin
+    try
+      DownloadTemporaryFile('https://github.com/namazso/PawnIO.Setup/releases/latest/download/PawnIO_setup.exe',
+        'PawnIO_setup.exe', '', nil);
+      SetupPath := ExpandConstant('{tmp}\PawnIO_setup.exe');
+      if not ShellExec('runas', SetupPath, '', '', SW_SHOWNORMAL, ewWaitUntilTerminated, ErrorCode) then
+        MsgBox('Não foi possível abrir o instalador do PawnIO (código ' + IntToStr(ErrorCode) + ').' + #13#10 +
+          'Você pode instalá-lo depois pelo site https://pawnio.eu', mbError, MB_OK);
+    except
+      MsgBox('Não foi possível baixar o PawnIO: ' + GetExceptionMessage + #13#10 +
+        'Você pode instalá-lo depois pelo site https://pawnio.eu', mbError, MB_OK);
+    end;
+  end;
+end;
 
 [UninstallRun]
 Filename: "{cmd}"; Parameters: "/C taskkill /IM PrismaRGB.exe /F"; Flags: runhidden; RunOnceId: "KillApp"

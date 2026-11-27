@@ -6,9 +6,16 @@ from pathlib import Path
 
 ROOT = Path(SPECPATH).resolve().parent.parent
 
+# Núcleo do OpenRGB embutido (gerado em native/out pelo build) e suas DLLs
+NATIVE = ROOT / "native" / "out"
+native_bins = [(str(p), ".") for p in sorted(NATIVE.glob("*.dll"))] + [(str(p), ".") for p in sorted(NATIVE.glob("*.so"))]
+if not native_bins:
+    print("AVISO: native/out vazio; o app será gerado sem o OpenRGB embutido")
+
 a = Analysis(
     [str(ROOT / "packaging" / "windows" / "launcher.py")],
     pathex=[str(ROOT)],
+    binaries=native_bins,
     datas=[(str(ROOT / "prisma_rgb" / "assets"), "prisma_rgb/assets")],
     hiddenimports=["hid"],
     excludes=["tkinter", "PySide6.QtWebEngineCore", "PySide6.QtWebEngineWidgets", "PySide6.Qt3DCore",

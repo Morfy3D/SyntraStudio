@@ -56,23 +56,72 @@ jobs:
       - name: Instalar dependências
         run: pip install . pyinstaller
 
+      # ---- Núcleo do OpenRGB embutido (C++) ----
+      - name: Cache do núcleo do OpenRGB
+        id: orgb-cache
+        uses: actions/cache@v4
+        with:
+          path: native/out
+          key: orgb-win64-${{ hashFiles('native/CMakeLists.txt', 'native/bridge/**', 'native/fetch_openrgb.py') }}
+
+      - name: Compilar núcleo do OpenRGB
+        if: steps.orgb-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          python native/fetch_openrgb.py
+          cmake -S native -B native/build -A x64
+          if ($LASTEXITCODE -ne 0) { throw "falha ao configurar o CMake" }
+          cmake --build native/build --config Release --parallel
+          if ($LASTEXITCODE -ne 0) { throw "falha ao compilar o OpenRGB" }
+          $dep = "native/third_party/OpenRGB/dependencies"
+          New-Item -ItemType Directory -Force native/out/modules | Out-Null
+          Copy-Item native/build/Release/prisma_openrgb.dll native/out/
+          Copy-Item "$dep/libusb-1.0.27/VS2019/MS64/dll/libusb-1.0.dll" native/out/
+          Copy-Item "$dep/hidapi-hotplug-win/x64/hidapi-hotplug.dll" native/out/
+          Copy-Item "$dep/PawnIO/PawnIOLib.dll" native/out/
+          Copy-Item "$dep/PawnIO/modules/*.bin" native/out/modules/
+          Copy-Item native/third_party/OpenRGB/LICENSE native/out/OpenRGB-LICENSE.txt
+          Get-ChildItem -Recurse native/out
+
+      - name: Testar núcleo do OpenRGB (dispositivos de depuração)
+        shell: pwsh
+        env:
+          PRISMA_OPENRGB_LIB: ${{ github.workspace }}\native\out\prisma_openrgb.dll
+        run: |
+          pip install pytest
+          python -m pytest -q tests/test_openrgb.py -k real -s
+          if ($LASTEXITCODE -ne 0) { throw "teste do núcleo embutido falhou" }
+
       - name: Gerar executável
         shell: pwsh
         run: |
           python packaging/windows/make_version_info.py $env:VERSION
           pyinstaller --noconfirm --log-level WARN packaging/windows/prisma-rgb.spec
           if (!(Test-Path dist/PrismaRGB/PrismaRGB.exe)) { throw "PrismaRGB.exe não foi gerado" }
+          if (!(Test-Path dist/PrismaRGB/_internal/prisma_openrgb.dll)) { throw "núcleo do OpenRGB não foi empacotado" }
+          # o OpenRGB procura os módulos do PawnIO ao lado do executável
+          Copy-Item native/out/modules/*.bin dist/PrismaRGB/
+          Copy-Item native/out/OpenRGB-LICENSE.txt dist/PrismaRGB/
+          Copy-Item LICENSE dist/PrismaRGB/LICENSE.txt
 
       - name: Testar executável (modo demo)
         shell: pwsh
         run: |
           $p = Start-Process dist/PrismaRGB/PrismaRGB.exe -ArgumentList "--demo" -PassThru
-          Start-Sleep -Seconds 12
-          if ($p.HasExited) { throw "o app fechou sozinho (código $($p.ExitCode))" }
-          Stop-Process -Id $p.Id -Force
           $log = Join-Path $env:APPDATA "prisma-rgb/prisma-rgb.log"
+          # espera o núcleo do OpenRGB terminar a detecção (até 90 s)
+          $ok = $false
+          for ($i = 0; $i -lt 90; $i++) {
+            Start-Sleep -Seconds 1
+            if ($p.HasExited) { break }
+            if ((Test-Path $log) -and (Select-String -Path $log -Pattern "Teclado \(OpenRGB demo\)" -Quiet)) { $ok = $true; break }
+          }
+          if ($p.HasExited) { Get-Content $log; throw "o app fechou sozinho (código $($p.ExitCode))" }
+          Stop-Process -Id $p.Id -Force
           Get-Content $log
           if (!(Select-String -Path $log -Pattern "Razer BlackWidow V3" -Quiet)) { throw "o app não iniciou corretamente" }
+          if (!(Select-String -Path $log -Pattern "OpenRGB 1.1 embutido iniciado" -Quiet)) { throw "o núcleo do OpenRGB não carregou" }
+          if (!$ok) { throw "o OpenRGB embutido não listou os dispositivos de depuração" }
 
       - name: Gerar instalador
         shell: pwsh

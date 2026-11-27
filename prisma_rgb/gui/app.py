@@ -493,7 +493,7 @@ class MainWindow(QMainWindow):
         self.sync.toggled.connect(self._toggle_sync)
         side.addWidget(self.sync)
         scan = QPushButton("Procurar dispositivos")
-        scan.clicked.connect(self.scan)
+        scan.clicked.connect(lambda: self.scan(rescan=True))
         side.addWidget(scan)
         orgb_row = QHBoxLayout()
         self.openrgb_label = QLabel()
@@ -532,8 +532,8 @@ class MainWindow(QMainWindow):
         self._errors = QTimer(self, interval=1000)
         self._errors.timeout.connect(self._show_errors)
         self._errors.start()
-        # OpenRGB: rescaneia se a lista dele mudar ou se ele for aberto depois do Prisma
-        self._openrgb_timer = QTimer(self, interval=5000)
+        # OpenRGB embutido: acompanha a detecção e atualiza a lista quando ela termina
+        self._openrgb_timer = QTimer(self, interval=1000)
         self._openrgb_timer.timeout.connect(self._watch_openrgb)
         self._openrgb_timer.start()
 
@@ -541,15 +541,15 @@ class MainWindow(QMainWindow):
         self._setup_tray()
 
     # -- dispositivos ------------------------------------------------------
-    def scan(self) -> None:
+    def scan(self, rescan: bool = False) -> None:
         current = self.current_device()
         current_id = current.id if current else None
         if self.demo:
             from .demo import demo_devices
 
-            self.manager.scan(native=demo_devices(self.manager.config))
+            self.manager.scan(native=demo_devices(self.manager.config), rescan=rescan)
         else:
-            self.manager.scan()
+            self.manager.scan(rescan=rescan)
         self.list.clear()
         for d in self.manager.devices:
             via = " · OpenRGB" if isinstance(d, OpenRGBDevice) else ""
@@ -569,35 +569,45 @@ class MainWindow(QMainWindow):
     # -- OpenRGB -------------------------------------------------------------
     def _update_openrgb_label(self) -> None:
         status = self.manager.openrgb_status
-        color = "#3ddc84" if status.startswith("conectado") else "#8c8ca3"
+        color = "#3ddc84" if status[0].isdigit() else "#ffb020" if status.startswith("procurando") else "#8c8ca3"
+        if self.manager.openrgb_error and status == "indisponível":
+            self.openrgb_label.setToolTip(self.manager.openrgb_error)
         self.openrgb_label.setText(f"<span style='color:{color}'>●</span> OpenRGB {status}")
 
     def _watch_openrgb(self) -> None:
-        cfg = self.manager.config
-        if not cfg.openrgb_enabled:
-            return
         if self.manager.openrgb_list_changed():
-            log.info("lista do OpenRGB mudou; procurando dispositivos de novo")
+            log.info("OpenRGB terminou a detecção; atualizando a lista")
             self.scan()
-            return
-        if self.manager.openrgb is None or not self.manager.openrgb.connected:
-            import socket
-
-            try:
-                with socket.create_connection((cfg.openrgb_host, cfg.openrgb_port), timeout=0.2):
-                    pass
-            except OSError:
-                return
-            log.info("OpenRGB apareceu; procurando dispositivos")
-            self.scan()
+        else:
+            self._update_openrgb_label()
 
     def _openrgb_settings(self) -> None:
         from .openrgb_dialog import OpenRGBDialog
 
-        dlg = OpenRGBDialog(self, self.manager.config)
+        cfg = self.manager.config
+        before = (cfg.openrgb_enabled, cfg.prefer_openrgb)
+        dlg = OpenRGBDialog(self, cfg, self.manager.openrgb)
         if dlg.exec():
             self.manager.save()
+            if dlg.relaunch_requested:
+                self._relaunch_as_admin()
+                return
+            if cfg.prefer_openrgb != before[1] and self.manager.openrgb and self.manager.openrgb.connected:
+                QMessageBox.information(self, "Prisma RGB", "Reinicie o Prisma RGB para aplicar a troca de driver.")
             self.scan()
+
+    def _relaunch_as_admin(self) -> None:
+        from .. import elevation
+
+        server = getattr(self, "instance_server", None)
+        if server:
+            server.close()  # deixa a nova instância abrir sem ser barrada
+        if elevation.relaunch_as_admin(["--minimized"] if not self.isVisible() else []):
+            self.quit()
+        else:
+            if server:
+                server.listen(INSTANCE_KEY)
+            QMessageBox.information(self, "Prisma RGB", "A permissão de administrador não foi concedida.")
 
     def current_device(self) -> Device | None:
         row = self.list.currentRow()
@@ -760,7 +770,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--demo", action="store_true", help="usa dispositivos simulados (sem hardware)")
     p.add_argument("--minimized", action="store_true", help="inicia escondido na bandeja")
     p.add_argument("-v", "--verbose", action="store_true")
+    p.add_argument("--after-restart", action="store_true", help=argparse.SUPPRESS)
     args = p.parse_args(argv)
+    if args.after_restart:
+        time.sleep(2)  # deixa a instância anterior liberar os dispositivos
     _setup_logging(args.verbose)
 
     log.info("Prisma RGB %s iniciando", __version__)
@@ -774,15 +787,11 @@ def main(argv: list[str] | None = None) -> int:
     if not args.demo and _notify_running_instance():
         return 0
 
-    demo_server = None
     if args.demo:
-        from ..devices.openrgb_fake import FakeOpenRGBServer
+        from .demo import demo_openrgb_backend
 
-        manager = Manager(config_path=config_dir() / "demo.json")
-        demo_server = FakeOpenRGBServer()  # simula o OpenRGB com alguns dispositivos
+        manager = Manager(config_path=config_dir() / "demo.json", openrgb_backend=demo_openrgb_backend())
         manager.config.openrgb_enabled = True
-        manager.config.openrgb_host = "127.0.0.1"
-        manager.config.openrgb_port = demo_server.port
     else:
         manager = Manager()
     win = MainWindow(manager, demo=args.demo)
@@ -791,6 +800,7 @@ def main(argv: list[str] | None = None) -> int:
     if not (args.minimized and win.tray):
         win.show()
     server = None if args.demo else _listen_for_instances(win)
+    win.instance_server = server
     if manager.config.check_updates and not args.demo:
         QTimer.singleShot(4000, lambda: win.updates.check(silent=True))
     try:

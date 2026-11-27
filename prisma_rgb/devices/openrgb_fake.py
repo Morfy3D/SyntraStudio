@@ -1,14 +1,12 @@
-"""Servidor SDK do OpenRGB simulado (para testes e para o modo demo).
+"""Núcleo do OpenRGB simulado (para testes e para o modo demo sem a biblioteca).
 
-Serializa controladores no formato do protocolo 4 e registra o que o
-cliente envia.
+Serializa controladores no formato do protocolo 4 (como a ponte nativa faz)
+e registra os comandos recebidos.
 """
 
 from __future__ import annotations
 
-import socket
 import struct
-import threading
 from dataclasses import dataclass, field
 
 from ..color import RGB
@@ -74,92 +72,76 @@ def sample_controllers() -> list[o.ORGBController]:
 
 @dataclass
 class Received:
-    pkt_id: int
-    dev_idx: int
-    payload: bytes
+    cmd: str
+    index: int
+    args: tuple
 
 
 @dataclass
-class FakeOpenRGBServer:
-    controllers: list[o.ORGBController] = field(default_factory=sample_controllers)
-    protocol: int = 4
+class FakeBackend:
+    """Mesma interface de ``EmbeddedOpenRGB``, sem hardware."""
+
+    controllers_data: list[o.ORGBController] = field(default_factory=sample_controllers)
     received: list[Received] = field(default_factory=list)
+    detecting: bool = False
+    protocol: int = 4
+    connected: bool = False
+    _version: int = 1
 
-    def __post_init__(self) -> None:
-        self._srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        self._srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        self._srv.bind(("127.0.0.1", 0))
-        self._srv.listen(4)
-        self.port = self._srv.getsockname()[1]
-        self._conns: list[socket.socket] = []
-        self._event = threading.Condition()
-        threading.Thread(target=self._accept, daemon=True).start()
+    def start(self) -> None:
+        self.connected = True
 
-    def _accept(self) -> None:
-        while True:
-            try:
-                conn, _ = self._srv.accept()
-            except OSError:
-                return
-            self._conns.append(conn)
-            threading.Thread(target=self._serve, args=(conn,), daemon=True).start()
+    def is_detecting(self) -> bool:
+        return self.detecting
 
-    def _send(self, conn: socket.socket, pkt_id: int, payload: bytes, dev: int = 0) -> None:
-        conn.sendall(o.HEADER.pack(o.MAGIC, dev, pkt_id, len(payload)) + payload)
+    def detection_percent(self) -> int:
+        return 50 if self.detecting else 100
 
-    def _serve(self, conn: socket.socket) -> None:
-        def exact(n: int) -> bytes:
-            buf = b""
-            while len(buf) < n:
-                chunk = conn.recv(n - len(buf))
-                if not chunk:
-                    raise ConnectionError
-                buf += chunk
-            return buf
+    def list_version(self) -> int:
+        return self._version
 
-        client_proto = 0
-        try:
-            while True:
-                _m, dev, pid, size = o.HEADER.unpack(exact(o.HEADER.size))
-                data = exact(size) if size else b""
-                with self._event:
-                    self.received.append(Received(pid, dev, data))
-                    self._event.notify_all()
-                if pid == o.PKT_PROTOCOL_VERSION:
-                    client_proto = struct.unpack("<I", data)[0]
-                    self._send(conn, pid, struct.pack("<I", self.protocol))
-                elif pid == o.PKT_CONTROLLER_COUNT:
-                    self._send(conn, pid, struct.pack("<I", len(self.controllers)))
-                elif pid == o.PKT_CONTROLLER_DATA:
-                    proto = min(client_proto, self.protocol)
-                    self._send(conn, pid, serialize_controller(self.controllers[dev], proto), dev)
-                elif pid == o.PKT_RESIZE_ZONE:
-                    zi, n = struct.unpack("<ii", data)
-                    z = self.controllers[dev].zones[zi]
-                    z.leds_count = n
-                    c = self.controllers[dev]
-                    total = sum(zz.leds_count for zz in c.zones)
-                    c.led_names = [f"LED {i}" for i in range(total)]
-                    c.colors = [RGB(0, 0, 0)] * total
-        except (ConnectionError, OSError):
-            pass
+    def rescan(self) -> None:
+        self._version += 1
+        self.received.append(Received("rescan", -1, ()))
 
-    def wait_for(self, pkt_id: int, count: int = 1, timeout: float = 2.0) -> list[Received]:
-        with self._event:
-            self._event.wait_for(lambda: sum(r.pkt_id == pkt_id for r in self.received) >= count, timeout)
-            return [r for r in self.received if r.pkt_id == pkt_id]
+    def add_controller(self, c: o.ORGBController) -> None:
+        self.controllers_data.append(c)
+        self._version += 1
 
-    def notify_list_changed(self) -> None:
-        for c in self._conns:
-            try:
-                self._send(c, o.PKT_DEVICE_LIST_UPDATED, b"")
-            except OSError:
-                pass
+    def controller_count(self) -> int:
+        return len(self.controllers_data)
 
-    def close(self) -> None:
-        self._srv.close()
-        for c in self._conns:
-            try:
-                c.close()
-            except OSError:
-                pass
+    def controller(self, index: int) -> o.ORGBController:
+        # passa pela serialização binária, como a ponte real
+        return o.parse_controller(serialize_controller(self.controllers_data[index], 4), index, 4)
+
+    def controllers(self) -> list[o.ORGBController]:
+        return [] if self.detecting else [self.controller(i) for i in range(len(self.controllers_data))]
+
+    def update_leds(self, index: int, colors: list[RGB]) -> None:
+        payload = o.leds_payload(colors)
+        size, n = struct.unpack_from("<IH", payload)
+        assert size == len(payload) and n == len(colors)
+        self.received.append(Received("leds", index, (list(colors),)))
+
+    def set_custom_mode(self, index: int) -> None:
+        self.received.append(Received("custom", index, ()))
+
+    def update_mode(self, index: int, mode_idx: int, mode: o.ORGBMode) -> None:
+        payload = o.mode_payload(mode_idx, mode)
+        parsed = o.parse_mode(o._Reader(payload[8:]), 4)
+        self.received.append(Received("mode", index, (mode_idx, parsed)))
+
+    def resize_zone(self, index: int, zone_idx: int, size: int) -> None:
+        c = self.controllers_data[index]
+        c.zones[zone_idx].leds_count = size
+        total = sum(z.leds_count for z in c.zones)
+        c.led_names = [f"LED {i}" for i in range(total)]
+        c.colors = [RGB(0, 0, 0)] * total
+        self.received.append(Received("resize", index, (zone_idx, size)))
+
+    def shutdown(self) -> None:
+        self.connected = False
+
+    def calls(self, cmd: str) -> list[Received]:
+        return [r for r in self.received if r.cmd == cmd]
