@@ -250,8 +250,9 @@ def find_library() -> Path | None:
         base = Path(getattr(sys, "_MEIPASS", Path(sys.executable).parent))
         candidates += [base / LIB_NAME, Path(sys.executable).parent / LIB_NAME]
     here = Path(__file__).resolve().parent.parent
-    candidates += [here / "native" / LIB_NAME, here.parent / "native" / "build" / LIB_NAME,
-                   here.parent / "native" / "build" / "Release" / LIB_NAME]
+    root = here.parent / "native"
+    candidates += [here / "native" / LIB_NAME, root / "out" / LIB_NAME, root / "build" / LIB_NAME,
+                   root / "build" / "RelWithDebInfo" / LIB_NAME, root / "build" / "Release" / LIB_NAME]
     return next((c for c in candidates if c.is_file()), None)
 
 

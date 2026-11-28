@@ -116,6 +116,16 @@ O núcleo do OpenRGB 1.1 (detecção e drivers, sem a interface dele) é compila
 * **Memória RAM e algumas placas-mãe** precisam do driver **PawnIO** (opção *Drivers opcionais* no instalador, que baixa o instalador oficial em [pawnio.eu](https://pawnio.eu)) e de o app rodar como administrador. Use **OpenRGB… → Reabrir como administrador**. Teclados, mouses, controladoras USB, fitas e fans USB funcionam sem isso.
 * As configurações internas do núcleo ficam em `%APPDATA%\prisma-rgb\openrgb`.
 
+### Build local completo (Windows)
+
+Com Python 3.12, Visual Studio 2022 Build Tools (C++) e, para o instalador, Inno Setup 6:
+
+```powershell
+.\scripts\build-windows.ps1 -Installer
+```
+
+Roda os testes, compila o núcleo do OpenRGB, gera `dist\PrismaRGB\PrismaRGB.exe` e o instalador. Builds seguintes são incrementais.
+
 ### Compilando o núcleo
 
 O GitHub Actions faz isso sozinho. Para compilar localmente (CMake 3.20+ e um compilador C++17; no Linux, também `libusb-1.0`, `hidapi` e `mbedtls`):
