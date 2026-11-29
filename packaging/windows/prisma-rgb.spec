@@ -29,7 +29,7 @@ exe = EXE(
     a.scripts,
     [],
     exclude_binaries=True,
-    name="PrismaRGB",
+    name="SyntraStudio",
     console=False,
     icon=str(ROOT / "packaging" / "windows" / "icon.ico"),
     version=str(ROOT / "build" / "version_info.txt") if (ROOT / "build" / "version_info.txt").exists() else None,

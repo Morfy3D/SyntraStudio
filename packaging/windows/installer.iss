@@ -20,10 +20,10 @@ DisableProgramGroupPage=yes
 DisableDirPage=auto
 PrivilegesRequired=lowest
 OutputDir=..\..\dist
-OutputBaseFilename=PrismaRGB-Setup-{#AppVersion}
+OutputBaseFilename=SyntraStudio-Setup-{#AppVersion}
 SetupIconFile=icon.ico
 LicenseFile=..\..\LICENSE
-UninstallDisplayIcon={app}\PrismaRGB.exe
+UninstallDisplayIcon={app}\SyntraStudio.exe
 UninstallDisplayName=Syntra Studio
 Compression=lzma2/max
 SolidCompression=yes
@@ -50,17 +50,17 @@ Type: filesandordirs; Name: "{app}\_internal"
 Source: "..\..\dist\SyntraStudio\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{autoprograms}\Syntra Studio"; Filename: "{app}\PrismaRGB.exe"
-Name: "{autodesktop}\Syntra Studio"; Filename: "{app}\PrismaRGB.exe"; Tasks: desktopicon
+Name: "{autoprograms}\Syntra Studio"; Filename: "{app}\SyntraStudio.exe"
+Name: "{autodesktop}\Syntra Studio"; Filename: "{app}\SyntraStudio.exe"; Tasks: desktopicon
 
 [Registry]
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "PrismaRGB"; ValueData: """{app}\PrismaRGB.exe"" --minimized"; Tasks: autostart; Flags: uninsdeletevalue
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "PrismaRGB"; ValueData: """{app}\SyntraStudio.exe"" --minimized"; Tasks: autostart; Flags: uninsdeletevalue
 
 [Run]
 ; instalação normal: oferece abrir no final
-Filename: "{app}\PrismaRGB.exe"; Description: "{cm:LaunchProgram,Syntra Studio}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\SyntraStudio.exe"; Description: "{cm:LaunchProgram,Syntra Studio}"; Flags: nowait postinstall skipifsilent
 ; atualização silenciosa (vinda do próprio app): reabre sozinho
-Filename: "{app}\PrismaRGB.exe"; Flags: nowait; Check: WizardSilent
+Filename: "{app}\SyntraStudio.exe"; Flags: nowait; Check: WizardSilent
 
 [Code]
 { Baixa o instalador oficial do PawnIO (github.com/namazso/PawnIO.Setup) e o abre.
@@ -88,4 +88,4 @@ begin
 end;
 
 [UninstallRun]
-Filename: "{cmd}"; Parameters: "/C taskkill /IM PrismaRGB.exe /F"; Flags: runhidden; RunOnceId: "KillApp"
+Filename: "{cmd}"; Parameters: "/C taskkill /IM SyntraStudio.exe /F"; Flags: runhidden; RunOnceId: "KillApp"

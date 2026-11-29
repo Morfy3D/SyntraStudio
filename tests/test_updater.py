@@ -23,11 +23,11 @@ def test_parse_release_picks_installer_asset():
         "html_url": "https://example/rel",
         "assets": [
             {"name": "source.zip", "browser_download_url": "u0", "size": 1},
-            {"name": "PrismaRGB-Setup-1.4.0.exe", "browser_download_url": "u1", "size": 1234},
+            {"name": "SyntraStudio-Setup-1.4.0.exe", "browser_download_url": "u1", "size": 1234},
         ],
     }
     r = updater.parse_release(data)
-    assert (r.version, r.asset_name, r.asset_url, r.asset_size) == ("1.4.0", "PrismaRGB-Setup-1.4.0.exe", "u1", 1234)
+    assert (r.version, r.asset_name, r.asset_url, r.asset_size) == ("1.4.0", "SyntraStudio-Setup-1.4.0.exe", "u1", 1234)
 
 
 def test_release_without_installer():
