@@ -1,4 +1,9 @@
-"""Interface gráfica do Prisma RGB (PySide6)."""
+"""Syntra Studio — interface gráfica (PySide6), estilo futurista.
+
+Camadas: ``Manager`` (OpenRGB embutido + efeitos) ← ``HardwareWorker`` (fila
+fora da thread da interface) ← esta janela e as telas de ``pages.py``.
+Preferências, personalização e perfis ficam em ``store.py``.
+"""
 
 from __future__ import annotations
 
@@ -9,74 +14,39 @@ import sys
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QPoint, QRectF, QSize, Qt, QTimer, QUrl
+from PySide6.QtGui import QAction, QColor, QDesktopServices, QIcon, QKeySequence, QPainter, QPixmap, QShortcut
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
-from PySide6.QtGui import QAction, QColor, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (
-    QApplication,
-    QCheckBox,
-    QColorDialog,
-    QComboBox,
-    QFormLayout,
-    QFrame,
-    QGridLayout,
-    QHBoxLayout,
-    QLabel,
-    QListWidget,
-    QListWidgetItem,
-    QMainWindow,
-    QMenu,
-    QMessageBox,
-    QPushButton,
-    QScrollArea,
-    QSlider,
-    QSpinBox,
-    QSystemTrayIcon,
-    QVBoxLayout,
-    QWidget,
+    QApplication, QButtonGroup, QFrame, QScrollArea, QSizePolicy, QHBoxLayout, QMainWindow, QMenu, QMessageBox, QPushButton, QStackedWidget,
+    QSystemTrayIcon, QVBoxLayout, QWidget,
 )
 
 from .. import __version__, autostart
-from ..color import RGB
 from ..config import config_dir
-from ..devices.base import Device, Zone
-from ..devices.nollie import NollieController
-from ..devices.openrgb import OpenRGBDevice
-from ..effects import EFFECTS_BY_ID, EffectState, render
-from ..manager import Manager, mode_options
+from ..devices.base import Device
+from ..effects import EffectState
+from ..manager import Manager
+from . import theme as themes
+from .editor import mode_info, norm_mode, preview_frame
+from ..fans import FanService
+from .canvas_page import CanvasFeed, CanvasPage
+from .fans_page import FansPage
+from .pages import AllPage, DevicePage, NameDialog, ProfilesPage, SettingsPage
+from .store import ProfileStore, UiPrefs
 from .update_ui import UpdateController
+from .widgets import (
+    DeviceTile, HudBackdrop, vivid,
+    ElidedLabel, LightBar, ThemedWidget, Throttle, TitleBar, Toast, button, default_icon, icon_pixmap, label,
+    make_icon,
+)
+from .worker import HardwareWorker
 
 log = logging.getLogger("prisma_rgb")
 
 ICON_PATH = Path(__file__).resolve().parent.parent / "assets" / "icon.png"
 INSTANCE_KEY = "prisma-rgb-single-instance"
-
-STYLE = """
-* { font-family: 'Segoe UI', 'Inter', 'Noto Sans', sans-serif; font-size: 13px; color: #e6e6ef; }
-QMainWindow, QWidget#root, QWidget#panel { background: #14141c; }
-QListWidget { background: #1c1c27; border: none; border-radius: 10px; padding: 6px; }
-QListWidget::item { padding: 10px; border-radius: 8px; }
-QListWidget::item:selected { background: #2d2d44; color: #ffffff; }
-QFrame#card { background: #1c1c27; border-radius: 12px; }
-QLabel#title { font-size: 20px; font-weight: 600; }
-QLabel#subtitle { color: #8c8ca3; }
-QLabel#section { font-size: 11px; font-weight: 700; color: #8c8ca3; letter-spacing: 1px; }
-QComboBox, QSpinBox { background: #252534; border: 1px solid #33334a; border-radius: 6px; padding: 6px 8px; }
-QComboBox QAbstractItemView { background: #252534; selection-background-color: #3b3b5c; }
-QPushButton { background: #2d2d44; border: none; border-radius: 6px; padding: 8px 14px; }
-QPushButton:hover { background: #3b3b5c; }
-QPushButton#primary { background: #6c5ce7; color: white; font-weight: 600; }
-QPushButton#primary:hover { background: #7d6ff0; }
-QSlider::groove:horizontal { height: 4px; background: #33334a; border-radius: 2px; }
-QSlider::handle:horizontal { background: #a29bfe; width: 14px; margin: -6px 0; border-radius: 7px; }
-QSlider::sub-page:horizontal { background: #6c5ce7; border-radius: 2px; }
-QScrollArea { border: none; background: transparent; }
-QStatusBar { color: #8c8ca3; }
-"""
-
-
-def qcolor(c: RGB) -> QColor:
-    return QColor(c.r, c.g, c.b)
+EDGE = 5  # borda para redimensionar a janela sem moldura
 
 
 def app_icon() -> QIcon:
@@ -94,618 +64,798 @@ def app_icon() -> QIcon:
     return QIcon(pm)
 
 
-def approximate_effect(name: str, has_colors: bool) -> str:
-    """Efeito em software parecido com um modo de hardware, só para a prévia."""
-    n = name.lower()
-    for keys, eff in (
-        (("off", "deslig"), "off"),
-        (("breath", "respira", "pulse"), "breathing"),
-        (("star", "twinkle", "sparkle"), "starlight"),
-        (("spectrum", "cycle", "ciclo", "espectro"), "spectrum"),
-        (("wave", "onda", "rainbow", "arco", "marquee", "chase"), "rainbow"),
-        (("static", "estático", "direct", "reativo", "reactive"), "static"),
-    ):
-        if any(k in n for k in keys):
-            return eff
-    return "static" if has_colors else "rainbow"
+class NavItem(QPushButton):
+    """Item da lateral: ícone, nome e (para dispositivos) a faixa de luz ao vivo."""
 
-
-class ColorButton(QPushButton):
-    changed = Signal(str)
-
-    def __init__(self, color: str = "#ffffff") -> None:
+    def __init__(self, key: str, text: str, icon: str, with_bar: bool) -> None:
         super().__init__()
-        self.setFixedSize(QSize(44, 32))
+        self.key = key
+        self.icon_name = icon
+        self.setObjectName("nav")
+        self.setCheckable(True)
         self.setCursor(Qt.PointingHandCursor)
-        self.clicked.connect(self._pick)
-        self.set_color(color)
+        self.setFocusPolicy(Qt.TabFocus)
+        self.setAccessibleName(text)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(10, 8, 10, 8)
+        lay.setSpacing(11)
+        self.icon_lbl = label()
+        self.icon_lbl.setFixedSize(20, 20)
+        self.icon_lbl.setAttribute(Qt.WA_TransparentForMouseEvents)
+        lay.addWidget(self.icon_lbl, 0, Qt.AlignVCenter)
+        col = QVBoxLayout()
+        col.setSpacing(5)
+        self.text = ElidedLabel(text)
+        self.text.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self.text.setMinimumWidth(self.text.fontMetrics().horizontalAdvance(text) + 6)
+        if not with_bar:  # Perfis/Ajustes: texto inteiro, sem encurtar
+            self.text.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Preferred)
+            self.text.setFixedWidth(round(self.text.fontMetrics().horizontalAdvance(text) * 1.25) + 12)  # folga: a fonte do tema chega depois
+            self.setMinimumWidth(self.text.width() + 20 + 11 + 24)
+        col.addWidget(self.text)
+        self.bar = None
+        if with_bar:
+            self.bar = LightBar(4)
+            self.bar.setAttribute(Qt.WA_TransparentForMouseEvents)
+            col.addWidget(self.bar)
+        lay.addLayout(col, 1)
+        self.err = label("", "error")
+        self.err.setAttribute(Qt.WA_TransparentForMouseEvents)
+        lay.addWidget(self.err)
+        self.setMinimumHeight(52 if with_bar else 40)
 
-    def set_color(self, color: str) -> None:
-        self.color = color
-        self.setStyleSheet(f"background: {color}; border: 2px solid #33334a; border-radius: 6px;")
+    def set_theme(self, p) -> None:
+        self.icon_lbl.setPixmap(icon_pixmap(self.icon_name, p.accent if self.isChecked() else p.text, 20))
+        if self.bar is not None:
+            self.bar.set_theme(p)
 
-    def _pick(self) -> None:
-        c = QColorDialog.getColor(QColor(self.color), self, "Escolher cor")
-        if c.isValid():
-            self.set_color(c.name())
-            self.changed.emit(c.name())
-
-
-class LedView(QWidget):
-    """Desenha os LEDs de uma zona; em matriz (teclado) permite pintar com o mouse."""
-
-    painted = Signal(int)  # índice do LED
-
-    def __init__(self, zone: Zone) -> None:
-        super().__init__()
-        self.zone = zone
-        self.colors: list[RGB] = []
-        self.paint_enabled = False
-        self.setMouseTracking(False)
-        if zone.matrix:
-            self.setMinimumHeight(zone.matrix[0] * 34 + 8)
-        else:
-            self.setFixedHeight(22)
-
-    def _cells(self):
-        n = self.zone.led_count
-        if self.zone.matrix:
-            rows, cols = self.zone.matrix
-            w = (self.width() - 8) / cols
-            h = (self.height() - 8) / rows
-            for i in range(n):
-                r, c = divmod(i, cols)
-                yield i, QRectF(4 + c * w + 2, 4 + r * h + 2, w - 4, h - 4)
-        else:
-            w = (self.width() - 4) / max(1, n)
-            for i in range(n):
-                yield i, QRectF(2 + i * w, 3, max(1.0, w - 1), 16)
-
-    def paintEvent(self, _ev) -> None:
-        p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
-        labels = self.zone.labels
-        for i, rect in self._cells():
-            if self.zone.matrix and labels and i < len(labels) and not labels[i]:
-                continue  # posição sem tecla
-            c = self.colors[i] if i < len(self.colors) else RGB(0, 0, 0)
-            p.setPen(QColor("#33334a"))
-            p.setBrush(qcolor(c))
-            p.drawRoundedRect(rect, 4, 4)
-            if self.zone.matrix and labels and i < len(labels):
-                lum = 0.299 * c.r + 0.587 * c.g + 0.114 * c.b
-                p.setPen(QColor("#000000" if lum > 140 else "#d0d0e0"))
-                f = p.font()
-                f.setPointSizeF(7)
-                p.setFont(f)
-                p.drawText(rect, Qt.AlignCenter, labels[i])
-        p.end()
-
-    def _hit(self, pos) -> int | None:
-        for i, rect in self._cells():
-            if rect.contains(pos):
-                return i
-        return None
-
-    def mousePressEvent(self, ev) -> None:
-        self._paint_at(ev.position())
-
-    def mouseMoveEvent(self, ev) -> None:
-        if ev.buttons() & Qt.LeftButton:
-            self._paint_at(ev.position())
-
-    def _paint_at(self, pos) -> None:
-        if not self.paint_enabled:
-            return
-        i = self._hit(pos)
-        if i is not None:
-            self.painted.emit(i)
+    def set_text(self, text: str) -> None:
+        self.text.setText(text)
+        self.setAccessibleName(text)
 
 
-class DevicePanel(QWidget):
-    """Painel de controles de um dispositivo."""
+class NotificationsPanel(QFrame):
+    """Painel do sino: atualização disponível ou "tudo em dia"."""
 
-    def __init__(self, window: "MainWindow", device: Device) -> None:
-        super().__init__()
-        self.window = window
-        self.manager = window.manager
-        self.device = device
-        self.state = EffectState()
-        self._building = True
-
-        s = self.manager.settings(device)
-        root = QVBoxLayout(self)
-        root.setContentsMargins(0, 0, 0, 0)
-        root.setSpacing(14)
-
-        title = QLabel(device.name)
-        title.setObjectName("title")
-        via = " · via OpenRGB" if isinstance(device, OpenRGBDevice) else ""
-        sub = QLabel(f"{device.type_name}{via}")
-        sub.setObjectName("subtitle")
-        root.addWidget(title)
-        root.addWidget(sub)
-
-        # --- Efeito ---
-        card = self._card(root, "EFEITO")
-        form = QFormLayout()
-        form.setHorizontalSpacing(16)
-        form.setVerticalSpacing(10)
-        card.addLayout(form)
-
-        self.mode = QComboBox()
-        for mid, name in mode_options(device):
-            self.mode.addItem(name, mid)
-        idx = self.mode.findData(s.mode)
-        self.mode.setCurrentIndex(max(0, idx))
-        self.mode.currentIndexChanged.connect(self._changed)
-        form.addRow("Modo", self.mode)
-
-        colors_row = QHBoxLayout()
-        cs = (s.colors + ["#ffffff", "#000000"])[:2]
-        self.color_btns = [ColorButton(cs[0]), ColorButton(cs[1])]
-        for b in self.color_btns:
-            b.changed.connect(lambda *_: self._changed())
-            colors_row.addWidget(b)
-        colors_row.addStretch()
-        self.colors_label = QLabel("Cores")
-        form.addRow(self.colors_label, colors_row)
-
-        self.speed = QSlider(Qt.Horizontal)
-        self.speed.setRange(1, 40)
-        self.speed.setValue(round(s.speed * 10))
-        self.speed.valueChanged.connect(self._changed)
-        self.speed_label = QLabel("Velocidade")
-        form.addRow(self.speed_label, self.speed)
-
-        self.brightness = QSlider(Qt.Horizontal)
-        self.brightness.setRange(0, 100)
-        self.brightness.setValue(round(s.brightness * 100))
-        self.brightness.valueChanged.connect(self._changed)
-        self.brightness_label = QLabel("Brilho")
-        form.addRow(self.brightness_label, self.brightness)
-
-        self.direction = QComboBox()
-        self.direction.addItem("Esquerda → direita", 1)
-        self.direction.addItem("Direita → esquerda", 2)
-        self.direction.setCurrentIndex(0 if s.direction != 2 else 1)
-        self.direction.currentIndexChanged.connect(self._changed)
-        self.direction_label = QLabel("Direção")
-        form.addRow(self.direction_label, self.direction)
-
-        # --- Prévia ---
-        prev = self._card(root, "PRÉVIA")
-        self.hint = QLabel("Clique e arraste nas teclas para pintar com a cor 1.")
-        self.hint.setObjectName("subtitle")
-        prev.addWidget(self.hint)
-        self.views: list[LedView] = []
-        for zi, zone in enumerate(device.zones):
-            if zone.led_count == 0:
-                continue
-            if not zone.matrix:
-                lbl = QLabel(f"{zone.name} · {zone.led_count} LEDs")
-                lbl.setObjectName("subtitle")
-                prev.addWidget(lbl)
-            v = LedView(zone)
-            v.painted.connect(lambda i, zi=zi: self._paint(zi, i))
-            v.setProperty("zone_idx", zi)
-            self.views.append(v)
-            prev.addWidget(v)
-        if not self.views:
-            empty = QLabel("Nenhum LED configurado. Defina quantos LEDs há em cada porta abaixo.")
-            empty.setObjectName("subtitle")
-            empty.setWordWrap(True)
-            prev.addWidget(empty)
-        if device.zones and device.zones[0].matrix:
-            row = QHBoxLayout()
-            fill = QPushButton("Preencher tudo com a cor 1")
-            fill.clicked.connect(self._fill)
-            clear = QPushButton("Limpar")
-            clear.clicked.connect(self._clear)
-            row.addWidget(fill)
-            row.addWidget(clear)
-            row.addStretch()
-            prev.addLayout(row)
-
-        # --- Zonas configuráveis (portas da Nollie, headers ARGB via OpenRGB) ---
-        resizable = device.resizable_zones()
-        if resizable:
-            ports = self._card(root, "PORTAS ARGB" if isinstance(device, NollieController) else "ZONAS CONFIGURÁVEIS")
-            text = (
-                "A Nollie não detecta quantos LEDs estão ligados. Informe a quantidade em cada porta."
-                if isinstance(device, NollieController)
-                else "Informe quantos LEDs estão ligados em cada conector ARGB (ex.: fitas e fans)."
-            )
-            info = QLabel(text)
-            info.setObjectName("subtitle")
-            info.setWordWrap(True)
-            ports.addWidget(info)
-            grid = QGridLayout()
-            self.port_spins: list[tuple[int, QSpinBox]] = []
-            for n, (zi, lo, hi) in enumerate(resizable):
-                sp = QSpinBox()
-                sp.setRange(lo, hi)
-                sp.setValue(device.zones[zi].led_count)
-                sp.setToolTip(f"{lo} a {hi} LEDs")
-                self.port_spins.append((zi, sp))
-                r, c = divmod(n, 4 if len(resizable) > 2 else 2)
-                grid.addWidget(QLabel(device.zones[zi].name), r, c * 2)
-                grid.addWidget(sp, r, c * 2 + 1)
-            ports.addLayout(grid)
-            apply_btn = QPushButton("Aplicar")
-            apply_btn.setObjectName("primary")
-            apply_btn.clicked.connect(self._apply_ports)
-            ports.addWidget(apply_btn, alignment=Qt.AlignLeft)
-
-        root.addStretch()
-        self._building = False
-        self._update_visibility()
-
-    def _card(self, parent: QVBoxLayout, title: str) -> QVBoxLayout:
-        frame = QFrame()
-        frame.setObjectName("card")
-        lay = QVBoxLayout(frame)
-        lay.setContentsMargins(18, 14, 18, 18)
+    def __init__(self, win: "MainWindow") -> None:
+        super().__init__(win, Qt.Popup)
+        self.setObjectName("popup")
+        self.setAttribute(Qt.WA_StyledBackground, True)
+        self.setFixedWidth(340)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(18, 16, 18, 16)
         lay.setSpacing(10)
-        t = QLabel(title)
-        t.setObjectName("section")
-        lay.addWidget(t)
-        parent.addWidget(frame)
-        return lay
-
-    # -- estado ------------------------------------------------------------
-    def _hw_effect(self):
-        mid = self.mode.currentData() or "sw:static"
-        kind, _, eff = mid.partition(":")
-        return {e.id: e for e in self.device.hardware_effects()}.get(eff) if kind == "hw" else None
-
-    def _mode_info(self) -> tuple[str, str, int, bool, bool]:
-        """(tipo, efeito, nº de cores, tem velocidade, tem direção)"""
-        mid = self.mode.currentData() or "sw:static"
-        kind, _, eff = mid.partition(":")
-        hw = self._hw_effect()
-        if hw:
-            return kind, eff, hw.colors, hw.has_speed, hw.has_direction
-        info = EFFECTS_BY_ID.get(eff)
-        return kind, eff, (info.colors if info else 1), bool(info and info.animated), False
-
-    def _update_visibility(self) -> None:
-        kind, eff, ncolors, has_speed, has_dir = self._mode_info()
-        hw = self._hw_effect()
-        show_brightness = hw is None or hw.has_brightness
-        self.brightness.setVisible(show_brightness)
-        self.brightness_label.setVisible(show_brightness)
-        for i, b in enumerate(self.color_btns):
-            b.setVisible(i < ncolors)
-        self.colors_label.setVisible(ncolors > 0)
-        self.speed.setVisible(has_speed)
-        self.speed_label.setVisible(has_speed)
-        self.direction.setVisible(has_dir)
-        self.direction_label.setVisible(has_dir)
-        painting = kind == "sw" and eff == "custom"
-        self.hint.setVisible(painting)
-        for v in self.views:
-            v.paint_enabled = painting and bool(v.zone.matrix)
-
-    def _changed(self, *_args) -> None:
-        if self._building:
+        lay.addWidget(label("Notificações", "h2"))
+        rel = win.updates.release
+        if rel is None:
+            lay.addWidget(label(f"Nenhuma novidade. Você está na versão {__version__}.", "muted", wrap=True))
+            if win.last_update_check:
+                lay.addWidget(label("Última verificação às " + time.strftime("%H:%M", time.localtime(win.last_update_check)), "small"))
+            b = button("Procurar atualizações")
+            b.clicked.connect(lambda: (self.close(), win.updates.check(silent=False)))
+            lay.addWidget(b, 0, Qt.AlignLeft)
             return
-        s = self.manager.settings(self.device)
-        s.mode = self.mode.currentData()
-        s.colors = [b.color for b in self.color_btns]
-        s.speed = self.speed.value() / 10
-        s.brightness = self.brightness.value() / 100
-        s.direction = self.direction.currentData()
-        self._update_visibility()
-        self.window.apply_device(self.device)
-
-    def _custom(self) -> list[str]:
-        s = self.manager.settings(self.device)
-        n = sum(z.led_count for z in self.device.zones[:1])
-        if len(s.custom) < n:
-            s.custom = s.custom + ["#000000"] * (n - len(s.custom))
-        return s.custom
-
-    def _paint(self, zone_idx: int, led: int) -> None:
-        if zone_idx != 0:
-            return
-        custom = self._custom()
-        color = self.color_btns[0].color
-        if custom[led] != color:
-            custom[led] = color
-            self.window.apply_device(self.device, delay_ms=30)
-
-    def _fill(self) -> None:
-        s = self.manager.settings(self.device)
-        s.custom = [self.color_btns[0].color] * len(self._custom())
-        if self.mode.currentData() != "sw:custom":
-            self.mode.setCurrentIndex(self.mode.findData("sw:custom"))
-        self.window.apply_device(self.device)
-
-    def _clear(self) -> None:
-        s = self.manager.settings(self.device)
-        s.custom = ["#000000"] * len(self._custom())
-        self.window.apply_device(self.device)
-
-    def _apply_ports(self) -> None:
-        sizes = {zi: sp.value() for zi, sp in self.port_spins}
-        try:
-            self.manager.resize_zones(self.device, sizes)
-        except Exception as exc:
-            QMessageBox.warning(self, "Prisma RGB", f"Não foi possível alterar as zonas: {exc}")
-            return
-        self.manager.save()
-        self.window.rebuild_panel()
-
-    # -- prévia ------------------------------------------------------------
-    def refresh_preview(self, t: float) -> None:
-        s = self.manager.settings(self.device)
-        kind, eff, *_ = self._mode_info()
-        colors = [RGB.from_hex(c) for c in s.colors]
-        for v in self.views:
-            zi = v.property("zone_idx")
-            if kind == "hw":
-                # não dá para ler o efeito do firmware; mostra uma aproximação pelo nome
-                hw = self._hw_effect()
-                eff_sw = approximate_effect(hw.name if hw else eff, bool(hw and hw.colors))
-            else:
-                eff_sw = eff
-            custom = [RGB.from_hex(c) for c in s.custom] if eff_sw == "custom" else None
-            v.colors = render(eff_sw, zi, v.zone, t, colors, s.speed, max(0.15, s.brightness), custom, self.state)
-            v.update()
+        lay.addWidget(label(f"Versão {rel.version} disponível", None))
+        lay.addWidget(label(f"Você tem a {__version__}.", "small"))
+        notes = (rel.notes or "").strip()
+        if notes:
+            n = label(notes[:500] + ("…" if len(notes) > 500 else ""), "muted", wrap=True)
+            n.setTextFormat(Qt.PlainText)
+            lay.addWidget(n)
+        row = QHBoxLayout()
+        inst = button("Instalar e reabrir" if win.updates.can_install(rel) else "Abrir página de download", "primary")
+        inst.clicked.connect(lambda: (self.close(), win.updates.install(rel)))
+        skip = button("Pular esta versão", "quiet")
+        skip.clicked.connect(lambda: (self.close(), win.updates.skip(rel)))
+        row.addWidget(inst)
+        row.addWidget(skip)
+        row.addStretch()
+        lay.addLayout(row)
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, manager: Manager, demo: bool = False) -> None:
+    def __init__(self, manager: Manager) -> None:
         super().__init__()
         self.manager = manager
-        self.demo = demo
-        self.setWindowTitle("Prisma RGB")
-        self.setWindowIcon(app_icon())
-        self.resize(1180, 760)
-        self.panel: DevicePanel | None = None
-        self._t0 = time.monotonic()
+        self.prefs = UiPrefs.load()
+        self.profiles = ProfileStore()
+        self.palette = themes.resolve(self.prefs.theme)
+        self.devices: list[Device] = []
+        self.frames: dict[str, dict] = {}
+        self._states: dict[str, EffectState] = {}
+        self.device_errors: dict[str, str] = {}
+        self.last_mode: dict[str, str] = {}
+        self.lights_on = True
+        self.current_profile: str | None = None
+        self.current = "all"
+        self.scanning = False
+        self.last_update_check = 0.0
+        self._rescan_again: bool | None = None
         self._quitting = False
+        self._t0 = time.monotonic()
+        self.worker = HardwareWorker(self)
+        self.throttle = Throttle(self, 70)
 
-        root = QWidget()
-        root.setObjectName("root")
-        self.setCentralWidget(root)
-        lay = QHBoxLayout(root)
-        lay.setContentsMargins(16, 16, 16, 16)
-        lay.setSpacing(16)
+        self.setWindowFlags(Qt.FramelessWindowHint | Qt.Window)
+        self.setWindowTitle("Syntra Studio")
+        self.setWindowIcon(app_icon())
+        self.setMinimumSize(900, 600)
+        self.resize(1240, 820)
 
-        side = QVBoxLayout()
-        brand_row = QHBoxLayout()
-        logo = QLabel()
-        logo.setPixmap(app_icon().pixmap(32, 32))
-        brand = QLabel("Prisma RGB")
-        brand.setObjectName("title")
-        brand_row.addWidget(logo)
-        brand_row.addWidget(brand)
-        brand_row.addStretch()
-        side.addLayout(brand_row)
-        self.list = QListWidget()
-        self.list.setFixedWidth(260)
-        self.list.currentRowChanged.connect(lambda _: self.rebuild_panel())
-        side.addWidget(self.list, 1)
-        self.sync = QCheckBox("Sincronizar todos os dispositivos")
-        self.sync.setChecked(manager.config.sync_all)
-        self.sync.toggled.connect(self._toggle_sync)
-        side.addWidget(self.sync)
-        scan = QPushButton("Procurar dispositivos")
-        scan.clicked.connect(lambda: self.scan(rescan=True))
-        side.addWidget(scan)
-        orgb_row = QHBoxLayout()
-        self.openrgb_label = QLabel()
-        self.openrgb_label.setObjectName("subtitle")
-        self.openrgb_label.setWordWrap(False)
-        orgb_btn = QPushButton("OpenRGB…")
-        orgb_btn.clicked.connect(self._openrgb_settings)
-        orgb_row.addWidget(self.openrgb_label, 1)
-        orgb_row.addWidget(orgb_btn)
-        side.addLayout(orgb_row)
-        bottom = QHBoxLayout()
-        self.version_label = QLabel(f"v{__version__}")
-        self.version_label.setObjectName("subtitle")
-        upd = QPushButton("Verificar atualizações")
-        upd.clicked.connect(lambda: self.updates.check(silent=False))
-        bottom.addWidget(self.version_label)
-        bottom.addStretch()
-        bottom.addWidget(upd)
-        side.addLayout(bottom)
-        lay.addLayout(side)
+        self.root = HudBackdrop()
+        self.root.setObjectName("root")
+        self.root.setMouseTracking(True)
+        self.root.installEventFilter(self)
+        self.setCentralWidget(self.root)
+        rl = QVBoxLayout(self.root)
+        rl.setSpacing(0)
+        self._apply_edges()
+        self.titlebar = TitleBar(self)
+        self.titlebar.theme_btn.clicked.connect(self._theme_menu)
+        self.titlebar.bell.clicked.connect(self._open_notifications)
+        rl.addWidget(self.titlebar)
+        self.stack = QStackedWidget()
+        rl.addWidget(self.stack, 1)
+        glow = QFrame()  # linha em degradê ciano -> roxo separando o conteúdo da faixa de baixo
+        glow.setFixedHeight(1)
+        glow.setStyleSheet("background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #5FE1FF, stop:1 #B14DFF);")
+        rl.addWidget(glow)
+        rl.addWidget(self._build_topbar())  # faixa de dispositivos e navegação, no rodapé
+        self.toast_box = Toast(self.root)
 
-        self.scroll = QScrollArea()
-        self.scroll.setWidgetResizable(True)
-        self.scroll.viewport().setObjectName("panel")
-        lay.addWidget(self.scroll, 1)
-
-        self._apply_timer = QTimer(self, singleShot=True)
-        self._apply_timer.timeout.connect(self._flush_apply)
-        self._pending: set[str] = set()
-        self._save_timer = QTimer(self, singleShot=True, interval=800)
-        self._save_timer.timeout.connect(self.manager.save)
-
-        self._preview = QTimer(self, interval=50)
-        self._preview.timeout.connect(self._tick_preview)
-        self._preview.start()
-        self._errors = QTimer(self, interval=1000)
-        self._errors.timeout.connect(self._show_errors)
-        self._errors.start()
-        # OpenRGB embutido: acompanha a detecção e atualiza a lista quando ela termina
-        self._openrgb_timer = QTimer(self, interval=1000)
-        self._openrgb_timer.timeout.connect(self._watch_openrgb)
-        self._openrgb_timer.start()
+        self.fans = FanService(manager.config)
+        self.canvas_feed = CanvasFeed(self)
+        self.all_page = AllPage(self)
+        self.canvas_page = CanvasPage(self)
+        self.fans_page = FansPage(self)
+        self.profiles_page = ProfilesPage(self)
+        self.settings_page = SettingsPage(self)
+        self.device_page: DevicePage | None = None
+        for p in (self.all_page, self.canvas_page, self.fans_page, self.profiles_page, self.settings_page):
+            self.stack.addWidget(p)
 
         self.updates = UpdateController(self, manager.config, manager.save, self.quit)
+        self.updates.available.connect(self._update_found)
+        self.apply_theme()
+
+        self._preview = QTimer(self, interval=40)
+        self._preview.timeout.connect(self._tick)
+        self._preview.start()
+        self._watch = QTimer(self, interval=1000)
+        self._watch.timeout.connect(self._watch_state)
+        self._watch.start()
+        self._save_timer = QTimer(self, singleShot=True, interval=800)
+        self._save_timer.timeout.connect(self._save_config)
+        QShortcut(QKeySequence("F5"), self, activated=lambda: self.scan(rescan=True))
+        try:
+            QApplication.instance().styleHints().colorSchemeChanged.connect(
+                lambda *_: self.prefs.theme == "system" and self.apply_theme())
+        except AttributeError:
+            pass
         self._setup_tray()
+        self.go("all")
 
-    # -- dispositivos ------------------------------------------------------
-    def scan(self, rescan: bool = False) -> None:
-        current = self.current_device()
-        current_id = current.id if current else None
-        if self.demo:
-            from .demo import demo_devices
+    # ============================================================ estrutura
+    def _build_topbar(self) -> QFrame:
+        """Faixa superior: Todos, a trilha de dispositivos (rola de lado), Perfis e Ajustes."""
+        side = QFrame()
+        side.setObjectName("sidebar")
+        lay = QHBoxLayout(side)
+        lay.setContentsMargins(12, 10, 12, 10)
+        lay.setSpacing(8)
+        self.nav_group = QButtonGroup(self)
+        self.nav_items: dict = {}
+        self.all_item = self._nav("all", "Todos os dispositivos", "all", True)
+        lay.addWidget(self.all_item)
+        lay.addWidget(self._vline())
+        self.left_btn = button("‹", "square", tip="Dispositivos anteriores")
+        self.right_btn = button("›", "square", tip="Próximos dispositivos")
+        for b in (self.left_btn, self.right_btn):
+            b.setFixedSize(38, 38)
+        self.track = QScrollArea()
+        self.track.setFrameShape(QFrame.NoFrame)
+        self.track.setWidgetResizable(True)
+        self.track.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.track.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.track.setFixedHeight(102)
+        inner = QWidget()
+        inner.setObjectName("clear")
+        self.dev_list = QHBoxLayout(inner)
+        self.dev_list.setContentsMargins(0, 0, 0, 0)
+        self.dev_list.setSpacing(8)
+        self.dev_empty = label("", "small")
+        self.dev_list.addWidget(self.dev_empty)
+        self.dev_list.addStretch()
+        self.track.setWidget(inner)
+        self.track.viewport().installEventFilter(self)
+        bar = self.track.horizontalScrollBar()
+        self.left_btn.clicked.connect(lambda: bar.setValue(bar.value() - max(160, self.track.width() * 4 // 5)))
+        self.right_btn.clicked.connect(lambda: bar.setValue(bar.value() + max(160, self.track.width() * 4 // 5)))
+        bar.valueChanged.connect(lambda *_: self._sync_arrows())
+        bar.rangeChanged.connect(lambda *_: self._sync_arrows())
+        lay.addWidget(self.left_btn)
+        lay.addWidget(self.track, 1)
+        lay.addWidget(self.right_btn)
+        self.scan_btn = button("", "square", tip="Procurar dispositivos de novo (F5)")
+        self.scan_btn.setFixedSize(38, 38)
+        self.scan_btn.clicked.connect(lambda: self.scan(rescan=True))
+        lay.addWidget(self.scan_btn)
+        lay.addWidget(self._vline())
+        lay.addWidget(self._nav("canvas", "Canvas", "light", False))
+        lay.addWidget(self._nav("fans", "Fans", "fan", False))
+        lay.addWidget(self._nav("profiles", "Perfis", "profiles", False))
+        lay.addWidget(self._nav("settings", "Ajustes", "settings", False))
+        self.status = label("", "small")
+        lay.addWidget(self.status)
+        return side
 
-            self.manager.scan(native=demo_devices(self.manager.config), rescan=rescan)
-        else:
-            self.manager.scan(rescan=rescan)
-        self.list.clear()
-        for d in self.manager.devices:
-            via = " · OpenRGB" if isinstance(d, OpenRGBDevice) else ""
-            item = QListWidgetItem(f"{d.name}\n{d.type_name}{via}")
-            self.list.addItem(item)
-        self._update_openrgb_label()
-        log.info("dispositivos: %s", [d.name for d in self.manager.devices] or "nenhum")
-        self.manager.apply_all()
-        if self.manager.devices:
-            ids = [d.id for d in self.manager.devices]
-            self.list.setCurrentRow(ids.index(current_id) if current_id in ids else 0)
-            self.statusBar().showMessage(f"{len(self.manager.devices)} dispositivo(s) encontrado(s)", 5000)
-        else:
-            self.rebuild_panel()
-            self.statusBar().showMessage("Nenhum dispositivo encontrado", 5000)
+    def _vline(self) -> QFrame:
+        f = QFrame()
+        f.setFixedWidth(1)
+        f.setObjectName("line")
+        f.setStyleSheet("min-height: 0; max-height: 16777215;")
+        return f
 
-    # -- OpenRGB -------------------------------------------------------------
-    def _update_openrgb_label(self) -> None:
-        status = self.manager.openrgb_status
-        color = "#3ddc84" if status[0].isdigit() else "#ffb020" if status.startswith("procurando") else "#8c8ca3"
-        if self.manager.openrgb_error and status == "indisponível":
-            self.openrgb_label.setToolTip(self.manager.openrgb_error)
-        self.openrgb_label.setText(f"<span style='color:{color}'>●</span> OpenRGB {status}")
+    def _sync_arrows(self) -> None:
+        bar = self.track.horizontalScrollBar()
+        over = bar.maximum() > 0
+        self.left_btn.setVisible(over)
+        self.right_btn.setVisible(over)
+        self.left_btn.setEnabled(bar.value() > 0)
+        self.right_btn.setEnabled(bar.value() < bar.maximum())
 
-    def _watch_openrgb(self) -> None:
-        if self.manager.openrgb_list_changed():
-            log.info("OpenRGB terminou a detecção; atualizando a lista")
-            self.scan()
-        else:
-            self._update_openrgb_label()
+    def _nav(self, key: str, text: str, icon: str, bar: bool):
+        it = DeviceTile(key, text, icon) if bar else NavItem(key, text, icon, False)
+        it.clicked.connect(lambda: self.go(key))
+        self.nav_group.addButton(it)
+        self.nav_items[key] = it
+        return it
 
-    def _openrgb_settings(self) -> None:
-        from .openrgb_dialog import OpenRGBDialog
+    def _rebuild_device_nav(self) -> None:
+        for key in [k for k in self.nav_items if k.startswith("dev:")]:
+            it = self.nav_items.pop(key)
+            self.nav_group.removeButton(it)
+            it.hide()
+            it.deleteLater()
+        for d in self.devices:
+            it = self._nav(f"dev:{d.id}", self.device_name(d), self.device_icon(d), True)
+            it.set_theme(self.palette)
+            self.dev_list.insertWidget(self.dev_list.count() - 1, it)
+        self.dev_empty.setText("Procurando…" if self.scanning else "Nenhum dispositivo encontrado.")
+        self.dev_empty.setVisible(not self.devices)
+        self._mark_nav()
 
-        cfg = self.manager.config
-        before = (cfg.openrgb_enabled, cfg.prefer_openrgb)
-        dlg = OpenRGBDialog(self, cfg, self.manager.openrgb)
-        if dlg.exec():
+    # ======================================================== personalização
+    def device_name(self, d: Device) -> str:
+        return self.prefs.device_name(d.id, d.name)
+
+    def device_icon(self, d: Device) -> str:
+        return self.prefs.device_icon(d.id, default_icon(d.type_name))
+
+    def device_meta_changed(self) -> None:
+        for d in self.devices:
+            it = self.nav_items.get(f"dev:{d.id}")
+            if it:
+                it.set_text(self.device_name(d))
+                it.icon_name = self.device_icon(d)
+                it.set_theme(self.palette)
+        self.all_page.rebuild()
+
+    def remember_color(self, color: str) -> None:
+        self.prefs.add_recent(color)
+        self.save_prefs()
+
+    # ============================================================ navegação
+    def go(self, key: str) -> None:
+        if key.startswith("dev:"):
+            dev = next((d for d in self.devices if f"dev:{d.id}" == key), None)
+            if dev is None:
+                key = "all"
+            else:
+                if self.device_page is not None:
+                    self.stack.removeWidget(self.device_page)
+                    self.device_page.hide()
+                    self.device_page.deleteLater()
+                self.device_page = DevicePage(self, dev)
+                self.theme_widget(self.device_page)
+                self.stack.addWidget(self.device_page)
+                self.stack.setCurrentWidget(self.device_page)
+        if not key.startswith("dev:"):
+            self.stack.setCurrentWidget({"all": self.all_page, "canvas": self.canvas_page, "fans": self.fans_page, "profiles": self.profiles_page,
+                                         "settings": self.settings_page}[key])
+        self.current = key
+        self._mark_nav()
+        self.stack.currentWidget().refresh()
+
+    def _mark_nav(self) -> None:
+        for k, it in self.nav_items.items():
+            it.setChecked(k == self.current)
+            it.set_theme(self.palette)
+
+    def pages_changed(self, source=None) -> None:
+        w = self.stack.currentWidget()
+        if w is not None:
+            w.refresh(source)
+        self._update_status()
+        self._save_timer.start()
+
+    # ========================================================= janela sem moldura
+    def _apply_edges(self) -> None:
+        m = 0 if self.isMaximized() else EDGE
+        self.root.layout().setContentsMargins(m, m, m, m) if self.root.layout() else None
+
+    def changeEvent(self, ev) -> None:
+        super().changeEvent(ev)
+        if ev.type() == QEvent.WindowStateChange:
+            self._apply_edges()
+            if hasattr(self, "titlebar"):
+                self.titlebar.update_max()
+
+    def _edges_at(self, pos: QPoint):
+        if self.isMaximized():
+            return Qt.Edges()
+        r = self.root.rect()
+        e = Qt.Edges()
+        if pos.x() <= EDGE:
+            e |= Qt.LeftEdge
+        if pos.x() >= r.width() - EDGE:
+            e |= Qt.RightEdge
+        if pos.y() <= EDGE:
+            e |= Qt.TopEdge
+        if pos.y() >= r.height() - EDGE:
+            e |= Qt.BottomEdge
+        return e
+
+    def eventFilter(self, obj, ev) -> bool:
+        if hasattr(self, "track") and obj is self.track.viewport() and ev.type() == QEvent.Wheel:
+            bar = self.track.horizontalScrollBar()
+            bar.setValue(bar.value() - ev.angleDelta().y())
+            return True
+        if obj is self.root:
+            if ev.type() == QEvent.MouseMove and not ev.buttons():
+                e = self._edges_at(ev.position().toPoint())
+                cursors = {Qt.LeftEdge | Qt.TopEdge: Qt.SizeFDiagCursor, Qt.RightEdge | Qt.BottomEdge: Qt.SizeFDiagCursor,
+                           Qt.RightEdge | Qt.TopEdge: Qt.SizeBDiagCursor, Qt.LeftEdge | Qt.BottomEdge: Qt.SizeBDiagCursor,
+                           Qt.LeftEdge: Qt.SizeHorCursor, Qt.RightEdge: Qt.SizeHorCursor,
+                           Qt.TopEdge: Qt.SizeVerCursor, Qt.BottomEdge: Qt.SizeVerCursor}
+                self.root.setCursor(cursors.get(e, Qt.ArrowCursor))
+            elif ev.type() == QEvent.MouseButtonPress and ev.button() == Qt.LeftButton:
+                e = self._edges_at(ev.position().toPoint())
+                if e and self.windowHandle():
+                    self.windowHandle().startSystemResize(e)
+                    return True
+        return super().eventFilter(obj, ev)
+
+    def resizeEvent(self, ev) -> None:
+        super().resizeEvent(ev)
+        if self.toast_box.isVisible():
+            self.toast_box.place()
+
+    # ================================================================ tema
+    def theme_widget(self, root: QWidget) -> None:
+        for w in [root] + root.findChildren(QWidget):
+            if isinstance(w, ThemedWidget):
+                w.set_theme(self.palette)
+
+    def apply_theme(self) -> None:
+        old = self.palette
+        self.palette = p = themes.resolve(self.prefs.theme)
+        app = QApplication.instance()
+        app.setPalette(themes.qpalette(p))
+        app.setStyleSheet(themes.stylesheet(p))
+        self.scan_btn.setIcon(make_icon("refresh", p.muted, 16))
+        self.theme_widget(self.root)
+        for it in self.nav_items.values():
+            it.set_theme(p)
+        self.toast_box.animate = not self.reduce_motion
+        if old.name != p.name:  # menus e páginas usam ícones pintados com as cores do tema
+            self.profiles_page.rebuild()
+            self.all_page.rebuild()
+            if self.current.startswith("dev:"):
+                self.go(self.current)
+        self._update_status()
+
+    def _theme_menu(self) -> None:
+        m = QMenu(self)
+        for key, text in (("light", "Diurno"), ("dark", "Noturno"), ("system", "Igual ao Windows")):
+            a = m.addAction(text, lambda k=key: self.set_theme_choice(k))
+            a.setCheckable(True)
+            a.setChecked(self.prefs.theme == key)
+        b = self.titlebar.theme_btn
+        m.exec(b.mapToGlobal(QPoint(b.width() - m.sizeHint().width(), b.height())))
+
+    def set_theme_choice(self, choice: str) -> None:
+        self.prefs.theme = choice
+        self.save_prefs()
+        self.apply_theme()
+        self.settings_page.theme.set_value(choice)
+
+    @property
+    def reduce_motion(self) -> bool:
+        rm = self.prefs.reduce_motion
+        return themes.system_reduce_motion() if rm is None else rm
+
+    def set_reduce_motion(self, on: bool) -> None:
+        self.prefs.reduce_motion = on
+        self.save_prefs()
+        self.toast_box.animate = not on
+
+    def save_prefs(self) -> None:
+        try:
+            self.prefs.save()
+        except OSError as exc:
+            self.toast(f"Não foi possível salvar as preferências: {exc}", "error")
+
+    def _save_config(self) -> None:
+        try:
             self.manager.save()
-            if dlg.relaunch_requested:
-                self._relaunch_as_admin()
-                return
-            if cfg.prefer_openrgb != before[1] and self.manager.openrgb and self.manager.openrgb.connected:
-                QMessageBox.information(self, "Prisma RGB", "Reinicie o Prisma RGB para aplicar a troca de driver.")
-            self.scan()
+        except OSError as exc:
+            self.toast(f"Não foi possível salvar a configuração: {exc}", "error")
 
-    def _relaunch_as_admin(self) -> None:
+    # ======================================================= notificações
+    def toast(self, text: str, kind: str = "info") -> None:
+        self.toast_box.show_message(text, kind)
+
+    def _update_found(self, release, asked: bool) -> None:
+        self.last_update_check = time.time()
+        self.titlebar.bell.set_news(release is not None)
+        if asked:
+            if release is None:
+                self.toast(f"Você já está na versão mais recente ({__version__})")
+            else:
+                self._open_notifications()
+
+    def _open_notifications(self) -> None:
+        panel = NotificationsPanel(self)
+        panel.adjustSize()
+        b = self.titlebar.bell
+        panel.move(b.mapToGlobal(QPoint(b.width() - panel.width(), b.height() + 4)))
+        panel.show()
+
+    def openrgb_state(self) -> tuple[str, str]:
+        status = self.manager.openrgb_status
+        if status.startswith("procurando"):
+            return "busy", status[0].upper() + status[1:]
+        if status in ("indisponível", "desativado"):
+            err = self.manager.openrgb_error
+            return "error", "Detecção indisponível" + (f": {err}" if err else "")
+        n = len(self.devices)
+        return "ok", f"Conectado, {n} dispositivo{'s' if n != 1 else ''}"
+
+    def _update_status(self) -> None:
+        kind, text = self.openrgb_state()
+        p = self.palette
+        color = {"ok": p.ok, "busy": p.warn, "error": p.error}[kind]
+        shape = {"ok": "●", "busy": "◐", "error": "▲"}[kind]
+        title, _, detail = text.partition(", ")
+        self.status.setText(f"<table><tr><td valign='middle'><span style='color:{color}; font-size:16px'>{shape}</span>&nbsp;&nbsp;</td>"
+                            f"<td><span style='color:{p.text}; font-size:14px'>{title}</span><br>"
+                            f"<span style='color:{p.muted}; font-size:12px'>{detail}</span></td></tr></table>")
+        self.status.setToolTip(text)
+        for d in self.devices:
+            it = self.nav_items.get(f"dev:{d.id}")
+            if it:
+                err = self.device_errors.get(d.id)
+                it.err.setText("▲" if err else "")
+                it.err.setToolTip(err or "")
+
+    # ========================================================= dispositivos
+    def scan(self, rescan: bool = False) -> None:
+        if self.scanning:
+            self._rescan_again = bool(self._rescan_again) or rescan
+            return
+        self.scanning = True
+        self.scan_btn.setEnabled(False)
+        self._update_status()
+        manager = self.manager
+
+        def job():
+            devices = manager.scan(rescan=rescan)
+            manager.apply_all()
+            return list(devices)
+
+        self.worker.submit(job, self._scan_done)
+
+    def _scan_done(self, devices, exc) -> None:
+        self.scanning = False
+        self.scan_btn.setEnabled(True)
+        if exc is not None:
+            self.toast(f"Falha ao procurar dispositivos: {exc}", "error")
+            devices = list(self.manager.devices)
+        self.devices = devices or []
+        log.info("dispositivos: %s", [d.name for d in self.devices] or "nenhum")
+        ids = {d.id for d in self.devices}
+        self.device_errors = {k: v for k, v in self.device_errors.items() if k in ids}
+        self.frames = {k: v for k, v in self.frames.items() if k in ids}
+        self._rebuild_device_nav()
+        self.all_page.rebuild()
+        self.canvas_page.rebuild()
+        self.profiles_page.rebuild()
+        if self.current.startswith("dev:"):
+            self.go(self.current)  # recria com o objeto novo (ou volta para Todos se sumiu)
+        self._update_status()
+        if self._rescan_again is not None:
+            again, self._rescan_again = self._rescan_again, None
+            self.scan(rescan=again)
+
+    def included_devices(self) -> list[Device]:
+        """Os que seguem "Todos": marcados e não liberados para o software do fabricante."""
+        return [d for d in self.devices if d.id not in self.prefs.all_excluded
+                and not self.manager.settings(d).released]
+
+    def set_included(self, dev_id: str, on: bool) -> None:
+        ex = set(self.prefs.all_excluded)
+        ex.discard(dev_id) if on else ex.add(dev_id)
+        self.prefs.all_excluded = sorted(ex)
+        self.save_prefs()
+
+    def apply_to_all(self, final: bool) -> None:
+        """Copia o efeito de "Todos" para cada dispositivo incluído (as saídas próprias ficam)."""
+        g = self.manager.config.global_settings
+        targets = self.included_devices()
+        for d in targets:
+            s = self.manager.settings(d)
+            s.mode, s.colors, s.speed, s.brightness = g.mode, list(g.colors), g.speed, g.brightness
+        if norm_mode(g.mode) != "sw:off":
+            self.lights_on = True
+        self.request_apply(targets, "all", final, quiet=True)
+
+    def request_apply(self, devices: list[Device], key: str, final: bool, what: str = "", quiet: bool = False) -> None:
+        """Aplica com frequência limitada durante arrastes; o valor final sempre é enviado."""
+        ids = [d.id for d in devices]
+        fn = lambda: self._submit_apply(ids, "" if quiet or not final else what)
+        if final:
+            self.throttle.flush(key, fn)
+        else:
+            self.throttle.call(key, fn)
+        self.current_profile = None
+        self._save_timer.start()
+
+    def _submit_apply(self, ids: list[str], what: str) -> None:
+        manager = self.manager
+
+        def job():
+            by_id = {d.id: d for d in manager.devices}
+            ok, failed = [], []
+            for dev_id in ids:
+                d = by_id.get(dev_id)
+                if d is None:
+                    continue
+                try:
+                    manager.apply(d)
+                    ok.append(d)
+                except Exception as e:  # falha parcial: segue com os outros
+                    failed.append((d, str(e) or e.__class__.__name__))
+            return ok, failed
+
+        def done(result, exc) -> None:
+            if exc is not None:
+                self.toast(f"Falha ao aplicar: {exc}", "error")
+                return
+            ok, failed = result
+            changed = any(d.id in self.device_errors for d in ok) or bool(failed)
+            for d in ok:
+                self.device_errors.pop(d.id, None)
+            for d, err in failed:
+                self.device_errors[d.id] = err
+            if failed:
+                names = "; ".join(f"{self.device_name(d)}: {e}" for d, e in failed)
+                self.toast((f"Aplicado em {len(ok)} de {len(ok) + len(failed)}. " if ok else "Não foi possível aplicar. ") + names,
+                           "error")
+            elif what:
+                self.toast(what)
+            if changed:
+                self.pages_changed()
+
+        self.worker.submit(job, done)
+
+    def resize_zones(self, device: Device, sizes: dict[int, int]) -> None:
+        manager, dev_id = self.manager, device.id
+
+        def job():
+            d = next((x for x in manager.devices if x.id == dev_id), None)
+            if d is None:
+                raise RuntimeError("o dispositivo foi desconectado")
+            manager.resize_zones(d, sizes)
+            manager.save()
+            return d
+
+        def done(d, exc) -> None:
+            if exc is not None:
+                self.toast(f"Não foi possível mudar a quantidade de LEDs: {exc}", "error")
+                return
+            self.toast(f"LEDs atualizados em {self.device_name(d)}")
+
+        self.worker.submit(job, done)
+
+    def identify(self, device: Device, zone: int | None = None) -> None:
+        """Pisca o dispositivo (ou uma saída) para identificar; depois volta ao efeito de antes."""
+        self.manager.identify(device, zone)
+        if zone is None:
+            self.toast(f"Piscando: {self.device_name(device)}")
+        else:
+            name = self.prefs.zone_meta(device.id, zone).get("name") or device.zones[zone].name
+            self.toast(f"Piscando a saída {zone + 1}: {name}")
+
+    def toggle_lights(self) -> None:
+        """Apaga ou acende tudo, lembrando o efeito de cada dispositivo."""
+        turning_off = self.lights_on
+        for d in self.devices:
+            s = self.manager.settings(d)
+            if turning_off:
+                if norm_mode(s.mode) != "sw:off":
+                    self.last_mode[d.id] = s.mode
+                s.mode = "sw:off"
+            else:
+                s.mode = self.last_mode.pop(d.id, s.mode if norm_mode(s.mode) != "sw:off" else "sw:static")
+        self.lights_on = not turning_off
+        self.request_apply(list(self.devices), "lights", True, "Luzes apagadas" if turning_off else "Luzes acesas")
+        self.pages_changed()
+
+    # ================================================================ perfis
+    def create_profile(self) -> None:
+        if not self.devices:
+            self.toast("Conecte um dispositivo antes de salvar um perfil.", "error")
+            return
+        name = NameDialog.ask(self, "Salvar perfil", "Nome do perfil", self.profiles.unique_name("Meu perfil"), "Salvar perfil")
+        if name:
+            p = self.profiles.create(name, self.manager)
+            self.current_profile = p.id
+            self.profiles_changed(f"Perfil {p.name} salvo")
+
+    def apply_profile(self, profile) -> None:
+        manager = self.manager
+
+        def job():
+            report = ProfileStore.apply(profile, manager)
+            manager.save()
+            return report
+
+        def done(report, exc) -> None:
+            if exc is not None:
+                self.toast(f"Falha ao aplicar o perfil: {exc}", "error")
+                return
+            n = len(report.applied)
+            parts = [f"Perfil {profile.name} aplicado em {n} dispositivo{'s' if n != 1 else ''}"]
+            if report.missing:
+                parts.append("ausentes: " + ", ".join(report.missing))
+            for name, err in report.failed:
+                d = next((x for x in self.devices if x.name == name), None)
+                if d:
+                    self.device_errors[d.id] = err
+            if report.failed:
+                parts.append("falhou em " + "; ".join(f"{n}: {e}" for n, e in report.failed))
+            self.current_profile = profile.id
+            self.lights_on = True
+            self.toast(". ".join(parts), "error" if report.failed or not report.applied else "info")
+            self.profiles_page.rebuild()
+            self.all_page.refresh()
+            if self.current.startswith("dev:"):
+                self.go(self.current)
+
+        self.worker.submit(job, done)
+
+    def profiles_changed(self, message: str) -> None:
+        self.profiles_page.rebuild()
+        self.toast(message)
+
+    # =================================================================== app
+    def relaunch_as_admin(self) -> None:
         from .. import elevation
 
         server = getattr(self, "instance_server", None)
         if server:
-            server.close()  # deixa a nova instância abrir sem ser barrada
+            server.close()
         if elevation.relaunch_as_admin(["--minimized"] if not self.isVisible() else []):
             self.quit()
         else:
             if server:
                 server.listen(INSTANCE_KEY)
-            QMessageBox.information(self, "Prisma RGB", "A permissão de administrador não foi concedida.")
+            self.toast("A permissão de administrador não foi concedida.", "error")
 
-    def current_device(self) -> Device | None:
-        row = self.list.currentRow()
-        return self.manager.devices[row] if 0 <= row < len(self.manager.devices) else None
+    def open_log_folder(self) -> None:
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(config_dir())))
 
-    def rebuild_panel(self) -> None:
-        dev = self.current_device()
-        if dev is None:
-            w = QWidget()
-            w.setObjectName("panel")
-            l = QVBoxLayout(w)
-            msg = QLabel(
-                "<h2>Nenhum dispositivo</h2>"
-                "<p>Conecte o Razer BlackWidow V3 ou a controladora Nollie e clique em "
-                "<b>Procurar dispositivos</b>.</p>"
-                "<p>Dicas: feche o Razer Synapse e o software da Nollie (eles disputam o acesso ao USB). "
-                "No Linux instale as regras udev (veja o README).</p>"
-            )
-            msg.setWordWrap(True)
-            l.addWidget(msg)
-            l.addStretch()
-            self.panel = None
-            self.scroll.setWidget(w)
+    def set_autostart_mode(self, mode: str) -> None:
+        """Muda o jeito de abrir com o Windows (pode pedir o UAC; roda fora da interface)."""
+
+        def done(_r, exc) -> None:
+            if exc is not None:
+                self.toast(f"Não foi possível mudar a inicialização: {exc}", "error")
+            else:
+                self.toast({"off": "O Syntra Studio não vai mais abrir com o Windows",
+                            "normal": "O Syntra Studio vai abrir com o Windows, na bandeja",
+                            "admin": "O Syntra Studio vai abrir com o Windows como administrador"}[mode])
+            box = getattr(self.settings_page, "autostart", None)
+            if box is not None:
+                box.set_value(autostart.mode())
+
+        self.worker.submit(lambda: autostart.set_mode(mode), done)
+
+    def set_autostart(self, on: bool) -> None:
+        try:
+            autostart.set_enabled(on)
+            self.toast("O Syntra Studio vai abrir com o Windows" if on else "O Syntra Studio não vai mais abrir com o Windows")
+        except OSError as exc:
+            self.toast(f"Não foi possível mudar a inicialização: {exc}", "error")
+
+    def set_check_updates(self, on: bool) -> None:
+        self.manager.config.check_updates = on
+        self._save_config()
+
+    # ================================================================ timers
+    def _tick(self) -> None:
+        if not self.isVisible() or self.isMinimized():
             return
-        self.panel = DevicePanel(self, dev)
-        self.panel.setObjectName("panel")
-        self.scroll.setWidget(self.panel)
+        if self.reduce_motion:
+            self._slow = (getattr(self, "_slow", 0) + 1) % 12
+            if self._slow:
+                return
+            t = 0.0
+        else:
+            t = time.monotonic() - self._t0
+        for d in self.devices:
+            st = self._states.setdefault(d.id, EffectState())
+            self.frames[d.id] = preview_frame(self.manager.settings(d), d, t, st, self.manager.canvas)
+        all_cols = []
+        for d in self.included_devices():
+            fr = self.frames.get(d.id, {})
+            all_cols += [c for zi in sorted(fr) for c in fr[zi]][:40]
+        for d in self.devices:
+            it = self.nav_items.get(f"dev:{d.id}")
+            fr = self.frames.get(d.id)
+            if it and self.manager.settings(d).released:
+                it.set_live(None)  # liberado para o software do fabricante: ícone apagado
+                it.setToolTip(f"{self.device_name(d)}: com o software do fabricante")
+            elif it and fr:
+                it.set_live(vivid([c for zi in sorted(fr) for c in fr[zi]]))
+        inc = self.included_devices()
+        if inc:  # "Todos" passa pela cor de cada dispositivo incluído
+            d = inc[int(time.monotonic() / 1.5) % len(inc)]
+            fr = self.frames.get(d.id, {})
+            self.all_item.set_live(vivid([c for zi in sorted(fr) for c in fr[zi]]))
+        w = self.stack.currentWidget()
+        if w is not None:
+            w.tick()
 
-    def apply_device(self, device: Device, delay_ms: int = 120) -> None:
-        targets = self.manager.devices if self.manager.config.sync_all else [device]
-        self._pending.update(d.id for d in targets)
-        self._apply_timer.start(delay_ms)
-        self._save_timer.start()
-
-    def _flush_apply(self) -> None:
-        pending, self._pending = self._pending, set()
-        for d in self.manager.devices:
-            if d.id in pending:
-                try:
-                    self.manager.apply(d)
-                except Exception as exc:
-                    self.statusBar().showMessage(f"Erro em {d.name}: {exc}", 8000)
-
-    def _toggle_sync(self, on: bool) -> None:
-        self.manager.config.sync_all = on
-        self.manager.apply_all()
-        self.manager.save()
-        self.rebuild_panel()
-
-    def _tick_preview(self) -> None:
-        if self.panel and self.isVisible():
-            self.panel.refresh_preview(time.monotonic() - self._t0)
-
-    def _show_errors(self) -> None:
+    def _watch_state(self) -> None:
         if self.manager.errors:
-            self.statusBar().showMessage(self.manager.errors.pop(0), 8000)
+            msg = self.manager.errors.pop(0)
+            name, _, err = msg.partition(": ")
+            d = next((x for x in self.devices if x.name == name), None)
+            if d:
+                self.device_errors[d.id] = err
+                msg = f"{self.device_name(d)}: {err}"
+            self.toast(msg, "error")
+            self.pages_changed()
+        if not self.scanning and self.manager.openrgb_list_changed():
+            log.info("OpenRGB terminou a detecção; atualizando a lista")
+            self.scan()
+        self._update_status()
+        if self.stack.currentWidget() is self.settings_page:
+            self.settings_page.refresh()
 
-    # -- bandeja -----------------------------------------------------------
+    # =============================================================== bandeja
     def _setup_tray(self) -> None:
         self.tray = None
         if not QSystemTrayIcon.isSystemTrayAvailable():
             return
         self.tray = QSystemTrayIcon(app_icon(), self)
-        self.tray.setToolTip("Prisma RGB")
+        self.tray.setToolTip("Syntra Studio")
         menu = QMenu()
-        show = QAction("Abrir", self)
-        show.triggered.connect(self._show)
-        quit_ = QAction("Sair", self)
-        quit_.triggered.connect(self.quit)
-        menu.addAction(show)
+        menu.addAction("Abrir", self._show)
+        menu.addAction("Apagar ou acender tudo", self.toggle_lights)
         menu.addSeparator()
-        if autostart.supported():
-            auto = QAction("Iniciar com o Windows", self, checkable=True)
-            auto.setChecked(autostart.is_enabled())
-            auto.toggled.connect(self._toggle_autostart)
-            menu.addAction(auto)
-        check = QAction("Verificar atualizações", self)
-        check.triggered.connect(lambda: self.updates.check(silent=False))
-        menu.addAction(check)
-        about = QAction(f"Prisma RGB v{__version__}", self)
-        about.setEnabled(False)
-        menu.addAction(about)
-        menu.addSeparator()
-        menu.addAction(quit_)
+        menu.addAction("Sair", self.quit)
         self._tray_menu = menu
         self.tray.setContextMenu(menu)
         self.tray.activated.connect(lambda r: self._show() if r == QSystemTrayIcon.Trigger else None)
         self.tray.show()
 
-    def _toggle_autostart(self, on: bool) -> None:
-        try:
-            autostart.set_enabled(on)
-        except OSError as exc:
-            QMessageBox.warning(self, "Prisma RGB", f"Não foi possível alterar a inicialização: {exc}")
-
     def _show(self) -> None:
-        self.showNormal()
+        self.showMaximized()
         self.activateWindow()
+        self.raise_()
 
     def quit(self) -> None:
         self._quitting = True
@@ -713,12 +863,15 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, ev) -> None:
         if self.tray and not self._quitting:
-            # Fecha para a bandeja: os efeitos animados continuam rodando
             ev.ignore()
             self.hide()
-            self.tray.showMessage("Prisma RGB", "Continua rodando na bandeja para manter os efeitos.", QSystemTrayIcon.Information, 3000)
+            self.tray.showMessage("Syntra Studio", "Continua na bandeja para manter os efeitos. Para sair, use o ícone da bandeja.",
+                                  QSystemTrayIcon.Information, 3000)
             return
-        self.manager.save()
+        self._save_config()
+        self.canvas_feed.stop()
+        self.fans.stop()  # devolve as fans para a placa-mãe/GPU antes de sair
+        self.worker.shutdown()
         self.manager.shutdown()
         ev.accept()
         QApplication.quit()
@@ -727,7 +880,7 @@ class MainWindow(QMainWindow):
 def _setup_logging(verbose: bool) -> None:
     level = logging.DEBUG if verbose else logging.INFO
     handlers: list[logging.Handler] = []
-    if sys.stderr is not None:  # no .exe sem console stderr é None
+    if sys.stderr is not None:
         handlers.append(logging.StreamHandler())
     try:
         config_dir().mkdir(parents=True, exist_ok=True)
@@ -751,7 +904,7 @@ def _notify_running_instance() -> bool:
 
 def _listen_for_instances(win: "MainWindow") -> QLocalServer | None:
     server = QLocalServer(win)
-    QLocalServer.removeServer(INSTANCE_KEY)  # limpa sobra de um encerramento anormal
+    QLocalServer.removeServer(INSTANCE_KEY)
     if not server.listen(INSTANCE_KEY):
         return None
 
@@ -767,41 +920,37 @@ def _listen_for_instances(win: "MainWindow") -> QLocalServer | None:
 
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="prisma-rgb")
-    p.add_argument("--demo", action="store_true", help="usa dispositivos simulados (sem hardware)")
     p.add_argument("--minimized", action="store_true", help="inicia escondido na bandeja")
     p.add_argument("-v", "--verbose", action="store_true")
     p.add_argument("--after-restart", action="store_true", help=argparse.SUPPRESS)
     args = p.parse_args(argv)
     if args.after_restart:
-        time.sleep(2)  # deixa a instância anterior liberar os dispositivos
+        time.sleep(2)
     _setup_logging(args.verbose)
 
     log.info("Prisma RGB %s iniciando", __version__)
+    QApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
     app = QApplication(sys.argv[:1])
     app.setApplicationName("Prisma RGB")
-    app.setStyleSheet(STYLE)
+    app.setApplicationDisplayName("Syntra Studio")
+    app.setStyle("Fusion")
     app.setQuitOnLastWindowClosed(False)
     app.setWindowIcon(app_icon())
 
-    # Instância única: se já estiver aberto, só traz a janela para frente
-    if not args.demo and _notify_running_instance():
+    if _notify_running_instance():
         return 0
 
-    if args.demo:
-        from .demo import demo_openrgb_backend
-
-        manager = Manager(config_path=config_dir() / "demo.json", openrgb_backend=demo_openrgb_backend())
-        manager.config.openrgb_enabled = True
-    else:
-        manager = Manager()
-    win = MainWindow(manager, demo=args.demo)
+    manager = Manager()
+    win = MainWindow(manager)
     manager.start()
-    win.scan()
+    win.fans.start()
+    win.canvas_feed.apply()
     if not (args.minimized and win.tray):
-        win.show()
-    server = None if args.demo else _listen_for_instances(win)
+        win.showMaximized()  # abre expandido, como o botão de maximizar
+    win.scan()
+    server = _listen_for_instances(win)
     win.instance_server = server
-    if manager.config.check_updates and not args.demo:
+    if manager.config.check_updates:
         QTimer.singleShot(4000, lambda: win.updates.check(silent=True))
     try:
         rc = app.exec()

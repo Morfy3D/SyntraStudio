@@ -1,10 +1,10 @@
 from prisma_rgb.color import RGB
 from prisma_rgb.config import Config
-from prisma_rgb.devices import registry
+from prisma_rgb.devices import openrgb as o
 from prisma_rgb.devices.base import Zone
+from prisma_rgb.devices.openrgb_fake import FakeBackend, mode
 from prisma_rgb.effects import SOFTWARE_EFFECTS, render
 from prisma_rgb.manager import Manager
-from prisma_rgb.transport import FakeTransport, HidInfo
 
 
 def test_all_effects_render_right_length():
@@ -25,53 +25,84 @@ def test_hex_roundtrip():
     assert RGB.from_hex("#0f8").to_hex() == "#00ff88"
 
 
-def _infos():
-    return [
-        HidInfo(b"kb0", 0x1532, 0x024E, 0, 1, 6),  # interface de teclado comum: ignorar
-        HidInfo(b"kb3", 0x1532, 0x024E, 3, 0x0C, 0x01, "BlackWidow V3", "KB1"),
-        HidInfo(b"nl", 0x16D2, 0x1F01, 0, 0xFF00, 1, "Nollie8", "NL1"),
-        HidInfo(b"mouse", 0x046D, 0xC077, 0, 1, 2),
-    ]
+def nollie_backend():
+    """Uma Nollie 8CH como o OpenRGB a mostra: 8 canais de tamanho configurável."""
+    zones = [o.ORGBZone(f"Channel {i + 1}", o.ZONE_LINEAR, 0, 126, 0) for i in range(8)]
+    c = o.ORGBController(0, 4, "Nollie 8CH", "Nollie", "", "", "CDAB1F", "HID: x", 0,
+                         [mode("Direct", o.FLAG_HAS_PER_LED_COLOR, color_mode=o.COLORS_PER_LED)], zones, [], [])
+    return FakeBackend(controllers_data=[c])
 
 
-def test_detect_and_apply(tmp_path):
-    transports = {}
+def test_old_nollie_zone_sizes_migrated(tmp_path):
+    cfg = Config(zone_sizes={"nollie:CDAB1F": [12, 30, 0, 0, 0, 0, 0, 0]})
+    m = Manager(cfg, tmp_path / "c.json", openrgb_backend=nollie_backend())
+    (dev,) = m.scan()
+    assert [z.led_count for z in dev.zones[:2]] == [12, 30]
+    assert "nollie:CDAB1F" not in cfg.zone_sizes and cfg.zone_sizes[dev.id][:2] == [12, 30]
 
-    def opener(info):
-        transports[info.path] = FakeTransport()
-        return transports[info.path]
 
-    cfg = Config(zone_sizes={"nollie:NL1": [10, 0, 0, 0, 0, 0, 0, 0]})
-    devs = registry.detect_devices(_infos(), opener, cfg.zone_sizes)
-    assert [d.name for d in devs] == ["Razer BlackWidow V3", "Nollie 8CH"]
-    assert devs[1].led_counts[0] == 10
-
-    m = Manager(cfg, tmp_path / "c.json")
-    m.devices = devs
-    m.settings(devs[0]).mode = "hw:wave"
-    m.settings(devs[1]).mode = "sw:static"
-    m.settings(devs[1]).colors = ["#ff0000"]
-    m.apply_all()
+def test_old_mode_without_prefix_and_static_not_resent(tmp_path):
+    b = FakeBackend()
+    m = Manager(Config(), tmp_path / "c.json", openrgb_backend=b)
+    mouse = next(d for d in m.scan() if "G502" in d.name)
+    m.settings(mouse).mode = "static"  # formato antigo
+    m.settings(mouse).colors = ["#ff0000"]
+    m.apply(mouse)
     m.engine.tick()
-    assert transports[b"kb3"].features  # efeito de hardware enviado
-    nl_writes = transports[b"nl"].writes
-    assert nl_writes and nl_writes[-1][1] == 0xFF
-    assert list(nl_writes[-2][2:5]) == [0, 255, 0]  # vermelho em GRB
-
-    m.save()
-    loaded = Config.load(tmp_path / "c.json")
-    assert loaded.devices["razer:KB1"].mode == "hw:wave"
-    assert loaded.zone_sizes["nollie:NL1"][0] == 10
-
-
-def test_static_not_resent_every_tick(tmp_path):
-    t = FakeTransport()
-    cfg = Config()
-    devs = registry.detect_devices([HidInfo(b"nl", 0x16D2, 0x1F01, 0, 0, 0, "", "S")], lambda i: t, {"nollie:S": [5]})
-    m = Manager(cfg, tmp_path / "c.json")
-    m.devices = devs
-    m.apply_all()
+    assert b.calls("leds")[-1].args[0] == [RGB(255, 0, 0)] * 2
+    n = len(b.calls("leds"))
     m.engine.tick()
-    n = len(t.writes)
+    assert len(b.calls("leds")) == n  # estático só vai quando muda
+
+
+def test_zone_with_own_effect(tmp_path):
+    from prisma_rgb.devices.openrgb_fake import FakeBackend
+
+    b = FakeBackend()
+    m = Manager(Config(), tmp_path / "c.json", openrgb_backend=b)
+    mb = next(d for d in m.scan() if "B550" in d.name)
+    m.resize_zones(mb, {1: 4})
+    s = m.settings(mb)
+    s.mode, s.colors = "sw:static", ["#ff0000"]
+    s.zones = {"1": {"mode": "sw:static", "colors": ["#0000ff"], "brightness": 0.5}, "9": {"mode": "sw:static"}}
+    m.apply(mb)
     m.engine.tick()
-    assert len(t.writes) == n
+    leds = b.calls("leds")[-1].args[0]
+    assert leds[:6] == [RGB(255, 0, 0)] * 6  # zona 0 segue o aparelho
+    assert leds[6:] == [RGB(0, 0, 128)] * 4  # saída com cor e brilho próprios
+
+
+def test_released_device_gets_nothing(tmp_path):
+    from prisma_rgb.devices.openrgb_fake import FakeBackend
+
+    b = FakeBackend()
+    m = Manager(Config(), tmp_path / "c.json", openrgb_backend=b)
+    mouse = next(d for d in m.scan() if "G502" in d.name)
+    m.settings(mouse).mode = "sw:static"
+    m.settings(mouse).released = True
+    n = len(b.calls("leds"))
+    m.apply(mouse)
+    m.engine.tick()
+    assert len(b.calls("leds")) == n  # nada enviado
+
+
+def test_identify_blinks_zone_then_restores(tmp_path):
+    import time
+    from prisma_rgb.devices.openrgb_fake import FakeBackend
+
+    b = FakeBackend()
+    m = Manager(Config(), tmp_path / "c.json", openrgb_backend=b)
+    mb = next(d for d in m.scan() if "B550" in d.name)
+    m.resize_zones(mb, {1: 3})
+    s = m.settings(mb)
+    s.mode, s.colors = "sw:static", ["#ff0000"]
+    m.apply(mb)
+    m.engine.blink(mb, zone=1, seconds=0.2, on_done=lambda: m.apply(mb))
+    m.engine._t0 = time.monotonic()  # fase "aceso" da piscada
+    m.engine.tick()
+    leds = b.calls("leds")[-1].args[0]
+    assert leds[:6] == [RGB(0, 0, 0)] * 6 and leds[6:] == [RGB(255, 255, 255)] * 3  # só a saída 1 acende
+    time.sleep(0.25)
+    m.engine.tick()  # fim: callback reaplica
+    m.engine.tick()
+    assert b.calls("leds")[-1].args[0] == [RGB(255, 0, 0)] * 9

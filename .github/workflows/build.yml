@@ -113,6 +113,8 @@ jobs:
       - name: Gerar executável
         shell: pwsh
         run: |
+          python native/fetch_lhm.py
+          if ($LASTEXITCODE -ne 0) { throw "falha ao baixar a biblioteca de sensores" }
           python packaging/windows/make_version_info.py $env:VERSION
           pyinstaller --noconfirm --log-level WARN packaging/windows/prisma-rgb.spec
           if (!(Test-Path dist/PrismaRGB/PrismaRGB.exe)) { throw "PrismaRGB.exe não foi gerado" }
@@ -122,24 +124,24 @@ jobs:
           Copy-Item native/out/OpenRGB-LICENSE.txt dist/PrismaRGB/
           Copy-Item LICENSE dist/PrismaRGB/LICENSE.txt
 
-      - name: Testar executável (modo demo)
+      - name: Testar executável
         shell: pwsh
         run: |
-          $p = Start-Process dist/PrismaRGB/PrismaRGB.exe -ArgumentList "--demo" -PassThru
+          # sem hardware de RGB no runner: o app tem que abrir, carregar o núcleo e terminar a detecção
+          $p = Start-Process dist/PrismaRGB/PrismaRGB.exe -PassThru
           $log = Join-Path $env:APPDATA "prisma-rgb/prisma-rgb.log"
-          # espera o núcleo do OpenRGB terminar a detecção (até 90 s)
           $ok = $false
           for ($i = 0; $i -lt 90; $i++) {
             Start-Sleep -Seconds 1
             if ($p.HasExited) { break }
-            if ((Test-Path $log) -and (Select-String -Path $log -Pattern "Teclado \(OpenRGB demo\)" -Quiet)) { $ok = $true; break }
+            if ((Test-Path $log) -and (Select-String -Path $log -Pattern "prisma_rgb: dispositivos:" -Quiet)) { Start-Sleep 3; $ok = $true; break }
           }
           if ($p.HasExited) { Get-Content $log; throw "o app fechou sozinho (código $($p.ExitCode))" }
           Stop-Process -Id $p.Id -Force
           Get-Content $log
-          if (!(Select-String -Path $log -Pattern "Razer BlackWidow V3" -Quiet)) { throw "o app não iniciou corretamente" }
+          if (!(Select-String -Path $log -Pattern "Prisma RGB .* iniciando" -Quiet)) { throw "o app não iniciou corretamente" }
           if (!(Select-String -Path $log -Pattern "OpenRGB 1.1 embutido iniciado" -Quiet)) { throw "o núcleo do OpenRGB não carregou" }
-          if (!$ok) { throw "o OpenRGB embutido não listou os dispositivos de depuração" }
+          if (!$ok) { throw "o app não terminou a detecção de dispositivos" }
 
       - name: Gerar instalador
         shell: pwsh

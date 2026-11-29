@@ -20,6 +20,7 @@ class UpdateController(QObject):
     _progress = Signal(int, int)
     _downloaded = Signal(object)       # Path
     _download_failed = Signal(str)
+    available = Signal(object, bool)   # Release | None, pedido pelo usuário (não silencioso)
 
     def __init__(self, parent: QWidget, config, save_config, quit_app) -> None:
         super().__init__(parent)
@@ -28,6 +29,7 @@ class UpdateController(QObject):
         self.save_config = save_config
         self.quit_app = quit_app
         self._busy = False
+        self.release = None  # atualização encontrada (aparece no sino)
         self._dialog: QProgressDialog | None = None
         self._found.connect(self._on_found)
         self._failed.connect(self._on_failed)
@@ -59,35 +61,27 @@ class UpdateController(QObject):
             QMessageBox.warning(self.parent_widget, "Atualizações", f"Não foi possível verificar atualizações.\n\n{msg}")
 
     def _on_found(self, release, silent: bool) -> None:
+        """A janela mostra o resultado no sino; aqui só guardamos e avisamos."""
         self._busy = False
-        if release is None:
-            if not silent:
-                QMessageBox.information(self.parent_widget, "Atualizações", f"Você já está na versão mais recente ({__version__}).")
-            return
-        if silent and self.config.skipped_version == release.version:
-            return
+        if release is not None and silent and self.config.skipped_version == release.version:
+            release = None
+        self.release = release
+        self.available.emit(release, not silent)
 
-        box = QMessageBox(self.parent_widget)
-        box.setWindowTitle("Atualização disponível")
-        box.setIcon(QMessageBox.Information)
-        box.setText(f"<b>Prisma RGB {release.version}</b> está disponível (você tem a {__version__}).")
-        notes = release.notes.strip()
-        box.setInformativeText("Deseja atualizar agora?" + ("\n\nNovidades:\n" + notes[:1200] if notes else ""))
-        can_install = updater.can_self_update() and release.asset_url
-        update_btn = box.addButton("Atualizar agora" if can_install else "Abrir página de download", QMessageBox.AcceptRole)
-        skip_btn = box.addButton("Pular esta versão", QMessageBox.RejectRole)
-        box.addButton("Depois", QMessageBox.RejectRole)
-        box.exec()
+    def can_install(self, release) -> bool:
+        return bool(updater.can_self_update() and release.asset_url)
 
-        clicked = box.clickedButton()
-        if clicked is skip_btn:
-            self.config.skipped_version = release.version
-            self.save_config()
-        elif clicked is update_btn:
-            if can_install:
-                self._start_download(release)
-            else:
-                webbrowser.open(release.page_url)
+    def install(self, release) -> None:
+        if self.can_install(release):
+            self._start_download(release)
+        else:
+            webbrowser.open(release.page_url)
+
+    def skip(self, release) -> None:
+        self.config.skipped_version = release.version
+        self.save_config()
+        self.release = None
+        self.available.emit(None, False)
 
     # -- download e instalação ----------------------------------------------
     def _start_download(self, release) -> None:

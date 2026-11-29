@@ -10,16 +10,8 @@ import pytest
 from prisma_rgb.color import RGB
 from prisma_rgb.config import Config
 from prisma_rgb.devices import openrgb as o
-from prisma_rgb.devices import razer
 from prisma_rgb.devices.openrgb_fake import FakeBackend, mode, serialize_controller
-from prisma_rgb.manager import Manager, same_device
-from prisma_rgb.transport import FakeTransport
-
-
-def razer_kb():
-    kb = razer.RazerKeyboard(FakeTransport(), razer.MODELS[0x024E], wait_s=0)
-    kb.usb_ids = (0x1532, 0x024E)
-    return kb
+from prisma_rgb.manager import Manager
 
 
 def manager(backend=None, **cfg):
@@ -51,31 +43,30 @@ def test_payload_formats():
     assert o.parse_mode(o._Reader(data[8:]), 4).name == "Wave"
 
 
-def test_scan_lists_embedded_devices_next_to_native():
+def test_scan_lists_embedded_devices():
     m = manager()
-    devs = m.scan(native=[razer_kb()])
-    assert [d.name for d in devs] == ["Razer BlackWidow V3", "Logitech G502 HERO", "ASUS ROG STRIX B550-F",
-                                      "Corsair Vengeance RGB PRO"]
+    devs = m.scan()
+    assert [d.name for d in devs] == ["Logitech G502 HERO", "ASUS ROG STRIX B550-F", "Corsair Vengeance RGB PRO"]
     assert m.openrgb_status == "3 dispositivo(s)"
 
 
 def test_waits_for_detection_then_signals_change():
     b = FakeBackend(detecting=True)
     m = manager(b)
-    m.scan(native=[])
+    m.scan()
     assert m.devices == [] and m.openrgb_status.startswith("procurando")
     assert not m.openrgb_list_changed()
     b.detecting = False
     b.rescan()
     assert m.openrgb_list_changed()
-    m.scan(native=[])
+    m.scan()
     assert len(m.devices) == 3 and not m.openrgb_list_changed()
 
 
 def test_device_frame_sets_direct_once_then_sends_colors():
     b = FakeBackend()
     m = manager(b)
-    mouse = next(d for d in m.scan(native=[]) if "G502" in d.name)
+    mouse = next(d for d in m.scan() if "G502" in d.name)
     mouse.set_frame({0: [RGB(10, 20, 30)], 1: [RGB(1, 2, 3)]})
     mouse.set_frame({0: [RGB(10, 20, 30)], 1: [RGB(1, 2, 3)]})
     assert len(b.calls("custom")) == 1
@@ -100,7 +91,7 @@ def test_hardware_mode_brightness_and_resize():
     b = FakeBackend()
     b.controllers_data[1].modes.append(mode("Breathing", o.FLAG_HAS_BRIGHTNESS | o.FLAG_HAS_SPEED))
     m = manager(b)
-    mb = next(d for d in m.scan(native=[]) if "B550" in d.name)
+    mb = next(d for d in m.scan() if "B550" in d.name)
     effects = {e.name: e for e in mb.hardware_effects()}
     assert "Direct" not in effects and effects["Rainbow Wave"].has_direction
     mb.apply_hardware_effect(effects["Rainbow Wave"].id, speed=8, direction=2)
@@ -123,48 +114,28 @@ def test_hardware_mode_brightness_and_resize():
 def test_saved_zone_sizes_restored_on_scan():
     b = FakeBackend()
     m = manager(b)
-    mb = next(d for d in m.scan(native=[]) if "B550" in d.name)
+    mb = next(d for d in m.scan() if "B550" in d.name)
     m.resize_zones(mb, {1: 44})
     b.controllers_data[1].zones[1].leds_count = 0  # núcleo reiniciado
-    mb2 = next(d for d in m.scan(native=[]) if "B550" in d.name)
+    mb2 = next(d for d in m.scan() if "B550" in d.name)
     assert mb2.zones[1].led_count == 44
 
 
-def test_dedupe_prefers_native_by_default():
-    b = FakeBackend()
-    b.controllers_data.append(o.ORGBController(3, 5, "Razer Blackwidow V3", "Razer", "", "", "",
-                                               r"HID: \\?\hid#vid_1532&pid_024e&mi_03#7&abc", 0, [mode("Direct")],
-                                               [o.ORGBZone("Keyboard", o.ZONE_LINEAR, 1, 1, 1)], ["x"], [RGB(0, 0, 0)]))
-    kb = razer_kb()
-    m = manager(b)
-    devs = m.scan(native=[kb])
-    assert devs[0] is kb and len(devs) == 4
-    m.config.prefer_openrgb = True
-    kb2 = razer_kb()
-    devs = m.scan(native=[kb2])
-    assert kb2 not in devs and any(d.name == "Razer Blackwidow V3" for d in devs)
 
-
-def test_same_device_by_name():
-    c = o.ORGBController(0, 5, "Razer BlackWidow V3", "", "", "", "", "HID: /dev/hidraw9", 0, [], [], [], [])
-    assert same_device(razer_kb(), c)
-
-
-def test_disabled_detectors_written_for_native_devices(tmp_path):
-    o.write_openrgb_settings(tmp_path, o.detectors_for([razer_kb()]), {"DebugDevices": {"devices": []}})
-    s = json.loads((tmp_path / "OpenRGB.json").read_text())
-    det = s["Detectors"]["detectors"]
-    assert det["Razer Blackwidow V3"] is False and det["Nollie 8CH"] is True
-    assert "DebugDevices" in s
-    # preserva outras chaves já existentes
+def test_detectors_disabled_by_old_versions_are_reenabled(tmp_path):
+    # versões com driver próprio deixavam Razer e Nollie desligados no núcleo
+    (tmp_path / "OpenRGB.json").write_text(json.dumps({"Detectors": {"detectors": {
+        "Razer Blackwidow V3": False, "Nollie 8CH": False, "Outro": False}}, "DebugDevices": {"devices": []}}))
     o.write_openrgb_settings(tmp_path, [])
     s = json.loads((tmp_path / "OpenRGB.json").read_text())
-    assert det and s["Detectors"]["detectors"]["Razer Blackwidow V3"] is True and "DebugDevices" in s
+    det = s["Detectors"]["detectors"]
+    assert det["Razer Blackwidow V3"] is True and det["Nollie 8CH"] is True
+    assert det["Outro"] is False and "DebugDevices" in s  # o resto é preservado
 
 
 def test_openrgb_disabled():
     m = manager(enabled := FakeBackend(), openrgb_enabled=False)
-    assert m.scan(native=[]) == [] and m.openrgb_status == "desativado" and not enabled.connected
+    assert m.scan() == [] and m.openrgb_status == "desativado" and not enabled.connected
 
 
 INTEGRATION = textwrap.dedent("""
@@ -194,7 +165,9 @@ INTEGRATION = textwrap.dedent("""
     ctrls = core.controllers()
     stage(f"lidos: {[c.name for c in ctrls]}")
     names = [c.name for c in ctrls]
-    kb = next(c for c in ctrls if c.type == 5)
+    # só os dispositivos de depuração: num PC real o núcleo também acha o hardware de verdade
+    debug = [c for c in ctrls if c.name.startswith("Debug ")]
+    kb = next(c for c in debug if c.type == 5)
     kbd = o.OpenRGBDevice(core, kb)
     matrix_zone = next((z for z in kbd.zones if z.matrix), None)
     dev = o.OpenRGBDevice(core, kb)
@@ -206,7 +179,7 @@ INTEGRATION = textwrap.dedent("""
     effects = dev.hardware_effects()
     if effects:
         dev.apply_hardware_effect(effects[0].id, [RGB(0, 0, 255)])
-    argb = next((o.OpenRGBDevice(core, c) for c in ctrls if c.type == 4), None)
+    argb = next((o.OpenRGBDevice(core, c) for c in debug if c.type == 4), None)
     resized = None
     if argb and argb.resizable_zones():
         zi, lo, hi = argb.resizable_zones()[0]

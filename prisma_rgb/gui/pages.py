@@ -1,0 +1,763 @@
+"""Telas do PRISMA: Todos os dispositivos, um dispositivo, Perfis e Ajustes."""
+
+from __future__ import annotations
+
+import time
+from typing import TYPE_CHECKING
+
+from PySide6.QtCore import QSize, Qt, QTimer
+from PySide6.QtGui import QIcon
+from PySide6.QtWidgets import (
+    QDialog, QFrame, QGridLayout, QHBoxLayout, QLineEdit, QMenu, QMessageBox, QScrollArea, QSizePolicy, QSpinBox,
+    QVBoxLayout, QWidget,
+)
+
+from .. import __version__, autostart, elevation
+from ..devices.base import Device
+from .editor import LightingEditor, Target, mode_info, norm_mode, settings_target
+from .store import Profile
+from .widgets import (
+    DEVICE_ICONS, ZONE_KINDS, ChipGroup, Section, ElidedLabel, IconBadge, KeyMap, LightBar, Stepper, ToggleSwitch, button, clear_layout,
+    default_icon, hline, icon_pixmap, label, make_icon,
+)
+
+if TYPE_CHECKING:
+    from .app import MainWindow
+
+
+# ================================================================ ajudantes
+def page_scroll(content: QWidget) -> QScrollArea:
+    sc = QScrollArea()
+    sc.setWidgetResizable(True)
+    sc.setFrameShape(QFrame.NoFrame)
+    sc.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+    content.setObjectName("clear")
+    sc.setWidget(content)
+    return sc
+
+
+def section(title: str | None = None, hint: str | None = None, action: QWidget | None = None) -> tuple[QFrame, QVBoxLayout]:
+    f = Section()
+    lay = QVBoxLayout(f)
+    lay.setContentsMargins(22, 18, 22, 20)
+    lay.setSpacing(14)
+    if title:
+        head = QHBoxLayout()
+        col = QVBoxLayout()
+        col.setSpacing(2)
+        col.addWidget(label(title, "h2"))
+        if hint:
+            col.addWidget(label(hint, "muted", wrap=True))
+        head.addLayout(col, 1)
+        if action is not None:
+            head.addWidget(action, 0, Qt.AlignTop)
+        lay.addLayout(head)
+    return f, lay
+
+
+def page_base(title_widget: QWidget, subtitle: str | QWidget = "", actions: list[QWidget] = ()) -> tuple[QWidget, QVBoxLayout]:
+    """Página com rolagem; conteúdo limitado em largura para não esticar demais."""
+    page = QWidget()
+    outer = QVBoxLayout(page)
+    outer.setContentsMargins(0, 0, 0, 0)
+    content = QWidget()
+    outer.addWidget(page_scroll(content))
+    wrap = QHBoxLayout(content)
+    wrap.setContentsMargins(36, 26, 36, 36)
+    col = QWidget()
+    col.setObjectName("clear")
+    col.setMaximumWidth(980)
+    wrap.addWidget(col, 1)
+    lay = QVBoxLayout(col)
+    lay.setContentsMargins(0, 0, 0, 0)
+    lay.setSpacing(18)
+    head = QHBoxLayout()
+    head.setSpacing(12)
+    t = QVBoxLayout()
+    t.setSpacing(4)
+    t.addWidget(title_widget)
+    if isinstance(subtitle, QWidget):
+        t.addWidget(subtitle)
+    elif subtitle:
+        t.addWidget(label(subtitle, "muted", wrap=True))
+    head.addLayout(t, 1)
+    for a in actions:
+        head.addWidget(a, 0, Qt.AlignTop)
+    lay.addLayout(head)
+    return page, lay
+
+
+def confirm(parent: QWidget, title: str, text: str, ok: str) -> bool:
+    box = QMessageBox(parent)
+    box.setWindowTitle(title)
+    box.setText(text)
+    box.setIcon(QMessageBox.Question)
+    yes = box.addButton(ok, QMessageBox.AcceptRole)
+    cancel = box.addButton("Cancelar", QMessageBox.RejectRole)
+    box.setDefaultButton(cancel)
+    box.exec()
+    return box.clickedButton() is yes
+
+
+class NameDialog(QDialog):
+    def __init__(self, parent: QWidget, title: str, prompt: str, value: str, ok: str) -> None:
+        super().__init__(parent)
+        self.setWindowTitle(title)
+        self.setMinimumWidth(380)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(22, 20, 22, 18)
+        lay.setSpacing(8)
+        lay.addWidget(label(title, "h2"))
+        lay.addWidget(label(prompt, "muted", wrap=True))
+        self.edit = QLineEdit(value)
+        self.edit.setMaxLength(40)
+        self.edit.setAccessibleName(prompt)
+        lay.addWidget(self.edit)
+        self.err = label("", "error")
+        lay.addWidget(self.err)
+        row = QHBoxLayout()
+        row.addStretch()
+        c = button("Cancelar", "quiet")
+        c.clicked.connect(self.reject)
+        s = button(ok, "primary")
+        s.setDefault(True)
+        s.clicked.connect(self._ok)
+        self.edit.returnPressed.connect(self._ok)
+        row.addWidget(c)
+        row.addWidget(s)
+        lay.addLayout(row)
+
+    def _ok(self) -> None:
+        if not self.edit.text().strip():
+            self.err.setText("Digite um nome.")
+            return
+        self.accept()
+
+    @classmethod
+    def ask(cls, parent, title, prompt, value="", ok="Salvar") -> str | None:
+        d = cls(parent, title, prompt, value, ok)
+        d.edit.selectAll()
+        return d.edit.text().strip() if d.exec() else None
+
+
+def led_count(d: Device) -> int:
+    return sum(sum(1 for x in z.labels if x) if z.matrix and z.labels else z.led_count for z in d.zones)
+
+
+# ======================================================== Todos os dispositivos
+class AllPage(QWidget):
+    """Um efeito para todos os dispositivos marcados, de uma vez."""
+
+    def __init__(self, win: "MainWindow") -> None:
+        super().__init__()
+        self.win = win
+        self.power = button("Apagar tudo")
+        self.power.clicked.connect(win.toggle_lights)
+        page, lay = page_base(label("Todos os dispositivos", "h1"),
+                              "Um efeito para todos os dispositivos marcados, no mesmo ritmo.", [self.power])
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.addWidget(page)
+
+        self.empty, el = section("Nenhum dispositivo encontrado")
+        self.empty_text = label("", "muted", wrap=True)
+        el.addWidget(self.empty_text)
+        retry = button("Procurar de novo", "primary")
+        retry.clicked.connect(lambda: win.scan(rescan=True))
+        el.addWidget(retry, 0, Qt.AlignLeft)
+        lay.addWidget(self.empty)
+
+        self.lighting, ll = section("Iluminação")
+        g = win.manager.config.global_settings
+        self.editor = LightingEditor(win, settings_target(g), self._changed)
+        ll.addWidget(self.editor)
+        lay.addWidget(self.lighting)
+
+        self.devs, self.devs_lay = section("Dispositivos incluídos",
+                                           "Desmarque o que não deve seguir este efeito. Saídas com efeito próprio continuam com o delas.")
+        self.rows = QVBoxLayout()
+        self.rows.setSpacing(0)
+        self.devs_lay.addLayout(self.rows)
+        lay.addWidget(self.devs)
+        lay.addStretch()
+        self.bars: dict[str, LightBar] = {}
+
+    def rebuild(self) -> None:
+        win = self.win
+        clear_layout(self.rows)
+        self.bars = {}
+        for i, d in enumerate(win.devices):
+            row = QFrame()
+            row.setObjectName("row")
+            row.setProperty("first", i == 0)
+            rl = QHBoxLayout(row)
+            rl.setContentsMargins(0, 10, 0, 10)
+            rl.setSpacing(12)
+            badge = IconBadge(win.device_icon(d), 32)
+            win.theme_widget(badge)
+            rl.addWidget(badge)
+            name = ElidedLabel(win.device_name(d))
+            name.setMinimumWidth(140)
+            rl.addWidget(name, 2)
+            bar = LightBar(6)
+            win.theme_widget(bar)
+            self.bars[d.id] = bar
+            rl.addWidget(bar, 3)
+            sw = ToggleSwitch("", d.id not in win.prefs.all_excluded)
+            sw.setAccessibleName(f"Incluir {win.device_name(d)} no controle de todos")
+            sw.toggled.connect(lambda on, d=d: win.set_included(d.id, on))
+            win.theme_widget(sw)
+            rl.addWidget(sw)
+            self.rows.addWidget(row)
+        self.refresh()
+
+    def refresh(self, source=None) -> None:
+        win = self.win
+        has = bool(win.devices)
+        self.empty.setVisible(not has)
+        self.empty_text.setText("Procurando dispositivos…" if win.scanning else (
+            f"A detecção de dispositivos não está disponível: {win.manager.openrgb_error}." if win.manager.openrgb_error else
+            "Feche o Razer Synapse, o software da Nollie e outros programas de RGB (eles disputam o USB) e procure de novo."))
+        self.lighting.setVisible(has)
+        self.devs.setVisible(has)
+        self.power.setVisible(has)
+        self.power.setText("Apagar tudo" if win.lights_on else "Acender tudo")
+        self.power.setIcon(make_icon("power", win.palette.text, 16))
+        if source is not self.editor:
+            self.editor.refresh()
+
+    def _changed(self, final: bool) -> None:
+        self.win.apply_to_all(final)
+
+    def tick(self) -> None:
+        for dev_id, bar in self.bars.items():
+            frame = self.win.frames.get(dev_id)
+            if frame:
+                bar.set_colors([c for zi in sorted(frame) for c in frame[zi]])
+
+
+# ================================================================== Dispositivo
+class ZoneRow(QFrame):
+    """Uma saída do dispositivo (ex.: canal da Nollie): nome, tipo, LEDs, efeito próprio."""
+
+    def __init__(self, page: "DevicePage", zi: int, first: bool) -> None:
+        super().__init__()
+        self.setObjectName("row")
+        self.setProperty("first", first)
+        self.page = page
+        self.win = win = page.win
+        self.device = d = page.device
+        self.zi = zi
+        zone = d.zones[zi]
+        meta = win.prefs.zone_meta(d.id, zi)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 12, 0, 12)
+        lay.setSpacing(8)
+        top = QHBoxLayout()
+        top.setSpacing(10)
+        num = label(str(zi + 1), "channel")
+        num.setFixedWidth(18)
+        num.setToolTip(f"Saída {zi + 1} ({zone.name})")
+        top.addWidget(num)
+        self.kind = button("", "icon", tip="Tipo da saída", size=34)
+        self.kind.setIconSize(QSize(20, 20))
+        menu = QMenu(self.kind)
+        for key, text in ZONE_KINDS:
+            menu.addAction(QIcon(icon_pixmap(key, win.palette.text, 18)), text, lambda k=key: self._set_kind(k))
+        self.kind.setMenu(menu)
+        self.kind.setStyleSheet("QPushButton::menu-indicator { image: none; width: 0; }")
+        top.addWidget(self.kind)
+        self.name = QLineEdit(meta.get("name", ""))
+        self.name.setObjectName("inline")
+        self.name.setPlaceholderText(zone.name)
+        self.name.setAccessibleName(f"Nome da saída {zi + 1}")
+        self.name.setToolTip("Dê um nome para esta saída (ex.: Bomba do water cooler)")
+        self.name.editingFinished.connect(self._rename)
+        top.addWidget(self.name, 1)
+        resizable = {z: (lo, hi) for z, lo, hi in d.resizable_zones()}
+        self.spin = None
+        if zi in resizable:
+            lo, hi = resizable[zi]
+            self.spin = Stepper(lo, hi, zone.led_count, "LEDs", f"Quantidade de LEDs da saída {zi + 1}")
+            self.spin.setToolTip(f"Quantos LEDs estão ligados nesta saída ({lo} a {hi})")
+            self._resize_timer = QTimer(self, singleShot=True, interval=700)
+            self._resize_timer.timeout.connect(self._resize)
+            self.spin.valueChanged.connect(lambda *_: self._resize_timer.start())
+            top.addWidget(self.spin)
+        else:
+            top.addWidget(label(f"{zone.led_count} LEDs", "value"))
+        blink = button("", "icon", tip="Piscar só esta saída", size=34, icon=make_icon("light", win.palette.text, 18))
+        blink.setAccessibleName(f"Piscar a saída {zi + 1}")
+        blink.clicked.connect(lambda: win.identify(d, zi))
+        top.addWidget(blink)
+        self.own = ToggleSwitch("Efeito próprio", str(zi) in (win.manager.settings(d).zones or {}))
+        self.own.toggled.connect(self._toggle_own)
+        win.theme_widget(self.own)
+        top.addWidget(self.own)
+        lay.addLayout(top)
+        self.bar = LightBar(5)
+        win.theme_widget(self.bar)
+        bl = QHBoxLayout()
+        bl.setContentsMargins(28, 0, 0, 0)
+        bl.addWidget(self.bar)
+        lay.addLayout(bl)
+        self.editor_box = None
+        self._update_kind()
+        self._build_editor()
+
+    def _update_kind(self) -> None:
+        kind = self.win.prefs.zone_meta(self.device.id, self.zi).get("kind", "strip")
+        self.kind.setIcon(make_icon(kind, self.win.palette.text, 20))
+        self.kind.setToolTip(f"Tipo: {dict(ZONE_KINDS).get(kind, 'Outro')} (clique para mudar)")
+
+    def _set_kind(self, kind: str) -> None:
+        self.win.prefs.set_zone(self.device.id, self.zi, kind=kind)
+        self.win.save_prefs()
+        self._update_kind()
+
+    def _rename(self) -> None:
+        self.win.prefs.set_zone(self.device.id, self.zi, name=self.name.text().strip())
+        self.win.save_prefs()
+
+    def _resize(self) -> None:
+        if self.spin.value() != self.device.zones[self.zi].led_count:
+            self.win.resize_zones(self.device, {self.zi: self.spin.value()})
+
+    def _zones(self) -> dict:
+        s = self.win.manager.settings(self.device)
+        if s.zones is None:
+            s.zones = {}
+        return s.zones
+
+    def _toggle_own(self, on: bool) -> None:
+        s = self.win.manager.settings(self.device)
+        zones = self._zones()
+        if on:
+            base = s.mode if not mode_info(self.device, s.mode)["hw"] else "sw:static"
+            zones[str(self.zi)] = {"mode": norm_mode(base), "colors": list(s.colors[:2]), "speed": s.speed,
+                                   "brightness": s.brightness}
+        else:
+            zones.pop(str(self.zi), None)
+        self._build_editor()
+        self.win.request_apply([self.device], f"zone:{self.device.id}", final=True, quiet=True)
+
+    def _build_editor(self) -> None:
+        if self.editor_box is not None:
+            self.editor_box.hide()
+            self.editor_box.deleteLater()
+            self.editor_box = None
+        hw_device = mode_info(self.device, self.win.manager.settings(self.device).mode)["hw"]
+        self.own.setEnabled(not hw_device)
+        self.own.setToolTip("Para usar efeito por saída, escolha um efeito do app no dispositivo (não um modo do dispositivo)."
+                            if hw_device else "Esta saída deixa de seguir o dispositivo e ganha cor e efeito próprios.")
+        if not self.own.isChecked() or hw_device:
+            return
+        z = self._zones().setdefault(str(self.zi), {})
+
+        def get():
+            s = self.win.manager.settings(self.device)
+            return {"mode": z.get("mode", "sw:static"), "colors": list(z.get("colors") or s.colors),
+                    "speed": z.get("speed", s.speed), "brightness": z.get("brightness", s.brightness), "direction": 1}
+
+        def put(changes):
+            z.update({k: v for k, v in changes.items() if k != "direction"})
+
+        box = QFrame()
+        box.setObjectName("zoneEditor")
+        bl = QVBoxLayout(box)
+        bl.setContentsMargins(16, 14, 16, 14)
+        ed = LightingEditor(self.win, Target(get, put),
+                            lambda final: self.win.request_apply([self.device], f"zone:{self.device.id}:{self.zi}", final, quiet=True))
+        bl.addWidget(ed)
+        self.win.theme_widget(box)
+        self.layout().addWidget(box)
+        self.editor_box = box
+
+
+class DevicePage(QWidget):
+    def __init__(self, win: "MainWindow", device: Device) -> None:
+        super().__init__()
+        self.win = win
+        self.device = d = device
+        self.badge = IconBadge(win.device_icon(d), 44)
+        self.icon_btn = button("", "icon", tip="Trocar o ícone", size=44)
+        self.icon_btn.setStyleSheet("QPushButton::menu-indicator { image: none; width: 0; }")
+        ib = QHBoxLayout(self.icon_btn)
+        ib.setContentsMargins(0, 0, 0, 0)
+        ib.addWidget(self.badge)
+        self.badge.setAttribute(Qt.WA_TransparentForMouseEvents)
+        menu = QMenu(self.icon_btn)
+        for key, text in DEVICE_ICONS:
+            menu.addAction(QIcon(icon_pixmap(key, win.palette.text, 18)), text, lambda k=key: self._set_icon(k))
+        menu.addSeparator()
+        menu.addAction("Usar o ícone automático", lambda: self._set_icon(None))
+        self.icon_btn.setMenu(menu)
+        self.title = QLineEdit(win.device_name(d))
+        self.title.setObjectName("title")
+        self.title.setPlaceholderText(d.name)
+        self.title.setAccessibleName("Nome do dispositivo")
+        self.title.setToolTip("Clique para renomear; apague o nome para voltar ao original")
+        self.title.editingFinished.connect(self._rename)
+        head = QWidget()
+        head.setObjectName("clear")
+        hl = QHBoxLayout(head)
+        hl.setContentsMargins(0, 0, 0, 0)
+        hl.setSpacing(12)
+        hl.addWidget(self.icon_btn)
+        hl.addWidget(self.title, 1)
+        ident = button("Identificar", None, tip="Pisca o dispositivo em branco por 3 segundos para você achá-lo")
+        ident.setIcon(make_icon("light", win.palette.text, 16))
+        ident.clicked.connect(lambda: win.identify(d))
+        hl.addWidget(ident)
+        zones = [z for z in d.zones if z.led_count]
+        n = led_count(d)
+        sub = (f"{d.name}, " if win.device_name(d) != d.name else "") + f"{n} LED{'s' if n != 1 else ''}" + (
+            f" em {len(d.zones)} saídas" if len(d.zones) > 1 else "")
+        loc = getattr(getattr(d, "ctrl", None), "location", "")
+        self.subtitle = label(sub, "muted")
+        self.subtitle.setToolTip(loc)
+        page, lay = page_base(head, self.subtitle)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.addWidget(page)
+        self.err = label("", "error")
+        lay.addWidget(self.err)
+
+        self.bar = LightBar(10)
+        win.theme_widget(self.bar)
+        lay.addWidget(self.bar)
+
+        # Controle: o Syntra Studio pode soltar o dispositivo para o software do fabricante
+        cs, cl = section()
+        crow = QHBoxLayout()
+        self.control = ToggleSwitch("Controlar pelo Syntra Studio", not win.manager.settings(d).released)
+        self.control.setToolTip("Desligado: o Syntra Studio para de enviar cores e o software do fabricante assume")
+        self.control.toggled.connect(self._toggle_control)
+        win.theme_widget(self.control)
+        crow.addWidget(self.control)
+        cl.addLayout(crow)
+        self.released_note = label("O Syntra Studio não está mandando nada para este dispositivo: ele fica com o software "
+                                   "do fabricante (ex.: Razer Synapse, software da placa de vídeo). Ligue de novo para retomar.",
+                                   "muted", wrap=True)
+        cl.addWidget(self.released_note)
+        lay.addWidget(cs)
+        self._controlled: list[QWidget] = [self.bar]
+
+        has_matrix = bool(d.zones and d.zones[0].matrix)
+        sec, sl = section("Iluminação")
+        self.editor = LightingEditor(win, settings_target(win.manager.settings(d)), self._changed, d,
+                                     allow_hw=True, allow_custom=has_matrix)
+        sl.addWidget(self.editor)
+        lay.addWidget(sec)
+        self._controlled.append(sec)
+
+        self.keys = None
+        if has_matrix:
+            ks, kl = section("Teclas", "Escolha o efeito Pintar teclas e clique ou arraste sobre as teclas para pintá-las com a cor principal.")
+            self.keys = KeyMap(d.zones[0])
+            self.keys.setAccessibleName("Mapa de teclas")
+            self.keys.painted.connect(self._paint)
+            win.theme_widget(self.keys)
+            kl.addWidget(self.keys)
+            tools = QHBoxLayout()
+            self.fill = button("Pintar todas")
+            self.fill.clicked.connect(self._fill)
+            self.clear_btn = button("Apagar todas", "quiet")
+            self.clear_btn.clicked.connect(self._clear)
+            tools.addWidget(self.fill)
+            tools.addWidget(self.clear_btn)
+            tools.addStretch()
+            kl.addLayout(tools)
+            lay.addWidget(ks)
+            self._controlled.append(ks)
+
+        self.zone_rows: list[ZoneRow] = []
+        if len(d.zones) > 1 or d.resizable_zones():
+            zs, zl = section("Saídas", "Dê nome e tipo a cada saída (fan, bomba, fita…). Cada uma pode seguir o dispositivo ou ter efeito próprio.")
+            for zi in range(len(d.zones)):
+                if d.zones[zi].matrix and has_matrix and zi == 0:
+                    continue
+                r = ZoneRow(self, zi, first=not self.zone_rows)
+                self.zone_rows.append(r)
+                zl.addWidget(r)
+            lay.addWidget(zs)
+            self._controlled.append(zs)
+        del zones
+        lay.addStretch()
+        self._hw = mode_info(d, win.manager.settings(d).mode)["hw"]
+        self.refresh()
+
+    def _set_icon(self, icon: str | None) -> None:
+        self.win.prefs.set_device(self.device.id, icon=icon)
+        self.win.save_prefs()
+        self.badge.set_icon(self.win.device_icon(self.device))
+        self.win.device_meta_changed()
+
+    def _rename(self) -> None:
+        name = self.title.text().strip()
+        if not name:
+            self.title.setText(self.device.name)
+        self.win.prefs.set_device(self.device.id, name=None if name in ("", self.device.name) else name)
+        self.win.save_prefs()
+        self.win.device_meta_changed()
+
+    def _changed(self, final: bool) -> None:
+        self.win.request_apply([self.device], f"dev:{self.device.id}", final, quiet=True)
+        hw = mode_info(self.device, self.win.manager.settings(self.device).mode)["hw"]
+        if hw != self._hw:  # saídas com efeito próprio só valem com efeito do app
+            self._hw = hw
+            for r in self.zone_rows:
+                r._build_editor()
+        self._paint_state()
+
+    def _paint_state(self) -> None:
+        if self.keys is None:
+            return
+        s = self.win.manager.settings(self.device)
+        on = mode_info(self.device, s.mode)["effect"] == "custom"
+        self.keys.paint_enabled = on
+        self.keys.setCursor(Qt.CrossCursor if on else Qt.ArrowCursor)
+        self.fill.setVisible(on)
+        self.clear_btn.setVisible(on)
+
+    def _custom(self) -> list[str]:
+        s = self.win.manager.settings(self.device)
+        n = self.device.zones[0].led_count
+        if len(s.custom) < n:
+            s.custom = s.custom + ["#000000"] * (n - len(s.custom))
+        return s.custom
+
+    def _paint(self, led: int) -> None:
+        s = self.win.manager.settings(self.device)
+        custom = self._custom()
+        if custom[led] != s.colors[0]:
+            custom[led] = s.colors[0]
+            self.win.request_apply([self.device], f"paint:{self.device.id}", final=False, quiet=True)
+
+    def _fill(self) -> None:
+        s = self.win.manager.settings(self.device)
+        s.custom = [s.colors[0]] * len(self._custom())
+        self.win.request_apply([self.device], f"paint:{self.device.id}", final=True, quiet=True)
+
+    def _clear(self) -> None:
+        self.win.manager.settings(self.device).custom = ["#000000"] * len(self._custom())
+        self.win.request_apply([self.device], f"paint:{self.device.id}", final=True, quiet=True)
+
+    def _toggle_control(self, on: bool) -> None:
+        self.win.manager.settings(self.device).released = not on
+        self.win.request_apply([self.device], f"ctl:{self.device.id}", True,
+                               "Syntra Studio controlando de novo" if on else "Dispositivo liberado para o software do fabricante")
+        self.refresh()
+        self.win.device_meta_changed()
+
+    def refresh(self, source=None) -> None:
+        released = self.win.manager.settings(self.device).released
+        self.released_note.setVisible(released)
+        for w in self._controlled:
+            w.setVisible(not released)
+        err = self.win.device_errors.get(self.device.id)
+        self.err.setText(f"Não foi possível aplicar: {err}" if err else "")
+        self.err.setVisible(bool(err))
+        if source is not self.editor:
+            self.editor.refresh()
+        self._paint_state()
+
+    def tick(self) -> None:
+        frame = self.win.frames.get(self.device.id)
+        if not frame:
+            return
+        self.bar.set_colors([c for zi in sorted(frame) for c in frame[zi]])
+        if self.keys is not None:
+            self.keys.colors = frame.get(0, [])
+            self.keys.update()
+        for r in self.zone_rows:
+            r.bar.set_colors(frame.get(r.zi, []))
+
+
+# =================================================================== Perfis
+class ProfilesPage(QWidget):
+    def __init__(self, win: "MainWindow") -> None:
+        super().__init__()
+        self.win = win
+        save = button("Salvar perfil atual", "primary")
+        save.clicked.connect(win.create_profile)
+        page, lay = page_base(label("Perfis", "h1"),
+                              "Guarde as cores, efeitos, saídas e LEDs de todos os dispositivos e volte a eles com um clique.", [save])
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.addWidget(page)
+        self.list, self.list_lay = section()
+        self.rows = QVBoxLayout()
+        self.rows.setSpacing(0)
+        self.list_lay.addLayout(self.rows)
+        lay.addWidget(self.list)
+        self.empty, el = section("Nenhum perfil ainda",
+                                 "Ajuste as luzes como gosta e clique em Salvar perfil atual. Dispositivos desconectados são pulados ao aplicar.")
+        lay.addWidget(self.empty)
+        lay.addStretch()
+
+    def rebuild(self) -> None:
+        win = self.win
+        clear_layout(self.rows)
+        present = {d.id for d in win.devices}
+        for i, p in enumerate(win.profiles.profiles):
+            row = QFrame()
+            row.setObjectName("row")
+            row.setProperty("first", i == 0)
+            rl = QHBoxLayout(row)
+            rl.setContentsMargins(0, 12, 0, 12)
+            rl.setSpacing(14)
+            from ..color import RGB
+            bar = LightBar(28)
+            bar.setFixedWidth(64)
+            bar.set_colors([RGB.from_hex(c) for c in (p.colors() or ["#000000"])])
+            win.theme_widget(bar)
+            rl.addWidget(bar)
+            col = QVBoxLayout()
+            col.setSpacing(2)
+            name = ElidedLabel(p.name)
+            name.setStyleSheet("font-weight: 600;")
+            col.addWidget(name)
+            missing = [sd.name for k, sd in p.devices.items() if k not in present] if not win.scanning else []
+            when = time.strftime("%d/%m/%Y", time.localtime(p.updated or p.created))
+            n = len(p.devices)
+            info = f"{n} dispositivo{'s' if n != 1 else ''}, salvo em {when}"
+            col.addWidget(label(info, "small"))
+            if missing:
+                w = label(f"Ausente agora: {', '.join(missing)} (será pulado)", "warn")
+                w.setWordWrap(True)
+                col.addWidget(w)
+            rl.addLayout(col, 1)
+            if win.current_profile == p.id:
+                rl.addWidget(label("Em uso", "value"))
+            apply = button("Aplicar")
+            apply.clicked.connect(lambda _=False, p=p: win.apply_profile(p))
+            rl.addWidget(apply)
+            more = button("", "icon", tip="Mais ações", icon=make_icon("more", win.palette.text))
+            more.setAccessibleName(f"Mais ações do perfil {p.name}")
+            more.setStyleSheet("QPushButton::menu-indicator { image: none; width: 0; }")
+            m = QMenu(more)
+            m.addAction("Renomear", lambda p=p: self._rename(p))
+            m.addAction("Duplicar", lambda p=p: self._duplicate(p))
+            m.addAction("Substituir pelo estado atual", lambda p=p: self._overwrite(p))
+            m.addSeparator()
+            m.addAction("Excluir", lambda p=p: self._delete(p))
+            more.setMenu(m)
+            rl.addWidget(more)
+            self.rows.addWidget(row)
+        has = bool(win.profiles.profiles)
+        self.list.setVisible(has)
+        self.empty.setVisible(not has)
+
+    def _rename(self, p: Profile) -> None:
+        name = NameDialog.ask(self, "Renomear perfil", "Novo nome do perfil", p.name, "Renomear")
+        if name:
+            self.win.profiles.rename(p.id, name)
+            self.win.profiles_changed(f"Perfil renomeado para {self.win.profiles.get(p.id).name}")
+
+    def _duplicate(self, p: Profile) -> None:
+        c = self.win.profiles.duplicate(p.id)
+        if c:
+            self.win.profiles_changed(f"Perfil duplicado: {c.name}")
+
+    def _overwrite(self, p: Profile) -> None:
+        if confirm(self, "Substituir perfil", f"Substituir {p.name} pelas luzes atuais?", "Substituir"):
+            self.win.profiles.overwrite(p.id, self.win.manager)
+            self.win.profiles_changed(f"Perfil {p.name} substituído")
+
+    def _delete(self, p: Profile) -> None:
+        if confirm(self, "Excluir perfil", f"Excluir o perfil {p.name}? Não dá para desfazer.", "Excluir"):
+            self.win.profiles.delete(p.id)
+            if self.win.current_profile == p.id:
+                self.win.current_profile = None
+            self.win.profiles_changed(f"Perfil {p.name} excluído")
+
+    def refresh(self, source=None) -> None:
+        pass
+
+    def tick(self) -> None:
+        pass
+
+
+# ================================================================== Ajustes
+class SettingsPage(QWidget):
+    def __init__(self, win: "MainWindow") -> None:
+        super().__init__()
+        self.win = win
+        cfg = win.manager.config
+        page, lay = page_base(label("Ajustes", "h1"))
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.addWidget(page)
+
+        s, sl = section("Aparência")
+        g = QGridLayout()
+        g.setHorizontalSpacing(18)
+        g.setVerticalSpacing(12)
+        g.setColumnMinimumWidth(0, 92)
+        g.setColumnStretch(1, 1)
+        g.addWidget(label("Tema", "field"), 0, 0)
+        self.theme = ChipGroup([("light", "Diurno"), ("dark", "Noturno"), ("system", "Igual ao Windows")], win.prefs.theme)
+        self.theme.changed.connect(win.set_theme_choice)
+        g.addWidget(self.theme, 0, 1)
+        g.addWidget(label("Animações", "field"), 1, 0)
+        self.motion = ToggleSwitch("Reduzir animações da interface", win.reduce_motion)
+        self.motion.toggled.connect(win.set_reduce_motion)
+        g.addWidget(self.motion, 1, 1)
+        sl.addLayout(g)
+        lay.addWidget(s)
+
+        s, sl = section("Inicialização e atualizações")
+        if autostart.supported():
+            sl.addWidget(label("Ao ligar o computador", "field"))
+            self.autostart = ChipGroup([("off", "Não abrir"), ("normal", "Abrir na bandeja"),
+                                        ("admin", "Abrir como administrador")], autostart.mode())
+            self.autostart.setToolTip("Como administrador o Syntra Studio também controla as fans da placa-mãe. "
+                                      "O Windows pede confirmação só na hora de ativar.")
+            self.autostart.changed.connect(win.set_autostart_mode)
+            sl.addWidget(self.autostart)
+        upd = ToggleSwitch("Procurar atualizações ao abrir", cfg.check_updates)
+        upd.toggled.connect(win.set_check_updates)
+        sl.addWidget(upd)
+        chk = button("Procurar atualizações agora")
+        chk.clicked.connect(lambda: win.updates.check(silent=False))
+        sl.addWidget(chk, 0, Qt.AlignLeft)
+        lay.addWidget(s)
+
+        s, sl = section("Detecção de dispositivos",
+                        "O Syntra Studio reconhece seus dispositivos sozinho: não é preciso instalar nenhum outro programa.")
+        self.status = label("", None)
+        sl.addWidget(self.status)
+        row = QHBoxLayout()
+        self.rescan = button("Procurar dispositivos")
+        self.rescan.clicked.connect(lambda: win.scan(rescan=True))
+        row.addWidget(self.rescan)
+        if elevation.supported() and not elevation.is_admin():
+            admin = button("Reabrir como administrador")
+            admin.setToolTip("Memória RAM e alguns componentes da placa-mãe só aparecem como administrador (e com o driver PawnIO)")
+            admin.clicked.connect(win.relaunch_as_admin)
+            row.addWidget(admin)
+        logs = button("Abrir pasta de logs", "quiet")
+        logs.clicked.connect(win.open_log_folder)
+        row.addWidget(logs)
+        row.addStretch()
+        sl.addLayout(row)
+        lay.addWidget(s)
+
+        version = getattr(win.manager.openrgb, "version", None)
+        lay.addWidget(label(f"Syntra Studio {__version__}"
+                            + ". Software livre, GPL-2.0 ou posterior.", "small", wrap=True))
+        lay.addStretch()
+
+    def refresh(self, source=None) -> None:
+        _kind, text = self.win.openrgb_state()
+        self.status.setText(text)
+        self.rescan.setEnabled(not self.win.scanning)
+        self.rescan.setText("Procurando…" if self.win.scanning else "Procurar dispositivos")
+
+    def rebuild(self) -> None:
+        self.refresh()
+
+    def tick(self) -> None:
+        pass
+

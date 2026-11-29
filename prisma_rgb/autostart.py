@@ -1,11 +1,23 @@
-"""Iniciar com o Windows (chave Run do registro do usuário)."""
+"""Iniciar com o Windows.
+
+Dois jeitos:
+  * normal: chave Run do registro do usuário (sem administrador);
+  * administrador: tarefa agendada "ao entrar no Windows" com privilégio
+    elevado (necessário para as fans da placa-mãe). Criar ou remover a tarefa
+    pede confirmação do Windows uma vez; depois ela abre sem perguntar.
+"""
 
 from __future__ import annotations
 
+import ctypes
+import subprocess
 import sys
+import time
 
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 VALUE_NAME = "PrismaRGB"
+TASK_NAME = "Syntra Studio"
+MODES = ("off", "normal", "admin")
 
 
 def supported() -> bool:
@@ -16,6 +28,7 @@ def _command() -> str:
     return f'"{sys.executable}" --minimized'
 
 
+# ------------------------------------------------------------- chave Run
 def is_enabled() -> bool:
     if sys.platform != "win32":
         return False
@@ -40,3 +53,67 @@ def set_enabled(enabled: bool) -> None:
                 winreg.DeleteValue(key, VALUE_NAME)
             except FileNotFoundError:
                 pass
+
+
+# ------------------------------------------------------- tarefa agendada
+def _schtasks(args: list[str], elevated: bool) -> None:
+    if elevated:  # o Windows pede confirmação (UAC)
+        params = subprocess.list2cmdline(args)
+        rc = ctypes.windll.shell32.ShellExecuteW(None, "runas", "schtasks.exe", params, None, 0)
+        if rc <= 32:
+            raise OSError("a permissão de administrador não foi concedida")
+    else:
+        subprocess.run(["schtasks.exe", *args], check=True, capture_output=True,
+                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+
+
+def admin_task_exists() -> bool:
+    if sys.platform != "win32":
+        return False
+    r = subprocess.run(["schtasks.exe", "/Query", "/TN", TASK_NAME], capture_output=True,
+                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    return r.returncode == 0
+
+
+def _wait_task(present: bool, timeout: float = 20.0) -> bool:
+    t0 = time.monotonic()
+    while time.monotonic() - t0 < timeout:
+        if admin_task_exists() == present:
+            return True
+        time.sleep(0.5)
+    return False
+
+
+def set_admin_task(enabled: bool) -> None:
+    from .elevation import is_admin
+
+    elevated = not is_admin()
+    if enabled:
+        _schtasks(["/Create", "/F", "/TN", TASK_NAME, "/TR", _command(), "/SC", "ONLOGON", "/RL", "HIGHEST"], elevated)
+    else:
+        _schtasks(["/Delete", "/F", "/TN", TASK_NAME], elevated)
+    if not _wait_task(enabled):
+        raise OSError("o Windows não confirmou a tarefa de inicialização")
+
+
+# ------------------------------------------------------------------ modo
+def mode() -> str:
+    if admin_task_exists():
+        return "admin"
+    return "normal" if is_enabled() else "off"
+
+
+def set_mode(new: str) -> None:
+    """Liga um jeito e desliga o outro (nunca os dois ao mesmo tempo)."""
+    if new not in MODES:
+        raise ValueError(new)
+    current = mode()
+    if new == current:
+        return
+    if new == "admin":
+        set_admin_task(True)
+        set_enabled(False)
+    else:
+        if current == "admin":
+            set_admin_task(False)
+        set_enabled(new == "normal")

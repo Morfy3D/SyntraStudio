@@ -1,17 +1,8 @@
 # Prisma RGB
 
-App para controlar o RGB dos seus periféricos, sem depender do Razer Synapse nem do software da Nollie.
+App para controlar o RGB dos seus periféricos, sem depender do Razer Synapse, do software da Nollie nem do OpenRGB instalado. Tudo passa pelo núcleo do OpenRGB embutido no app.
 
-**Dispositivos suportados**
-
-| Dispositivo | Recursos |
-|---|---|
-| Razer BlackWidow V3 (também V3 Pro, TKL e Mini) | Cor por tecla (pintar), efeitos em software, efeitos de hardware (onda, espectro, respiração, reativo, starlight), brilho |
-| Controladoras ARGB Nollie (1, 8, 16, 32 canais, firmwares OS2/OS2.1, Nollie 8 Plus, Prism 8) | Cor por LED em cada porta, efeitos em software, sincronizados com o teclado |
-
-**E todo o resto que o OpenRGB reconhece, sem precisar do OpenRGB.** O Prisma RGB traz o núcleo do [OpenRGB](https://openrgb.org) embutido: placa-mãe, memórias, placa de vídeo, mouse, headset, fans e centenas de outros dispositivos aparecem no app, com os mesmos efeitos e a mesma sincronização. Não é preciso instalar nem abrir o OpenRGB. Veja [OpenRGB embutido](#openrgb-embutido).
-
-> Só o BlackWidow V3 com cabo (`1532:024E`) e as Nollie são o foco inicial. As outras variantes do V3 usam os mesmos parâmetros do OpenRGB, mas ainda não foram testadas no hardware.
+**Dispositivos suportados:** tudo o que o [OpenRGB](https://openrgb.org) 1.1 reconhece (teclados como o Razer BlackWidow V3, controladoras ARGB como as Nollie, placa-mãe, memórias, placa de vídeo, mouse, headset, fans e centenas de outros), sem precisar do OpenRGB: o núcleo dele vem embutido no app. Todos recebem os mesmos efeitos e a mesma sincronização, e os modos próprios de cada aparelho também aparecem. Veja [OpenRGB embutido](#openrgb-embutido).
 
 ## Download (Windows)
 
@@ -49,17 +40,6 @@ pip install -e .
 ### Antes de usar
 
 * **Feche o Razer Synapse e o software da Nollie.** Eles disputam o acesso ao USB e sobrescrevem as cores.
-* **Linux:** instale as regras udev para não precisar de root:
-
-  ```bash
-  sudo cp packaging/linux/60-prisma-rgb.rules /etc/udev/rules.d/
-  ```
-
-  ```bash
-  sudo udevadm control --reload-rules && sudo udevadm trigger
-  ```
-
-  Se o driver `openrazer` estiver carregado, ele também disputa o teclado. Descarregue-o antes de usar.
 
 ## Uso
 
@@ -69,13 +49,15 @@ pip install -e .
 prisma-rgb
 ```
 
-* Escolha o dispositivo na lateral, o **Modo**, as cores, a velocidade e o brilho. As mudanças são aplicadas na hora e salvas sozinhas.
-* **Personalizado (pintar LEDs):** clique e arraste nas teclas da prévia para pintá-las com a cor 1.
-* **Nollie:** informe quantos LEDs existem em cada porta em *Portas ARGB* e clique em **Aplicar portas**. A controladora não detecta isso sozinha.
-* **Sincronizar todos os dispositivos:** o mesmo efeito em tudo, no mesmo ritmo.
+A interface (PRISMA) tem uma lateral com **Todos os dispositivos**, a lista de aparelhos (cada um com a faixa da luz que está saindo agora), **Perfis** e **Ajustes**:
+
+* **Todos os dispositivos:** um efeito para todos os aparelhos marcados, no mesmo ritmo. Dá para tirar aparelhos da lista e apagar ou acender tudo.
+* **Um aparelho:** renomeie e troque o ícone (clique no nome ou no ícone), escolha o efeito do app ou um modo do próprio aparelho, cores, brilho, velocidade e direção (só aparece o que o modo aceita). Teclados mostram as teclas para pintar.
+* **Saídas** (Nollie, headers ARGB e outras zonas): dê nome e tipo a cada saída (fan, bomba do water cooler, fita…), informe quantos LEDs há nela e, se quiser, ligue **Efeito próprio** para ela ter cor e efeito diferentes do resto do aparelho.
+* **Perfis:** salve o estado atual e reaplique, renomeie, duplique, substitua ou exclua. Aparelhos ausentes são pulados.
+* **Barra de título própria:** tema claro/escuro e o sino de notificações, que mostra quando há atualização.
 * Ao fechar a janela, o app continua na bandeja do sistema para manter os efeitos animados. Para sair, use **Sair** no menu da bandeja.
 * `prisma-rgb --minimized` inicia direto na bandeja (bom para colocar na inicialização do sistema).
-* `prisma-rgb --demo` abre com dispositivos simulados, para testar sem hardware.
 
 ### Linha de comando
 
@@ -112,7 +94,6 @@ O núcleo do OpenRGB 1.1 (detecção e drivers, sem a interface dele) é compila
 * Os dispositivos aparecem na lista marcados com **OpenRGB**. Todos os efeitos do app funcionam neles, e os modos próprios de cada aparelho aparecem no seletor como *(OpenRGB)*.
 * A detecção roda em segundo plano ao abrir o app; o andamento aparece na lateral (*OpenRGB procurando… %*) e a lista se atualiza sozinha quando termina. **Procurar dispositivos** refaz a detecção.
 * Conectores ARGB da placa-mãe começam com 0 LEDs. Informe a quantidade em **Zonas configuráveis**; o Prisma RGB guarda e reaplica sempre que abrir.
-* O teclado Razer e a Nollie usam o **driver próprio** do Prisma RGB, e o OpenRGB embutido nem abre esses aparelhos. Se preferir o driver do OpenRGB para eles (por exemplo, se o próprio não funcionar com o seu aparelho), marque a opção no botão **OpenRGB…** e reinicie o app.
 * **Memória RAM e algumas placas-mãe** precisam do driver **PawnIO** (opção *Drivers opcionais* no instalador, que baixa o instalador oficial em [pawnio.eu](https://pawnio.eu)) e de o app rodar como administrador. Use **OpenRGB… → Reabrir como administrador**. Teclados, mouses, controladoras USB, fitas e fans USB funcionam sem isso.
 * As configurações internas do núcleo ficam em `%APPDATA%\prisma-rgb\openrgb`.
 
@@ -148,11 +129,8 @@ O script baixa o código do OpenRGB numa versão travada e conferida por SHA-256
 
 ```
 prisma_rgb/
-  devices/razer.py    protocolo Razer "extended matrix" (feature reports de 90 bytes, interface 3)
-  devices/nollie.py   protocolo Nollie (pacotes de 64 bytes "FS" ou 1024 bytes "HS")
   devices/openrgb.py   OpenRGB embutido: carrega a biblioteca nativa e lê os dispositivos
 native/               ponte em C + CMake que compila o núcleo do OpenRGB
-  devices/registry.py detecção via hidapi
   effects.py          efeitos em software e loop a ~30 fps
   manager.py          liga configuração, dispositivos e efeitos
   config.py           configuração em JSON (%APPDATA%/prisma-rgb ou ~/.config/prisma-rgb)

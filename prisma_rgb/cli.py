@@ -3,7 +3,7 @@
 Exemplos:
     prisma-rgb-cli list
     prisma-rgb-cli set --mode sw:static --color "#ff0000"
-    prisma-rgb-cli set --device razer --mode hw:wave
+    prisma-rgb-cli set --device razer --mode sw:rainbow
     prisma-rgb-cli zones --device nollie --leds 30,30,0,0,0,0,0,0
     prisma-rgb-cli run            # mantém efeitos animados rodando
 """
@@ -27,7 +27,7 @@ def _select(manager: Manager, query: str | None):
 
 
 def main(argv: list[str] | None = None) -> int:
-    p = argparse.ArgumentParser(prog="prisma-rgb-cli", description="Controle de RGB para Razer BlackWidow V3 e Nollie")
+    p = argparse.ArgumentParser(prog="prisma-rgb-cli", description="Controle de RGB pelo núcleo do OpenRGB embutido")
     p.add_argument("-v", "--verbose", action="store_true")
     sub = p.add_subparsers(dest="cmd", required=True)
 
@@ -41,7 +41,7 @@ def main(argv: list[str] | None = None) -> int:
     ps.add_argument("--brightness", type=float, help="0.0 a 1.0")
     ps.add_argument("--no-run", action="store_true", help="não fica rodando após aplicar")
 
-    pn = sub.add_parser("zones", aliases=["nollie"], help="define LEDs por porta/zona (Nollie, headers ARGB)")
+    pn = sub.add_parser("zones", aliases=["nollie"], help="define LEDs por zona configurável (portas da Nollie, headers ARGB)")
     pn.add_argument("--device", help="filtro por nome/id")
     pn.add_argument("--leds", required=True, help="lista separada por vírgula, na ordem das zonas configuráveis")
 

@@ -1,4 +1,4 @@
-; Instalador do Prisma RGB (Inno Setup 6)
+; Instalador do Syntra Studio (Inno Setup 6)
 ; Compilar: iscc /DAppVersion=1.2.3 packaging\windows\installer.iss
 ; Instala por usuário (sem pedir administrador), o que também permite a
 ; atualização automática silenciosa pelo próprio app.
@@ -9,13 +9,13 @@
 
 [Setup]
 AppId={{6F1E9C3A-58B2-4C7D-9A41-2B7D3E5C8F10}
-AppName=Prisma RGB
+AppName=Syntra Studio
 AppVersion={#AppVersion}
-AppVerName=Prisma RGB {#AppVersion}
-AppPublisher=VelaSmart
-AppPublisherURL=https://github.com/VelaSmart/prisma-rgb
-AppUpdatesURL=https://github.com/VelaSmart/prisma-rgb/releases
-DefaultDirName={localappdata}\Programs\Prisma RGB
+AppVerName=Syntra Studio {#AppVersion}
+AppPublisher=Morfy3D
+AppPublisherURL=https://github.com/Morfy3D/syntra-studio
+AppUpdatesURL=https://github.com/Morfy3D/syntra-studio/releases
+DefaultDirName={localappdata}\Programs\Syntra Studio
 DisableProgramGroupPage=yes
 DisableDirPage=auto
 PrivilegesRequired=lowest
@@ -24,7 +24,7 @@ OutputBaseFilename=PrismaRGB-Setup-{#AppVersion}
 SetupIconFile=icon.ico
 LicenseFile=..\..\LICENSE
 UninstallDisplayIcon={app}\PrismaRGB.exe
-UninstallDisplayName=Prisma RGB
+UninstallDisplayName=Syntra Studio
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
@@ -39,7 +39,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
-Name: "autostart"; Description: "Iniciar o Prisma RGB junto com o Windows"; GroupDescription: "Inicialização:"
+Name: "autostart"; Description: "Iniciar o Syntra Studio junto com o Windows"; GroupDescription: "Inicialização:"
 Name: "pawnio"; Description: "Baixar e instalar o driver PawnIO (necessário para o RGB da memória RAM e de algumas placas-mãe)"; GroupDescription: "Drivers opcionais:"; Flags: unchecked
 
 [InstallDelete]
@@ -47,18 +47,18 @@ Name: "pawnio"; Description: "Baixar e instalar o driver PawnIO (necessário par
 Type: filesandordirs; Name: "{app}\_internal"
 
 [Files]
-Source: "..\..\dist\PrismaRGB\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\..\dist\SyntraStudio\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{autoprograms}\Prisma RGB"; Filename: "{app}\PrismaRGB.exe"
-Name: "{autodesktop}\Prisma RGB"; Filename: "{app}\PrismaRGB.exe"; Tasks: desktopicon
+Name: "{autoprograms}\Syntra Studio"; Filename: "{app}\PrismaRGB.exe"
+Name: "{autodesktop}\Syntra Studio"; Filename: "{app}\PrismaRGB.exe"; Tasks: desktopicon
 
 [Registry]
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "PrismaRGB"; ValueData: """{app}\PrismaRGB.exe"" --minimized"; Tasks: autostart; Flags: uninsdeletevalue
 
 [Run]
 ; instalação normal: oferece abrir no final
-Filename: "{app}\PrismaRGB.exe"; Description: "{cm:LaunchProgram,Prisma RGB}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\PrismaRGB.exe"; Description: "{cm:LaunchProgram,Syntra Studio}"; Flags: nowait postinstall skipifsilent
 ; atualização silenciosa (vinda do próprio app): reabre sozinho
 Filename: "{app}\PrismaRGB.exe"; Flags: nowait; Check: WizardSilent
 

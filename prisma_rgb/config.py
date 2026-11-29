@@ -27,6 +27,11 @@ class DeviceSettings:
     brightness: float = 1.0
     direction: int = 1
     custom: list[str] = field(default_factory=list)  # cores por LED (modo "pintar")
+    # Saídas com efeito próprio: índice da zona -> {"mode", "colors", "speed", "brightness"}.
+    # Zonas fora daqui seguem o efeito do dispositivo.
+    zones: dict[str, dict] = field(default_factory=dict)
+    # True: o Syntra Studio para de enviar cores; o dispositivo fica com o software do fabricante
+    released: bool = False
 
 
 @dataclass
@@ -34,14 +39,16 @@ class Config:
     sync_all: bool = False
     check_updates: bool = True
     skipped_version: str = ""
-    # LEDs por zona/porta de dispositivos configuráveis (Nollie, headers ARGB do OpenRGB)
+    # LEDs por zona/porta de dispositivos configuráveis (portas da Nollie, headers ARGB)
     zone_sizes: dict[str, list[int]] = field(default_factory=dict)
     # OpenRGB embutido: reconhece os dispositivos que o OpenRGB suporta
     openrgb_enabled: bool = True
-    # Para o Razer e a Nollie: usar o OpenRGB em vez do driver próprio
-    prefer_openrgb: bool = False
     devices: dict[str, DeviceSettings] = field(default_factory=dict)
     global_settings: DeviceSettings = field(default_factory=DeviceSettings)
+    # Fans: {"failsafe_temp": 85, "controls": {id do controle: {"mode", "fixed", "curve", "source", "name", "floor"}}}
+    fans: dict = field(default_factory=dict)
+    # Canvas: {"source": "wave|plasma|spin|ripple|media|screen", "media": arquivo, "layout": {dispositivo: {zona: retângulo}}}
+    canvas: dict = field(default_factory=dict)
 
     @classmethod
     def load(cls, path: Path | None = None) -> "Config":
@@ -60,9 +67,10 @@ class Config:
             zone_sizes={k: [int(x) for x in v]
                         for k, v in {**raw.get("nollie_led_counts", {}), **raw.get("zone_sizes", {})}.items()},
             openrgb_enabled=bool(raw.get("openrgb_enabled", True)),
-            prefer_openrgb=bool(raw.get("prefer_openrgb", False)),
             devices={k: ds(v) for k, v in raw.get("devices", {}).items()},
             global_settings=ds(raw.get("global_settings", {})),
+            fans=raw.get("fans") if isinstance(raw.get("fans"), dict) else {},
+            canvas=raw.get("canvas") if isinstance(raw.get("canvas"), dict) else {},
         )
 
     def save(self, path: Path | None = None) -> None:

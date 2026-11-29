@@ -15,11 +15,12 @@ if not native_bins:
 a = Analysis(
     [str(ROOT / "packaging" / "windows" / "launcher.py")],
     pathex=[str(ROOT)],
-    binaries=native_bins,
+    # Sensores/fans: LibreHardwareMonitorLib (.NET) em _internal/lhm
+    binaries=native_bins + [(str(p), "lhm") for p in sorted((ROOT / "native" / "third_party" / "lhm").glob("*.dll"))],
     datas=[(str(ROOT / "prisma_rgb" / "assets"), "prisma_rgb/assets")],
-    hiddenimports=["hid"],
+    hiddenimports=["clr", "pythonnet", "clr_loader"],
     excludes=["tkinter", "PySide6.QtWebEngineCore", "PySide6.QtWebEngineWidgets", "PySide6.Qt3DCore",
-              "PySide6.QtQuick", "PySide6.QtQml", "PySide6.QtMultimedia", "PySide6.QtPdf"],
+              "PySide6.QtQuick", "PySide6.QtQml", "PySide6.QtPdf"],
     noarchive=False,
 )
 pyz = PYZ(a.pure)
@@ -33,4 +34,4 @@ exe = EXE(
     icon=str(ROOT / "packaging" / "windows" / "icon.ico"),
     version=str(ROOT / "build" / "version_info.txt") if (ROOT / "build" / "version_info.txt").exists() else None,
 )
-coll = COLLECT(exe, a.binaries, a.datas, name="PrismaRGB")
+coll = COLLECT(exe, a.binaries, a.datas, name="SyntraStudio")

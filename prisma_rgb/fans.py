@@ -1,0 +1,336 @@
+"""Leitura de RPM/temperaturas e controle de fans (placa-mãe e placa de vídeo).
+
+Usa a LibreHardwareMonitorLib (.NET, via pythonnet), que fala com o chip de
+monitoramento da placa-mãe pelo driver PawnIO. As fans da placa-mãe só
+aparecem com o app rodando como administrador; as da GPU, sempre.
+
+Segurança (o controle é desligado por padrão, cada fan começa em "auto"):
+  * mínimo por fan (bomba 50%, fan da CPU 30% por padrão);
+  * qualquer temperatura usada acima do limite, ou sensor sem leitura,
+    leva todas as fans controladas a 100%;
+  * ao encerrar (ou se o laço falhar), as fans voltam ao controle da placa/GPU.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import sys
+import threading
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+log = logging.getLogger(__name__)
+
+MODES = ("auto", "fixed", "curve")
+DEFAULT_CURVE = [(30, 30), (50, 45), (65, 65), (80, 100)]
+# Curvas prontas (temperatura °C -> %). Os mínimos de segurança continuam valendo por cima.
+PRESETS = {
+    "silent": [(30, 20), (50, 30), (65, 45), (80, 75), (90, 100)],
+    "balanced": [(30, 30), (50, 45), (65, 65), (80, 100)],
+    "performance": [(30, 45), (50, 65), (65, 85), (75, 100)],
+    "max": [(30, 100), (80, 100)],
+}
+PRESET_NAMES = [("silent", "Silenciosa"), ("balanced", "Equilibrada"), ("performance", "Desempenho"),
+                ("max", "Máxima"), ("custom", "Personalizada")]
+DEFAULT_FAILSAFE = 85.0
+MAX_STEP_DOWN = 4.0  # %/s ao descer (subir é imediato): evita sobe-e-desce
+
+
+# ============================================================== dados
+@dataclass
+class Temp:
+    id: str
+    name: str
+    hardware: str
+    value: float | None
+
+
+@dataclass
+class FanChannel:
+    id: str             # id do controle (ex.: /lpc/nct6687d/0/control/1)
+    name: str
+    hardware: str
+    rpm: float | None
+    percent: float | None
+    min_pct: float
+    max_pct: float
+
+
+@dataclass
+class Snapshot:
+    available: bool = False
+    error: str = ""
+    admin: bool = False
+    fans: list[FanChannel] = field(default_factory=list)
+    temps: list[Temp] = field(default_factory=list)
+    failsafe: bool = False
+    targets: dict[str, float] = field(default_factory=dict)
+
+
+# ===================================================== lógica (testável)
+def default_floor(name: str) -> float:
+    n = name.lower()
+    if "pump" in n or "bomba" in n:
+        return 50.0
+    if "cpu" in n:
+        return 30.0
+    return 0.0
+
+
+def fan_settings(cfg: dict, control: FanChannel) -> dict:
+    """Configuração de uma fan, com padrões seguros (modo automático)."""
+    c = dict((cfg.get("controls") or {}).get(control.id) or {})
+    c.setdefault("mode", "auto")
+    if c["mode"] not in MODES:
+        c["mode"] = "auto"
+    c.setdefault("fixed", 50.0)
+    c.setdefault("curve", [list(p) for p in DEFAULT_CURVE])
+    c.setdefault("preset", "balanced" if c["curve"] == [list(p) for p in DEFAULT_CURVE] else "custom")
+    c.setdefault("source", "")
+    c.setdefault("floor", default_floor(control.name))
+    c.setdefault("name", "")
+    return c
+
+
+def curve_value(points: list, temp: float) -> float:
+    """Interpola a curva (temperatura -> %). Fora da faixa usa o ponto mais próximo."""
+    pts = sorted((float(t), float(p)) for t, p in points)
+    if not pts:
+        return 100.0
+    if temp <= pts[0][0]:
+        return pts[0][1]
+    for (t0, p0), (t1, p1) in zip(pts, pts[1:]):
+        if temp <= t1:
+            return p0 + (p1 - p0) * (temp - t0) / max(1e-6, t1 - t0)
+    return pts[-1][1]
+
+
+def compute_targets(cfg: dict, fans: list[FanChannel], temps: list[Temp],
+                    previous: dict[str, float], dt: float = 1.0) -> tuple[dict[str, float | None], bool]:
+    """% desejado por controle (None = devolver ao automático) e se o modo de segurança está ativo."""
+    by_id = {t.id: t.value for t in temps}
+    limit = float(cfg.get("failsafe_temp", DEFAULT_FAILSAFE))
+    settings = {f.id: fan_settings(cfg, f) for f in fans}
+    controlled = [f for f in fans if settings[f.id]["mode"] != "auto"]
+    failsafe = False
+    for f in controlled:
+        s = settings[f.id]
+        if s["mode"] == "curve":
+            v = by_id.get(s["source"])
+            if v is None or v <= 0:  # sensor sumiu ou não lê: não arrisca
+                failsafe = True
+            elif v >= limit:
+                failsafe = True
+    out: dict[str, float | None] = {}
+    for f in fans:
+        s = settings[f.id]
+        if s["mode"] == "auto":
+            out[f.id] = None
+            continue
+        if failsafe:
+            target = 100.0
+        elif s["mode"] == "fixed":
+            target = float(s["fixed"])
+        else:
+            target = curve_value(s["curve"], float(by_id[s["source"]]))
+        target = max(target, float(s["floor"]), f.min_pct)
+        target = min(target, f.max_pct, 100.0)
+        prev = previous.get(f.id)
+        if prev is not None and target < prev and not failsafe:
+            target = max(target, prev - MAX_STEP_DOWN * dt)  # desce devagar
+        out[f.id] = round(target, 1)
+    return out, failsafe
+
+
+# ============================================================ biblioteca
+def find_library() -> Path | None:
+    candidates = []
+    if os.environ.get("SYNTRA_LHM_DIR"):
+        candidates.append(Path(os.environ["SYNTRA_LHM_DIR"]))
+    if getattr(sys, "frozen", False):
+        base = Path(getattr(sys, "_MEIPASS", Path(sys.executable).parent))
+        candidates += [base / "lhm", Path(sys.executable).parent / "lhm"]
+    root = Path(__file__).resolve().parent.parent
+    candidates.append(root / "native" / "third_party" / "lhm")
+    return next((c for c in candidates if (c / "LibreHardwareMonitorLib.dll").is_file()), None)
+
+
+class LhmBackend:
+    """Acesso à LibreHardwareMonitorLib. Só é usado na thread do serviço."""
+
+    def __init__(self, lib_dir: Path) -> None:
+        if str(lib_dir) not in sys.path:
+            sys.path.append(str(lib_dir))
+        from pythonnet import load
+
+        try:
+            load("netfx")
+        except RuntimeError:
+            pass  # já carregado
+        import clr  # noqa: F401  (registra os assemblies .NET)
+
+        clr.AddReference(str(lib_dir / "LibreHardwareMonitorLib.dll"))
+        from LibreHardwareMonitor.Hardware import Computer, SensorType
+
+        self.SensorType = SensorType
+        self.computer = Computer()
+        self.computer.IsMotherboardEnabled = True
+        self.computer.IsGpuEnabled = True
+        self.computer.IsCpuEnabled = True
+        self.computer.Open()
+        self._controls = {}
+
+    def _all(self):
+        stack = list(self.computer.Hardware)
+        while stack:
+            hw = stack.pop(0)
+            hw.Update()
+            yield hw
+            stack[0:0] = list(hw.SubHardware)
+
+    def read(self) -> tuple[list[FanChannel], list[Temp]]:
+        st = self.SensorType
+        fans, temps, rpm = [], [], {}
+        controls = []
+        for hw in self._all():
+            for s in hw.Sensors:
+                sid = str(s.Identifier)
+                val = None if s.Value is None else float(s.Value)
+                if s.SensorType == st.Temperature:
+                    temps.append(Temp(sid, str(s.Name), str(hw.Name), val))
+                elif s.SensorType == st.Fan:
+                    rpm[sid] = val
+                elif s.SensorType == st.Control and s.Control is not None:
+                    controls.append((s, hw, val))
+        self._controls = {}
+        for s, hw, val in controls:
+            sid = str(s.Identifier)
+            self._controls[sid] = s.Control
+            fans.append(FanChannel(sid, str(s.Name), str(hw.Name), rpm.get(sid.replace("/control/", "/fan/")), val,
+                                   float(s.Control.MinSoftwareValue), float(s.Control.MaxSoftwareValue)))
+        return fans, temps
+
+    def set_percent(self, control_id: str, value: float) -> None:
+        self._controls[control_id].SetSoftware(float(value))
+
+    def set_default(self, control_id: str) -> None:
+        c = self._controls.get(control_id)
+        if c is not None:
+            c.SetDefault()
+
+    def close(self) -> None:
+        self.computer.Close()
+
+
+# ================================================================ serviço
+class FanService:
+    """Laço de 1 s numa thread própria: lê sensores, aplica curvas, devolve ao sair."""
+
+    def __init__(self, config, backend_factory=None, interval: float = 1.0) -> None:
+        self.config = config          # objeto Config (usa config.fans)
+        self.interval = interval
+        self._factory = backend_factory
+        self._lock = threading.Lock()
+        self._snap = Snapshot()
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._touched: set[str] = set()
+        self._applied: dict[str, float] = {}
+        self._identify: dict[str, float] = {}  # controle -> até quando fica em 100%
+
+    def identify(self, control_id: str, seconds: float = 5.0) -> None:
+        """Acelera a fan a 100% por alguns segundos para achá-la no gabinete."""
+        self._identify[control_id] = time.monotonic() + seconds
+
+    def identifying(self, control_id: str) -> bool:
+        return self._identify.get(control_id, 0) > time.monotonic()
+
+    def snapshot(self) -> Snapshot:
+        with self._lock:
+            return self._snap
+
+    def start(self) -> None:
+        if self._thread and self._thread.is_alive():
+            return
+        self._stop.clear()
+        self._thread = threading.Thread(target=self._run, name="syntra-fans", daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        if self._thread:
+            self._thread.join(timeout=5)
+
+    def _make_backend(self):
+        if self._factory is not None:
+            return self._factory()
+        lib = find_library()
+        if lib is None:
+            raise RuntimeError("biblioteca de sensores não encontrada")
+        return LhmBackend(lib)
+
+    def _run(self) -> None:
+        from . import elevation
+
+        admin = elevation.is_admin()
+        try:
+            backend = self._make_backend()
+        except Exception as exc:
+            log.warning("fans indisponíveis: %s", exc)
+            with self._lock:
+                self._snap = Snapshot(available=False, error=str(exc), admin=admin)
+            return
+        last = time.monotonic()
+        first = True
+        try:
+            while not self._stop.is_set():
+                now = time.monotonic()
+                dt, last = now - last, now
+                fans, temps = backend.read()
+                if first:
+                    first = False
+                    log.info("fans: %s (administrador: %s)", [f.name for f in fans] or "nenhuma", admin)
+                cfg = self.config.fans or {}
+                targets, failsafe = compute_targets(cfg, fans, temps, self._applied, dt)
+                for cid, until in list(self._identify.items()):
+                    if until > now:
+                        targets[cid] = 100.0
+                    else:
+                        self._identify.pop(cid, None)
+                for f in fans:
+                    t = targets.get(f.id)
+                    try:
+                        if t is None:
+                            if f.id in self._touched:  # voltou para automático
+                                backend.set_default(f.id)
+                                self._touched.discard(f.id)
+                                self._applied.pop(f.id, None)
+                        elif self._applied.get(f.id) != t:
+                            backend.set_percent(f.id, t)
+                            self._touched.add(f.id)
+                            self._applied[f.id] = t
+                    except Exception as exc:
+                        log.warning("falha ao ajustar %s: %s", f.name, exc)
+                if failsafe:
+                    log.warning("fans: modo de segurança (temperatura alta ou sensor sem leitura)")
+                with self._lock:
+                    self._snap = Snapshot(True, "", admin, fans, temps, failsafe,
+                                          {k: v for k, v in targets.items() if v is not None})
+                self._stop.wait(self.interval)
+        except Exception as exc:
+            log.exception("laço das fans falhou: %s", exc)
+            with self._lock:
+                self._snap = Snapshot(False, f"falha na leitura: {exc}", admin)
+        finally:
+            for cid in list(self._touched):  # nunca deixa uma fan presa num valor
+                try:
+                    backend.set_default(cid)
+                except Exception:
+                    pass
+            self._touched.clear()
+            try:
+                backend.close()
+            except Exception:
+                pass

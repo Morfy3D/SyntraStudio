@@ -7,7 +7,7 @@ import math
 import random
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Callable
 
 from .color import BLACK, RGB
@@ -34,6 +34,7 @@ SOFTWARE_EFFECTS = [
     EffectInfo("spectrum", "Ciclo de espectro", 0, True),
     EffectInfo("color_wave", "Onda de cor", 2, True),
     EffectInfo("starlight", "Starlight", 1, True),
+    EffectInfo("canvas", "Canvas", 2, True),
 ]
 EFFECTS_BY_ID = {e.id: e for e in SOFTWARE_EFFECTS}
 
@@ -91,6 +92,8 @@ def render(
         out = [RGB.from_hsv(t * 0.1 * s)] * n
     elif effect == "color_wave":
         out = [c1.lerp(c2, (math.sin((p * 2 - t * 0.6 * s) * math.pi) + 1) / 2) for p in pos]
+    elif effect == "canvas":  # sem o canvas (prévia isolada): apagado
+        out = [BLACK] * n
     elif effect == "starlight":
         st = state or EffectState()
         decay = 0.9 ** s
@@ -117,6 +120,15 @@ class DeviceJob:
     speed: float = 1.0
     brightness: float = 1.0
     custom: list[RGB] | None = None
+    zones: dict[int, "DeviceJob"] = field(default_factory=dict)  # saídas com efeito próprio
+
+    def for_zone(self, zone_idx: int) -> "DeviceJob":
+        return self.zones.get(zone_idx, self)
+
+    @property
+    def animated(self) -> bool:
+        jobs = [self, *self.zones.values()]
+        return any((EFFECTS_BY_ID.get(j.effect) is None) or EFFECTS_BY_ID[j.effect].animated for j in jobs)
 
 
 class EffectEngine:
@@ -133,6 +145,19 @@ class EffectEngine:
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._t0 = time.monotonic()
+        # Identificar: dispositivo -> (aparelho, zona ou None, fim, ao terminar)
+        self.canvas = None  # Canvas compartilhado (efeito "canvas")
+        self._blinks: dict[str, tuple[Device, int | None, float, Callable[[], None] | None]] = {}
+
+    def blink(self, device: Device, zone: int | None = None, seconds: float = 3.0,
+              on_done: Callable[[], None] | None = None) -> None:
+        """Pisca em branco o dispositivo (ou só uma zona) para identificar; depois volta ao normal."""
+        with self._lock:
+            self._blinks[device.id] = (device, zone, time.monotonic() + seconds, on_done)
+
+    def blinking(self, device_id: str) -> bool:
+        with self._lock:
+            return device_id in self._blinks
 
     def set_job(self, device: Device, job: DeviceJob | None) -> None:
         if job is None:
@@ -163,18 +188,47 @@ class EffectEngine:
 
     def _tick(self) -> None:
         t = time.monotonic() - self._t0
+        now = time.monotonic()
         with self._lock:
             jobs = list(self._jobs.items())
+            blinks = dict(self._blinks)
+            ended = [k for k, (_d, _z, until, _cb) in blinks.items() if until <= now]
+            for k in ended:
+                self._blinks.pop(k, None)
+            self._dirty.update(ended)  # volta a enviar o efeito normal
             dirty, self._dirty = self._dirty, set()
-        for dev_id, (device, job) in jobs:
-            info = EFFECTS_BY_ID.get(job.effect)
-            # efeitos estáticos só precisam ser enviados quando mudam
-            if info and not info.animated and dev_id not in dirty:
+        for dev_id in ended:
+            cb = blinks[dev_id][3]
+            if cb:
+                try:
+                    cb()
+                except Exception as exc:
+                    log.warning("falha ao restaurar após identificar: %s", exc)
+        for dev_id, (device, zone, until, _cb) in blinks.items():
+            if until <= now:
                 continue
-            frame = {
-                zi: render(job.effect, zi, z, t, job.colors, job.speed, job.brightness, job.custom, self._states[dev_id])
-                for zi, z in enumerate(device.zones)
-            }
+            on = int(t * 4) % 2 == 0  # 4 piscadas por segundo
+            frame = {zi: ([RGB(255, 255, 255)] if on and (zone is None or zone == zi) else [BLACK]) * z.led_count
+                     for zi, z in enumerate(device.zones)}
+            try:
+                device.set_frame(frame)
+            except Exception as exc:
+                log.warning("falha ao piscar %s: %s", device.name, exc)
+        for dev_id, (device, job) in jobs:
+            if dev_id in blinks and blinks[dev_id][2] > now:
+                continue
+            # efeitos estáticos só precisam ser enviados quando mudam
+            if not job.animated and dev_id not in dirty:
+                continue
+            frame = {}
+            for zi, z in enumerate(device.zones):
+                j = job.for_zone(zi)
+                if j.effect == "canvas" and self.canvas is not None:
+                    c1 = j.colors[0] if j.colors else RGB(255, 255, 255)
+                    c2 = j.colors[1] if len(j.colors) > 1 else BLACK
+                    frame[zi] = self.canvas.sample(dev_id, zi, z, t, c1, c2, j.speed, j.brightness)
+                    continue
+                frame[zi] = render(j.effect, zi, z, t, j.colors, j.speed, j.brightness, j.custom, self._states[dev_id])
             try:
                 device.set_frame(frame)
             except Exception as exc:

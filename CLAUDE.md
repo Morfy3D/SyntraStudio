@@ -4,27 +4,28 @@ App próprio (Windows) para controlar o RGB dos periféricos do usuário. Comuni
 
 ## Situação atual (v0.3.0 publicada)
 
-- **Drivers próprios** (Python, USB HID via `hidapi`): Razer BlackWidow V3 (`prisma_rgb/devices/razer.py`) e controladoras ARGB Nollie 1/8/16/32 (`prisma_rgb/devices/nollie.py`).
+- **Todos os dispositivos vêm do OpenRGB 1.1 embutido.** Decisão do usuário em 27/11/2026: os drivers próprios do Razer e da Nollie foram removidos.
 - **OpenRGB 1.1 embutido**: o núcleo do OpenRGB (detecção + ~200 famílias de drivers, sem Qt) é compilado como `prisma_openrgb.dll` (`native/`) e carregado via ctypes (`prisma_rgb/devices/openrgb.py`). O usuário **não quer depender do OpenRGB instalado/aberto**: foi uma decisão explícita.
-- Interface PySide6 (`prisma_rgb/gui/app.py`), efeitos em software sincronizáveis (`effects.py`), CLI (`cli.py`), atualização automática pelo GitHub Releases (`updater.py`), instalador Inno Setup com opção de baixar o driver PawnIO.
-- **Nunca foi testado com hardware real.** Os testes usam transporte USB falso e os "dispositivos de depuração" do próprio OpenRGB. **Prioridade nº 1 numa sessão local: testar com o BlackWidow V3 e a Nollie do usuário** (`.\scripts\build-windows.ps1 -Run`, depois ler `%APPDATA%\prisma-rgb\prisma-rgb.log`). O modelo exato da Nollie ainda não foi confirmado.
+- Interface PySide6 "PRISMA" em `prisma_rgb/gui/` (`app.py` janela, `pages.py` telas, `widgets.py` componentes, `theme.py` temas, `store.py` perfis e preferências, `worker.py` fila de hardware). Direção "mesa de luz" aprovada pelo usuário: janela sem moldura com barra de título própria (tema + sino de atualizações), lateral com "Todos os dispositivos" + aparelhos com faixa de luz ao vivo, editor único (`editor.py`) reaproveitado em Todos/aparelho/saída. Cada saída tem nome, tipo, nº de LEDs e efeito próprio opcional (`DeviceSettings.zones`); nome/ícone dos aparelhos ficam em `ui.json`. Qt puro (o usuário recusou QtWebEngine), efeitos em software sincronizáveis (`effects.py`), CLI (`cli.py`), atualização automática pelo GitHub Releases (`updater.py`), instalador Inno Setup com opção de baixar o driver PawnIO.
+- Hardware do usuário: Razer BlackWidow V3 (`1532:024E`), **Nollie 8CH `16D2:1F01`** (firmware original, serial `CDAB1F9262BC4EFA`), RTX 3080 Gainward Phoenix e placa-mãe MSI MPG B550 Gaming Plus. Falta confirmar cores e efeitos no hardware real pelo OpenRGB.
 
 ## Decisões do usuário
 
 - **Só Windows.** Não gastar tempo com Linux/macOS (CI, empacotamento, udev).
 - Licença **GPL-2.0-or-later** (necessária por embutir o OpenRGB).
-- Razer e Nollie usam o driver próprio por padrão; os detectores equivalentes do OpenRGB são desligados (`Detectors` no `OpenRGB.json` do núcleo). Opção para inverter em *OpenRGB…*.
+- Tudo pelo OpenRGB embutido, sem servidor nem porta. `write_openrgb_settings` religa os detectores de Razer/Nollie que versões antigas desligavam, e o manager migra `zone_sizes["nollie:<serial>"]` para o id novo.
+- Pedido só de interface: mexer apenas em `prisma_rgb/gui/`.
 - Publicar versão = mudar `__version__` em `prisma_rgb/__init__.py` e enviar para a `main`; o workflow cria a tag `vX.Y.Z` e a Release com `PrismaRGB-Setup-X.Y.Z.exe`. Os apps instalados se atualizam a partir disso. Confirme com o usuário antes de publicar.
 
 ## Build local (Windows)
 
-Pré-requisitos: Python 3.12, Visual Studio 2022 Build Tools (C++ + CMake), Inno Setup 6 (só para o instalador).
+Pré-requisitos: Python 3.12, Visual Studio 2022 Build Tools (C++ + CMake), Inno Setup 6 (só para o instalador). No PC do usuário já estão instalados via winget (o Inno Setup por usuário, em `%LOCALAPPDATA%\Programs`).
 
 ```powershell
 .\scripts\build-windows.ps1              # testes + DLL do OpenRGB + dist\PrismaRGB\PrismaRGB.exe
 .\scripts\build-windows.ps1 -Installer   # + dist\PrismaRGB-Setup-<versão>.exe
 .\scripts\build-windows.ps1 -Run         # + abre o app
-.\.venv\Scripts\python -m prisma_rgb --demo   # app do código-fonte, com dispositivos simulados
+.\.venv\Scripts\python -m prisma_rgb          # app do código-fonte
 .\.venv\Scripts\python -m pytest -q
 ```
 
@@ -42,8 +43,12 @@ Feche o Razer Synapse e o software da Nollie antes de testar (disputam o USB).
 - No Windows, ler/escrever arquivos e subprocessos sempre com `encoding="utf-8"` (o padrão é cp1252).
 - Na versão empacotada, o app usa instância única (QLocalServer) e log em `%APPDATA%\prisma-rgb\prisma-rgb.log`.
 
+- **Caminho com acento** (`C:\Users\Usuário`): o CL.exe não abre arquivos nesse caminho e a saída estruturada do MSBuild quebra (MSB8084). O `build-windows.ps1` compila o núcleo pela unidade `P:` (`subst`) e com `/p:UseStructuredOutput=false`.
+- No PowerShell 5.1, não redirecionar a saída do build com `2>&1`: com `$ErrorActionPreference = "Stop"`, os avisos do pip viram erro.
+- Modo demonstração removido a pedido do usuário (27/11/2026).
+- O teste de integração do núcleo usa só os dispositivos "Debug …": antes ele mandava cores para o primeiro teclado real.
+
 ## Ideias pendentes
 
 - "Iniciar com o Windows" como administrador (tarefa agendada) para RAM/placa-mãe via PawnIO.
-- Confirmar o layout de teclas do BlackWidow V3 ABNT2 (os rótulos em `razer.py` são aproximados, ANSI).
 - Assinatura digital do instalador (hoje o SmartScreen avisa).

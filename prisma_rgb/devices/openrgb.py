@@ -208,7 +208,8 @@ def mode_payload(mode_idx: int, mode: ORGBMode, proto: int = PROTOCOL) -> bytes:
 # --------------------------------------------------------------------------
 LIB_NAME = {"win32": "prisma_openrgb.dll", "darwin": "prisma_openrgb.dylib"}.get(sys.platform, "prisma_openrgb.so")
 
-# (vid, pid) -> nome do detector no OpenRGB, para os aparelhos com driver próprio
+# Detectores que versões antigas (com driver próprio para Razer/Nollie) desligavam
+# no OpenRGB.json do núcleo; write_openrgb_settings os religa.
 DETECTOR_BY_USB = {
     (0x1532, 0x024E): "Razer Blackwidow V3",
     (0x1532, 0x025A): "Razer Blackwidow V3 Pro (Wired)",
@@ -234,11 +235,6 @@ DETECTOR_BY_USB = {
     (0x16D5, 0x2A01): "Nollie 1_OS2_1",
     (0x3A59, 0x92A8): "Nollie 8 Plus",
 }
-
-
-def detectors_for(devices: list[Device]) -> list[str]:
-    """Detectores do OpenRGB a desligar porque o driver próprio já cuida desses aparelhos."""
-    return sorted({DETECTOR_BY_USB[d.usb_ids] for d in devices if d.usb_ids in DETECTOR_BY_USB})
 
 
 def find_library() -> Path | None:

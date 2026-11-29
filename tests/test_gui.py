@@ -1,0 +1,317 @@
+"""Testes da interface PRISMA: armazenamento, limitação de envio e a janela."""
+
+import json
+import os
+
+import pytest
+
+from prisma_rgb.config import Config
+from prisma_rgb.devices.openrgb_fake import FakeBackend
+from prisma_rgb.gui.store import ProfileStore, UiPrefs
+from prisma_rgb.manager import Manager
+
+
+def manager(tmp_path, backend=None):
+    m = Manager(Config(), config_path=tmp_path / "config.json", openrgb_backend=backend or FakeBackend())
+    m.scan()
+    return m
+
+
+def by_name(m, part):
+    return next(d for d in m.devices if part in d.name)
+
+
+# ------------------------------------------------------------- preferências
+def test_prefs_roundtrip_and_recent_colors(tmp_path):
+    p = UiPrefs(theme="light", reduce_motion=True)
+    for c in ["#FF0000", "00ff00", "#ff0000", "inválida"]:
+        p.add_recent(c)
+    assert p.recent_colors == ["#ff0000", "#00ff00"]
+    p.set_device("openrgb:x", name="Placa", icon="motherboard")
+    p.set_zone("openrgb:x", 1, name="Bomba do WC", kind="pump")
+    p.all_excluded = ["openrgb:y"]
+    p.save(tmp_path / "ui.json")
+    q = UiPrefs.load(tmp_path / "ui.json")
+    assert (q.theme, q.reduce_motion, q.recent_colors) == ("light", True, ["#ff0000", "#00ff00"])
+    assert q.device_name("openrgb:x", "?") == "Placa" and q.device_icon("openrgb:x", "gpu") == "motherboard"
+    assert q.zone_meta("openrgb:x", 1) == {"name": "Bomba do WC", "kind": "pump"} and q.all_excluded == ["openrgb:y"]
+    q.set_device("openrgb:x", name=None)  # apagar volta ao nome original
+    assert q.device_name("openrgb:x", "Original") == "Original"
+
+
+def test_prefs_tolerate_bad_file(tmp_path):
+    (tmp_path / "ui.json").write_text('{"theme": "rosa", "recent_colors": ["#12345", 7]}', encoding="utf-8")
+    q = UiPrefs.load(tmp_path / "ui.json")
+    assert q.theme == "system" and q.recent_colors == []
+    (tmp_path / "ui.json").write_text("{quebrado", encoding="utf-8")
+    assert UiPrefs.load(tmp_path / "ui.json").theme == "system"
+
+
+# -------------------------------------------------------------------- perfis
+def test_profile_create_persist_and_reapply(tmp_path):
+    m = manager(tmp_path)
+    mouse, mb = by_name(m, "G502"), by_name(m, "B550")
+    m.settings(mouse).mode, m.settings(mouse).colors = "sw:static", ["#ff0000", "#000000"]
+    m.resize_zones(mb, {1: 20})
+    store = ProfileStore(tmp_path / "profiles.json")
+    p = store.create("Noite", m)
+    assert p.devices[mb.id].zones == [6, 20]
+
+    m.settings(mouse).colors = ["#0000ff", "#000000"]
+    m.resize_zones(mb, {1: 3})
+    store2 = ProfileStore(tmp_path / "profiles.json")  # relido do disco
+    report = ProfileStore.apply(store2.profiles[0], m)
+    assert len(report.applied) == 3 and not report.missing and not report.failed
+    assert m.settings(mouse).colors[0] == "#ff0000"
+    assert mb.zones[1].led_count == 20
+    assert store2.profiles[0].colors()[0] == "#ff0000"
+
+
+def test_profile_missing_device_and_partial_failure(tmp_path):
+    m = manager(tmp_path)
+    mouse, ram = by_name(m, "G502"), by_name(m, "Corsair")
+    p = ProfileStore(tmp_path / "profiles.json").create("Tudo", m)
+    m.devices = [d for d in m.devices if d is not ram]  # a memória sumiu
+    mouse.set_brightness = lambda v: (_ for _ in ()).throw(OSError("USB ocupado"))
+    report = ProfileStore.apply(p, m)
+    assert report.missing == [ram.name]
+    assert report.failed[0][0] == mouse.name and "USB ocupado" in report.failed[0][1]
+    assert by_name(m, "B550").name in report.applied  # os demais continuam
+
+
+def test_profile_rename_duplicate_delete(tmp_path):
+    m = manager(tmp_path)
+    store = ProfileStore(tmp_path / "profiles.json")
+    a = store.create("A", m)
+    b = store.create("A", m)
+    assert b.name == "A (2)"
+    store.rename(b.id, "a")
+    assert store.get(b.id).name != "A"
+    c = store.duplicate(a.id)
+    assert c.name == "A (cópia)" and c.devices.keys() == a.devices.keys() and c.id != a.id
+    c.devices[next(iter(c.devices))].settings["mode"] = "sw:off"
+    assert a.devices[next(iter(a.devices))].settings["mode"] != "sw:off"
+    assert store.delete(a.id) and store.get(a.id) is None
+    saved = json.loads((tmp_path / "profiles.json").read_text(encoding="utf-8"))
+    assert sorted(p["name"] for p in saved["profiles"]) == sorted([store.get(b.id).name, "A (cópia)"])
+
+
+def test_profile_ignores_invalid_entries(tmp_path):
+    (tmp_path / "profiles.json").write_text(json.dumps({"profiles": [{"name": "sem id"}, {
+        "id": "x", "name": "ok", "devices": {"openrgb:x": {"name": "Teclado", "settings": {"mode": "sw:off", "lixo": 1}}}}]}),
+        encoding="utf-8")
+    assert [p.name for p in ProfileStore(tmp_path / "profiles.json").profiles] == ["ok"]
+
+
+# ---------------------------------------------------------- interface (Qt)
+@pytest.fixture(scope="module")
+def qapp():
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+
+    yield QApplication.instance() or QApplication([])
+
+
+def _wait(qapp, cond, ms=3000):
+    import time
+
+    from PySide6.QtCore import QEventLoop
+
+    t0 = time.monotonic()
+    while not cond() and time.monotonic() - t0 < ms / 1000:
+        qapp.processEvents(QEventLoop.AllEvents, 20)
+    return cond()
+
+
+def test_throttle_sends_final_value(qapp):
+    from PySide6.QtWidgets import QWidget
+
+    from prisma_rgb.gui.widgets import Throttle
+
+    host = QWidget()
+    sent = []
+    th = Throttle(host, 40)
+    for v in range(10):
+        th.call("k", lambda v=v: sent.append(v))
+    assert sent == [0]
+    assert _wait(qapp, lambda: sent[-1] == 9)
+    assert len(sent) == 2
+    th.flush("k", lambda: sent.append("final"))
+    assert sent[-1] == "final"
+
+
+@pytest.fixture
+def window(qapp, tmp_path, monkeypatch):
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    from prisma_rgb.gui import app as gui
+
+    m = Manager(Config(), config_path=tmp_path / "config.json", openrgb_backend=FakeBackend())
+    win = gui.MainWindow(m)
+    win.tray = None
+    win.show()
+    win.scan()
+    assert _wait(qapp, lambda: not win.scanning and len(win.devices) == 3)
+    yield win
+    win._quitting = True
+    win.close()
+
+
+def idle(qapp, win):
+    assert _wait(qapp, lambda: win.worker.pending == 0)
+
+
+def test_all_devices_applies_to_included_only(qapp, window):
+    win = window
+    mouse, mb, ram = win.devices
+    win.set_included(ram.id, False)
+    g = win.manager.config.global_settings
+    g.mode, g.colors = "sw:breathing", ["#00ff88", "#000000"]
+    win.apply_to_all(final=True)
+    idle(qapp, win)
+    assert win.manager.settings(mouse).mode == "sw:breathing" and win.manager.settings(mb).colors[0] == "#00ff88"
+    assert win.manager.settings(ram).mode != "sw:breathing"  # fora do "Todos"
+    assert win.prefs.all_excluded == [ram.id]
+
+
+def test_device_page_rename_icon_and_zone_own_effect(qapp, window):
+    win = window
+    mb = win.devices[1]
+    win.go(f"dev:{mb.id}")
+    page = win.device_page
+    assert page.device is mb and page.title.text() == mb.name
+    page.title.setText("Placa-mãe MSI")
+    page._rename()
+    assert win.nav_items[f"dev:{mb.id}"].text() == "Placa-mãe MSI"
+    page._set_icon("motherboard")
+    assert win.device_icon(mb) == "motherboard"
+    row = page.zone_rows[1]  # header ARGB configurável
+    row._set_kind("pump")
+    row.name.setText("Bomba do WC")
+    row._rename()
+    assert win.prefs.zone_meta(mb.id, 1) == {"kind": "pump", "name": "Bomba do WC"}
+    row.own.setChecked(True)
+    idle(qapp, win)
+    assert "1" in win.manager.settings(mb).zones and row.editor_box is not None
+    # modo do aparelho: efeito por saída fica indisponível (o firmware controla tudo)
+    page.editor.hw.setCurrentIndex(page.editor.hw.findData("hw:mode1"))
+    idle(qapp, win)
+    assert not row.own.isEnabled() and row.editor_box is None
+
+
+def test_window_partial_failure_marks_device(qapp, window):
+    win = window
+    mouse, mb, _ram = win.devices
+    mouse.set_brightness = lambda v: (_ for _ in ()).throw(OSError("dispositivo desconectado"))
+    win.apply_to_all(final=True)
+    win._submit_apply([d.id for d in win.devices], "ok")
+    idle(qapp, win)
+    assert "desconectado" in win.device_errors.get(mouse.id, "")
+    assert mb.id not in win.device_errors
+    assert "2 de 3" in win.toast_box.text()
+
+
+def test_lights_off_and_on_restores_modes(qapp, window):
+    win = window
+    mouse = win.devices[0]
+    win.manager.settings(mouse).mode = "sw:breathing"
+    win.toggle_lights()
+    idle(qapp, win)
+    assert all(win.manager.settings(d).mode == "sw:off" for d in win.devices) and not win.lights_on
+    win.toggle_lights()
+    idle(qapp, win)
+    assert win.manager.settings(mouse).mode == "sw:breathing" and win.lights_on
+
+
+def test_profile_applies_through_window(qapp, window):
+    win = window
+    mouse = win.devices[0]
+    win.manager.settings(mouse).mode = "sw:rainbow"
+    p = win.profiles.create("Teste", win.manager)
+    win.manager.settings(mouse).mode = "sw:off"
+    win.apply_profile(p)
+    idle(qapp, win)
+    assert win.manager.settings(mouse).mode == "sw:rainbow" and win.current_profile == p.id
+
+
+def test_bell_shows_update_and_themes(qapp, window):
+    win = window
+    rel = type("R", (), {"version": "9.9.9", "notes": "novidades", "asset_url": "", "page_url": "http://x"})()
+    win.updates._on_found(rel, True)
+    assert win.titlebar.bell.has_news
+    win.updates._on_found(None, False)
+    assert not win.titlebar.bell.has_news
+    for choice in ("light", "dark", "system"):
+        win.set_theme_choice(choice)
+    for key in ["all", "fans", "profiles", "settings"] + [f"dev:{d.id}" for d in win.devices]:
+        win.go(key)
+        qapp.processEvents()
+        assert not win.grab().isNull()  # desenha tudo: pega erros dentro de paintEvent
+    assert win.current == f"dev:{win.devices[-1].id}"
+
+
+def test_fans_page_modes_reach_hardware(qapp, window):
+    from prisma_rgb.fans import FanChannel, FanService, Temp
+
+    class Fake:
+        def __init__(self):
+            self.sets, self.defaults = [], []
+
+        def read(self):
+            return ([FanChannel("/lpc/c/control/2", "System Fan #1", "placa", 1050, 40, 0, 100),
+                     FanChannel("/lpc/c/control/3", "System Fan #2", "placa", 0, 40, 0, 100)],
+                    [Temp("/lpc/c/temperature/0", "CPU", "placa", 47.0)])
+
+        def set_percent(self, cid, v):
+            self.sets.append((cid, v))
+
+        def set_default(self, cid):
+            self.defaults.append(cid)
+
+        def close(self):
+            pass
+
+    win = window
+    fake = Fake()
+    win.fans = FanService(win.manager.config, backend_factory=lambda: fake, interval=0.05)
+    win.fans.start()
+    assert _wait(qapp, lambda: win.fans.snapshot().available)
+    win.go("fans")
+    page = win.fans_page
+    page.refresh()
+    assert list(page.rows) == ["/lpc/c/control/2"]  # a saída vazia (0 RPM) fica escondida
+    row = page.rows["/lpc/c/control/2"]
+    row._mode("fixed")
+    row._put(fixed=65.0)
+    assert _wait(qapp, lambda: ("/lpc/c/control/2", 65.0) in fake.sets)
+    row._mode("auto")
+    assert _wait(qapp, lambda: "/lpc/c/control/2" in fake.defaults)
+    win.fans.stop()
+
+
+def test_profile_keeps_fan_curves(tmp_path):
+    m = manager(tmp_path)
+    m.config.fans = {"failsafe_temp": 80, "controls": {"c/2": {"mode": "curve", "curve": [[30, 20], [70, 90]]}}}
+    store = ProfileStore(tmp_path / "profiles.json")
+    p = store.create("Gamer", m)
+    m.config.fans["controls"]["c/2"]["mode"] = "auto"
+    ProfileStore.apply(ProfileStore(tmp_path / "profiles.json").profiles[0], m)
+    assert m.config.fans["controls"]["c/2"]["mode"] == "curve" and m.config.fans["failsafe_temp"] == 80
+    assert store.duplicate(p.id).fans == p.fans
+
+
+def test_canvas_page_layout_and_use_all(qapp, window):
+    win = window
+    win.go("canvas")
+    page = win.canvas_page
+    page.rebuild()
+    zones = list(page.view._zones())
+    assert zones  # todo dispositivo com LEDs ganhou lugar no canvas
+    d, zi, z, r = zones[0]
+    page.select((d, zi))
+    page._shape("ring")
+    assert win.manager.canvas.rect(d.id, zi)["shape"] == "ring"
+    page._source("plasma")
+    page._use_all()
+    idle(qapp, win)
+    assert all(win.manager.settings(x).mode == "sw:canvas" for x in win.included_devices())
+    assert not win.grab().isNull()
