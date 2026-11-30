@@ -1310,13 +1310,15 @@ class DeviceTile(QAbstractButton, ThemedWidget):
         self.setCheckable(True)
         self.setCursor(Qt.PointingHandCursor)
         self.setFocusPolicy(Qt.TabFocus)
-        self.setFixedSize(196, 100)
+        self.setFixedHeight(56)
+        self.setMinimumWidth(140)
         self.setText(text)
         self.setAccessibleName(text)
         self.err = QLabel(self)
         self.err.setObjectName("error")
-        self.err.move(174, 6)
+        self.err.move(self.width() - 22, 6)
         self.err.resize(16, 16)
+        self.err.raise_()
 
     def set_theme(self, p) -> None:
         super().set_theme(p)
@@ -1372,26 +1374,12 @@ class DeviceTile(QAbstractButton, ThemedWidget):
         name_font.setWeight(QFont.DemiBold)
         sub_font = QFont(self.font())
         sub_font.setPixelSize(11)
-        if self.key == "all":  # card horizontal: ícone à esquerda, texto em duas linhas
-            g.drawPixmap(22, int(self.height() / 2 - 14), icon_pixmap(self.icon_name, color.name(), 28, 1.8))
-            g.setFont(name_font)
-            g.setPen(QColor(p.text))
-            g.drawText(QRectF(64, 0, self.width() - 72, self.height()), Qt.AlignVCenter | Qt.AlignLeft | Qt.TextWordWrap,
-                       self.text())
-        else:
-            g.drawPixmap(int(self.width() / 2 - 16), 14, icon_pixmap(self.icon_name, color.name(), 32, 1.6))
-            g.setFont(name_font)
-            fm = g.fontMetrics()
-            first, rest = self._split(fm, self.width() - 20)
-            g.setPen(QColor(p.text))
-            y = 56 if rest else 62
-            g.drawText(QRectF(10, y, self.width() - 20, 18), Qt.AlignHCenter | Qt.AlignVCenter,
-                       fm.elidedText(first, Qt.ElideRight, self.width() - 20))
-            if rest:
-                g.setFont(sub_font)
-                g.setPen(QColor(p.muted))
-                g.drawText(QRectF(10, y + 18, self.width() - 20, 16), Qt.AlignHCenter | Qt.AlignVCenter,
-                           g.fontMetrics().elidedText(rest, Qt.ElideRight, self.width() - 20))
+        g.drawPixmap(14, int(self.height() / 2 - 12), icon_pixmap(self.icon_name, color.name(), 24, 1.6))
+        g.setFont(name_font)
+        g.setPen(QColor(p.text))
+        text_rect = QRectF(48, 0, self.width() - 58, self.height())
+        g.drawText(text_rect, Qt.AlignVCenter | Qt.AlignLeft,
+                   g.fontMetrics().elidedText(self.text(), Qt.ElideRight, int(text_rect.width())))
         if self.hasFocus():
             g.setPen(QPen(QColor(p.accent), 2, Qt.DashLine))
             g.setBrush(Qt.NoBrush)

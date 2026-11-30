@@ -194,13 +194,17 @@ class MainWindow(QMainWindow):
         self.titlebar.theme_btn.clicked.connect(self._theme_menu)
         self.titlebar.bell.clicked.connect(self._open_notifications)
         rl.addWidget(self.titlebar)
+        body = QHBoxLayout()
+        body.setSpacing(0)
+        body.setContentsMargins(0, 0, 0, 0)
+        glow = QFrame()
+        glow.setFixedWidth(1)
+        glow.setStyleSheet("background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #5FE1FF, stop:1 #B14DFF);")
+        body.addWidget(self._build_sidebar())
+        body.addWidget(glow)
         self.stack = QStackedWidget()
-        rl.addWidget(self.stack, 1)
-        glow = QFrame()  # linha em degradê ciano -> roxo separando o conteúdo da faixa de baixo
-        glow.setFixedHeight(1)
-        glow.setStyleSheet("background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #5FE1FF, stop:1 #B14DFF);")
-        rl.addWidget(glow)
-        rl.addWidget(self._build_topbar())  # faixa de dispositivos e navegação, no rodapé
+        body.addWidget(self.stack, 1)
+        rl.addLayout(body, 1)
         self.toast_box = Toast(self.root)
 
         self.fans = FanService(manager.config)
@@ -236,51 +240,51 @@ class MainWindow(QMainWindow):
         self.go("all")
 
     # ============================================================ estrutura
-    def _build_topbar(self) -> QFrame:
-        """Faixa superior: Todos, a trilha de dispositivos (rola de lado), Perfis e Ajustes."""
+    def _build_sidebar(self) -> QFrame:
+        """Barra lateral esquerda: Todos, dispositivos (rola verticalmente), Canvas, Fans, Perfis e Ajustes."""
         side = QFrame()
         side.setObjectName("sidebar")
-        lay = QHBoxLayout(side)
-        lay.setContentsMargins(12, 10, 12, 10)
-        lay.setSpacing(8)
+        side.setFixedWidth(220)
+        lay = QVBoxLayout(side)
+        lay.setContentsMargins(10, 12, 10, 12)
+        lay.setSpacing(6)
         self.nav_group = QButtonGroup(self)
         self.nav_items: dict = {}
         self.all_item = self._nav("all", "Todos os dispositivos", "all", True)
         lay.addWidget(self.all_item)
-        lay.addWidget(self._vline())
-        self.left_btn = button("‹", "square", tip="Dispositivos anteriores")
-        self.right_btn = button("›", "square", tip="Próximos dispositivos")
-        for b in (self.left_btn, self.right_btn):
-            b.setFixedSize(38, 38)
+        lay.addWidget(self._hline())
+        self.up_btn = button("▲", "square", tip="Dispositivos anteriores")
+        self.down_btn = button("▼", "square", tip="Próximos dispositivos")
+        for b in (self.up_btn, self.down_btn):
+            b.setFixedSize(38, 28)
         self.track = QScrollArea()
         self.track.setFrameShape(QFrame.NoFrame)
         self.track.setWidgetResizable(True)
         self.track.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.track.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.track.setFixedHeight(102)
         inner = QWidget()
         inner.setObjectName("clear")
-        self.dev_list = QHBoxLayout(inner)
+        self.dev_list = QVBoxLayout(inner)
         self.dev_list.setContentsMargins(0, 0, 0, 0)
-        self.dev_list.setSpacing(8)
+        self.dev_list.setSpacing(6)
         self.dev_empty = label("", "small")
         self.dev_list.addWidget(self.dev_empty)
         self.dev_list.addStretch()
         self.track.setWidget(inner)
         self.track.viewport().installEventFilter(self)
-        bar = self.track.horizontalScrollBar()
-        self.left_btn.clicked.connect(lambda: bar.setValue(bar.value() - max(160, self.track.width() * 4 // 5)))
-        self.right_btn.clicked.connect(lambda: bar.setValue(bar.value() + max(160, self.track.width() * 4 // 5)))
+        bar = self.track.verticalScrollBar()
+        self.up_btn.clicked.connect(lambda: bar.setValue(bar.value() - max(100, self.track.height() * 4 // 5)))
+        self.down_btn.clicked.connect(lambda: bar.setValue(bar.value() + max(100, self.track.height() * 4 // 5)))
         bar.valueChanged.connect(lambda *_: self._sync_arrows())
         bar.rangeChanged.connect(lambda *_: self._sync_arrows())
-        lay.addWidget(self.left_btn)
+        lay.addWidget(self.up_btn)
         lay.addWidget(self.track, 1)
-        lay.addWidget(self.right_btn)
+        lay.addWidget(self.down_btn)
         self.scan_btn = button("", "square", tip="Procurar dispositivos de novo (F5)")
-        self.scan_btn.setFixedSize(38, 38)
+        self.scan_btn.setFixedSize(38, 28)
         self.scan_btn.clicked.connect(lambda: self.scan(rescan=True))
         lay.addWidget(self.scan_btn)
-        lay.addWidget(self._vline())
+        lay.addWidget(self._hline())
         lay.addWidget(self._nav("canvas", "Canvas", "light", False))
         lay.addWidget(self._nav("fans", "Fans", "fan", False))
         lay.addWidget(self._nav("profiles", "Perfis", "profiles", False))
@@ -289,20 +293,19 @@ class MainWindow(QMainWindow):
         lay.addWidget(self.status)
         return side
 
-    def _vline(self) -> QFrame:
+    def _hline(self) -> QFrame:
         f = QFrame()
-        f.setFixedWidth(1)
+        f.setFixedHeight(1)
         f.setObjectName("line")
-        f.setStyleSheet("min-height: 0; max-height: 16777215;")
         return f
 
     def _sync_arrows(self) -> None:
-        bar = self.track.horizontalScrollBar()
+        bar = self.track.verticalScrollBar()
         over = bar.maximum() > 0
-        self.left_btn.setVisible(over)
-        self.right_btn.setVisible(over)
-        self.left_btn.setEnabled(bar.value() > 0)
-        self.right_btn.setEnabled(bar.value() < bar.maximum())
+        self.up_btn.setVisible(over)
+        self.down_btn.setVisible(over)
+        self.up_btn.setEnabled(bar.value() > 0)
+        self.down_btn.setEnabled(bar.value() < bar.maximum())
 
     def _nav(self, key: str, text: str, icon: str, bar: bool):
         it = DeviceTile(key, text, icon) if bar else NavItem(key, text, icon, False)
