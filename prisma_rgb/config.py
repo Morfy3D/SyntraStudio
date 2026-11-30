@@ -47,8 +47,10 @@ class Config:
     global_settings: DeviceSettings = field(default_factory=DeviceSettings)
     # Fans: {"failsafe_temp": 85, "controls": {id do controle: {"mode", "fixed", "curve", "source", "name", "floor"}}}
     fans: dict = field(default_factory=dict)
-    # Canvas: {"source": "wave|plasma|spin|ripple|media|screen", "media": arquivo, "layout": {dispositivo: {zona: retângulo}}}
+    # Canvas: {"source": "wave|plasma|spin|ripple|media|screen|game", "media": arquivo, "layout": {dispositivo: {zona: retângulo}}}
     canvas: dict = field(default_factory=dict)
+    # Jogos: {"enabled": {id do jogo: bool}, "profiles": {id do jogo: id do perfil}}
+    games: dict = field(default_factory=dict)
 
     @classmethod
     def load(cls, path: Path | None = None) -> "Config":
@@ -71,6 +73,7 @@ class Config:
             global_settings=ds(raw.get("global_settings", {})),
             fans=raw.get("fans") if isinstance(raw.get("fans"), dict) else {},
             canvas=raw.get("canvas") if isinstance(raw.get("canvas"), dict) else {},
+            games=raw.get("games") if isinstance(raw.get("games"), dict) else {},
         )
 
     def save(self, path: Path | None = None) -> None:

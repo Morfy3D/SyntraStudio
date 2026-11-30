@@ -30,6 +30,7 @@ from ..manager import Manager
 from . import theme as themes
 from .editor import mode_info, norm_mode, preview_frame
 from ..fans import FanService
+from ..games import GameService
 from .canvas_page import CanvasFeed, CanvasPage
 from .fans_page import FansPage
 from .pages import AllPage, DevicePage, NameDialog, ProfilesPage, SettingsPage
@@ -208,6 +209,9 @@ class MainWindow(QMainWindow):
         self.toast_box = Toast(self.root)
 
         self.fans = FanService(manager.config)
+        self.games = GameService(manager.config.games, manager.canvas)
+        self.games.start()
+        self._games_seen: set[str] = set()
         self.canvas_feed = CanvasFeed(self)
         self.all_page = AllPage(self)
         self.canvas_page = CanvasPage(self)
@@ -835,8 +839,22 @@ class MainWindow(QMainWindow):
             log.info("OpenRGB terminou a detecção; atualizando a lista")
             self.scan()
         self._update_status()
+        self._watch_games()
         if self.stack.currentWidget() is self.settings_page:
             self.settings_page.refresh()
+        elif self.stack.currentWidget() is self.canvas_page:
+            self.canvas_page.refresh_games()
+
+    def _watch_games(self) -> None:
+        """Jogo que acabou de abrir e tem um perfil vinculado: aplica o perfil."""
+        running = self.games.snapshot().running
+        for gid in running - self._games_seen:
+            pid = self.games.profile_for(gid)
+            prof = self.profiles.get(pid) if pid else None
+            if prof is not None:
+                self.apply_profile(prof)
+                self.toast(f"Perfil \"{prof.name}\" aplicado para o jogo")
+        self._games_seen = running
 
     # =============================================================== bandeja
     def _setup_tray(self) -> None:
@@ -873,6 +891,7 @@ class MainWindow(QMainWindow):
             return
         self._save_config()
         self.canvas_feed.stop()
+        self.games.stop()
         self.fans.stop()  # devolve as fans para a placa-mãe/GPU antes de sair
         self.worker.shutdown()
         self.manager.shutdown()

@@ -12,6 +12,7 @@ from PySide6.QtWidgets import QFileDialog, QHBoxLayout, QSlider, QVBoxLayout, QW
 
 from ..canvas import SHAPES, SOURCES, effect_color, led_positions
 from ..color import RGB
+from ..games import GAMES, install_gsi, gsi_installed, uninstall_gsi
 from .pages import page_base, section
 from .widgets import ChipGroup, ColorButton, ThemedWidget, button, label
 
@@ -239,6 +240,76 @@ class CanvasView(QWidget, ThemedWidget):
             self.win._save_timer.start()
 
 
+class GameRow(QWidget):
+    """Uma linha da lista de jogos: nome, o que ela faz, estado e o botão de instalar."""
+
+    def __init__(self, page: "CanvasPage", info) -> None:
+        super().__init__()
+        self.setObjectName("clear")
+        self.page = page
+        self.info = info
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(0, 8, 0, 8)
+        lay.setSpacing(14)
+        col = QVBoxLayout()
+        col.setSpacing(3)
+        col.addWidget(label(info.name, "field"))
+        col.addWidget(label(info.note, "small", wrap=True))
+        self.status = label("", "small")
+        col.addWidget(self.status)
+        lay.addLayout(col, 1)
+        self.action = button("", "primary")
+        self.action.setFixedWidth(118)
+        self.action.clicked.connect(self._toggle)
+        lay.addWidget(self.action, 0, Qt.AlignVCenter)
+        self.refresh()
+
+    # -- estado -------------------------------------------------------------
+    def installed(self) -> bool:
+        if self.info.kind == "gsi":
+            return gsi_installed(self.info.id)
+        return self.page.win.games.enabled(self.info.id)
+
+    def refresh(self) -> None:
+        svc = self.page.win.games
+        on = svc.enabled(self.info.id) and self.installed()
+        snap = svc.snapshot()
+        self.action.setText(("Remover" if self.info.kind == "gsi" else "Desativar") if on
+                            else ("Instalar" if self.info.kind == "gsi" else "Ativar"))
+        if not on:
+            self.status.setText(self.info.install_hint)
+            return
+        if snap.active == self.info.id:
+            extra = f" ({snap.chroma_app})" if self.info.id == "chroma" and snap.chroma_app else ""
+            self.status.setText("Recebendo dados do jogo agora" + extra)
+        elif self.info.id in snap.running:
+            self.status.setText("Jogo aberto, esperando a partida começar.")
+        elif self.info.id == "chroma":
+            self.status.setText("Ativo. Esperando algum jogo com Chroma abrir."
+                                if snap.chroma_ok else (snap.error or "Porta ocupada."))
+        else:
+            self.status.setText("Instalado. Abra o jogo para a luz reagir.")
+
+    # -- ações --------------------------------------------------------------
+    def _toggle(self) -> None:
+        svc = self.page.win.games
+        gid = self.info.id
+        on = svc.enabled(gid) and self.installed()
+        if self.info.kind != "gsi":
+            svc.set_enabled(gid, not on)
+            self.page.win.toast(f"{self.info.name}: {'desativado' if on else 'ativado'}")
+        elif on:
+            ok, msg = uninstall_gsi(gid)
+            svc.set_enabled(gid, False)
+            self.page.win.toast(msg if ok else f"Não deu para remover: {msg}")
+        else:
+            ok, msg = install_gsi(gid)
+            svc.set_enabled(gid, ok)
+            self.page.win.toast(f"{self.info.name}: {msg}")
+        self.page.win._save_timer.start()
+        self.page.refresh_games()
+
+
 class CanvasPage(QWidget):
     def __init__(self, win: "MainWindow") -> None:
         super().__init__()
@@ -312,6 +383,21 @@ class CanvasPage(QWidget):
         props.addWidget(self.angle)
         ll.addLayout(props)
         lay.addWidget(lsec)
+
+        gsec, gl = section("Jogos", "A luz acompanha o que acontece na partida. Escolha a fonte \"Jogo\" acima e "
+                                    "instale a integração do jogo que você quer vincular. Nada aqui lê a memória do "
+                                    "jogo nem injeta código: só APIs oficiais.")
+        self.game_rows = []
+        for i, info in enumerate(GAMES):
+            if i:
+                line = QWidget()
+                line.setFixedHeight(1)
+                line.setObjectName("line")
+                gl.addWidget(line)
+            row = GameRow(self, info)
+            self.game_rows.append(row)
+            gl.addWidget(row)
+        lay.addWidget(gsec)
         lay.addStretch()
         self._sel = None
         self.select(None)
@@ -327,7 +413,13 @@ class CanvasPage(QWidget):
         self.win.manager.canvas.auto_layout(self.win.devices)
         self.view.update()
 
+    def refresh_games(self) -> None:
+        for row in self.game_rows:
+            row.refresh()
+        self._update_source_ui()
+
     def refresh(self, source=None) -> None:
+        self.refresh_games()
         self._update_source_ui()
 
     def tick(self) -> None:
@@ -376,8 +468,12 @@ class CanvasPage(QWidget):
         self.media_name.setText(Path(path).name if path else "Nenhum arquivo escolhido")
         self.c1.setVisible(src == "ripple")
         self.c2.setVisible(src == "ripple")
+        snap = self.win.games.snapshot()
+        game_note = ("Recebendo dados do jogo." if snap.active else
+                     (snap.error or "Instale a integração de um jogo abaixo e abra o jogo."))
         notes = {"screen": "As cores do seu monitor principal vão para o PC (10 vezes por segundo).",
-                 "media": self.win.canvas_feed.error or "O vídeo ou GIF toca em repetição, sem som."}
+                 "media": self.win.canvas_feed.error or "O vídeo ou GIF toca em repetição, sem som.",
+                 "game": game_note}
         self.note.setText(notes.get(src, "Efeito calculado pelo Syntra Studio."))
 
     def _source(self, src: str) -> None:

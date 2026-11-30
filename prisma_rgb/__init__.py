@@ -1,3 +1,3 @@
-"""Prisma RGB — controle de RGB para periféricos (tudo pelo núcleo do OpenRGB embutido)."""
+"""Syntra Studio — controle de RGB e fans (tudo pelo núcleo do OpenRGB embutido)."""
 
-__version__ = "0.4.1"
+__version__ = "0.5.0"
