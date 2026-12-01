@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import time
 from pathlib import Path
 
 from .color import RGB
@@ -10,6 +11,7 @@ from .config import Config, DeviceSettings, config_dir
 from .devices import Device
 from .devices import openrgb
 from .effects import EFFECTS_BY_ID, DeviceJob, EffectEngine
+from .layers import parse_layers
 
 log = logging.getLogger(__name__)
 
@@ -32,6 +34,7 @@ def _parse_colors(values: list[str]) -> list[RGB]:
 
 
 class Manager:
+    DETECT_WAIT = 20.0  # segundos esperando a redetecção do OpenRGB antes de listar
     def __init__(self, config: Config | None = None, config_path: Path | None = None, openrgb_backend=None) -> None:
         self.config_path = config_path
         self.config = config or Config.load(config_path)
@@ -110,6 +113,11 @@ class Manager:
         if b is not None and b.connected:
             if rescan:
                 b.rescan()
+            # espera a detecção do núcleo terminar (estamos numa thread de fundo): antes a lista voltava vazia e
+            # a interface ficava ~2 s sem nenhum dispositivo até a próxima atualização
+            t0 = time.monotonic()
+            while rescan and b.is_detecting() and time.monotonic() - t0 < self.DETECT_WAIT:
+                time.sleep(0.1)
             self._seen_version = b.list_version()
             try:
                 ctrls = b.controllers()
@@ -118,6 +126,7 @@ class Manager:
             if ctrls:
                 log.info("OpenRGB: %s", [c.name for c in ctrls])
         self.devices = self.build_devices(ctrls)
+        self.corsair_conflict = False
         if True:  # Ucal Pro: sempre procurado no USB
             from .devices import ucal
 
@@ -129,6 +138,8 @@ class Manager:
             from .devices import icue
 
             corsair = icue.scan()
+            # o núcleo já abriu algum Corsair nesta sessão (antes do iCUE ligado): só reabrindo o app ele solta
+            self.corsair_conflict = any("corsair" in c.name.lower() for c in ctrls)
             for d in corsair:
                 if hasattr(d, "set_order"):
                     d.set_order(self.config.zone_order.get(d.id))
@@ -197,6 +208,7 @@ class Manager:
             speed=s.speed,
             brightness=1.0 if hw_brightness else s.brightness,
             custom=_parse_colors(s.custom),
+            layers=parse_layers(s.layers) if any(z.matrix for z in device.zones) else [],
         )
         # saídas com efeito próprio (só efeitos do app; modos do dispositivo valem para o dispositivo todo)
         for key, z in (s.zones or {}).items():

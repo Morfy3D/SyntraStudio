@@ -15,7 +15,9 @@ publica. Nada de ler memória nem injetar DLL (é o que faz anti-cheat banir).
 
 from __future__ import annotations
 
+import dataclasses
 import json
+import re
 import logging
 import math
 import socket
@@ -28,6 +30,7 @@ from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from . import game_fx
 from .color import BLACK, RGB
 
 log = logging.getLogger(__name__)
@@ -80,6 +83,29 @@ GAMES.append(GameInfo("tlou1", "The Last of Us Part I", "process", ("tlou-i.exe"
                       PROCESS_NOTE, PROCESS_HINT))
 GAMES.append(GameInfo("tlou2", "The Last of Us Part II", "process", ("tlou-ii.exe", "tlou-ii-l.exe"),
                       PROCESS_NOTE, PROCESS_HINT))
+# Mais jogos populares: reconhecidos pelo processo, cada um com a sua luz animada (game_fx.THEMES)
+THEME_NOTE = "Reconhece o jogo aberto e acende a luz com o tema dele, além das teclas destacadas."
+for _id, _name, _procs in (
+    ("valorant", "VALORANT", ("valorant-win64-shipping.exe",)),
+    ("gta5", "GTA V", ("gta5.exe", "gta5_enhanced.exe")),
+    ("minecraft", "Minecraft", ("minecraft.windows.exe",)),
+    ("eldenring", "Elden Ring", ("eldenring.exe",)),
+    ("rocketleague", "Rocket League", ("rocketleague.exe",)),
+    ("pubg", "PUBG: Battlegrounds", ("tslgame.exe",)),
+    ("bg3", "Baldur's Gate 3", ("bg3.exe", "bg3_dx11.exe")),
+    ("rdr2", "Red Dead Redemption 2", ("rdr2.exe",)),
+    ("marvelrivals", "Marvel Rivals", ("marvel-win64-shipping.exe",)),
+    ("eafc", "EA SPORTS FC", ("fc25.exe", "fc26.exe")),
+    ("helldivers2", "HELLDIVERS 2", ("helldivers2.exe",)),
+    ("witcher3", "The Witcher 3", ("witcher3.exe",)),
+    ("roblox", "Roblox", ("robloxplayerbeta.exe",)),
+    ("genshin", "Genshin Impact", ("genshinimpact.exe",)),
+    ("forza5", "Forza Horizon 5", ("forzahorizon5.exe",)),
+    ("poe2", "Path of Exile 2", ("pathofexile_x64steam.exe", "pathofexile_x64.exe", "pathofexilesteam.exe")),
+    ("dbd", "Dead by Daylight", ("deadbydaylight-win64-shipping.exe",)),
+    ("rust", "Rust", ("rustclient.exe",)),
+):
+    GAMES.append(GameInfo(_id, _name, "process", _procs, THEME_NOTE, PROCESS_HINT))
 GAMES.append(GameInfo("chroma", "Outros jogos com Razer Chroma", "chroma", (),
                       "Qualquer outro jogo que mande luz para o Chroma pela rede local.",
                       "Não instala nada. O Razer Synapse precisa estar fechado (ele usa a mesma porta)."))
@@ -143,6 +169,88 @@ def steam_libraries() -> list[Path]:
         except OSError:
             pass
     return [p for p in libs if p.is_dir()]
+
+
+# id do jogo -> app da Steam (capa e detecção de instalação)
+STEAM_APPS = {"cs2": 730, "dota2": 570, "apex": 1172470, "r6": 359550, "cyberpunk": 1091500,
+              "diablo4": 2344520, "overwatch": 2357570, "cod": 1938090, "tlou1": 1888930, "tlou2": 2531310,
+              "gta5": 271590, "eldenring": 1245620, "rocketleague": 252950, "pubg": 578080, "bg3": 1086940,
+              "rdr2": 1174180, "marvelrivals": 2767030, "eafc": 2669320, "helldivers2": 553850, "witcher3": 292030,
+              "forza5": 1551360, "poe2": 2694490, "dbd": 381210, "rust": 252490}
+
+
+# Nome com que cada jogo aparece no "Adicionar ou remover programas" / Epic, quando difere do nome do card
+INSTALL_PATTERNS = {
+    "cs2": r"counter-strike 2", "cod": r"call of duty", "tlou1": r"the last of us part i\b(?! ?i)",
+    "tlou2": r"the last of us part ii", "gta5": r"grand theft auto v|gta v", "pubg": r"pubg",
+    "eafc": r"ea sports fc|fc 2[4-9]", "roblox": r"roblox", "minecraft": r"minecraft",
+    "witcher3": r"witcher 3", "forza5": r"forza horizon 5", "poe2": r"path of exile 2", "dbd": r"dead by daylight",
+    "overwatch": r"overwatch", "fortnite": r"fortnite", "valorant": r"valorant", "lol": r"league of legends",
+    "diablo4": r"diablo iv", "bg3": r"baldur'?s gate 3", "rdr2": r"red dead redemption 2", "r6": r"rainbow six",
+}
+# Apps da Microsoft Store (pasta em %LOCALAPPDATA%\Packages) e outras pastas que só existem com o jogo instalado
+INSTALL_DIRS = {
+    "minecraft": ("%LOCALAPPDATA%/Packages/Microsoft.MinecraftUWP_8wekyb3d8bbwe",),
+    "roblox": ("%LOCALAPPDATA%/Roblox/Versions",),
+    "lol": ("C:/ProgramData/Riot Games/Metadata/league_of_legends.live",),
+    "valorant": ("C:/ProgramData/Riot Games/Metadata/valorant.live",),
+}
+
+
+def _norm(text: str) -> str:
+    text = re.sub(r"[™®©:]", " ", text.lower())
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _installed_names() -> list[str]:
+    """Nomes dos programas instalados (registro do Windows) e dos jogos da Epic."""
+    names: list[str] = []
+    if sys.platform != "win32":
+        return names
+    import winreg
+
+    for hive, path in ((winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"),
+                       (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"),
+                       (winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Uninstall")):
+        try:
+            with winreg.OpenKey(hive, path) as root:
+                for i in range(winreg.QueryInfoKey(root)[0]):
+                    try:
+                        with winreg.OpenKey(root, winreg.EnumKey(root, i)) as k:
+                            names.append(str(winreg.QueryValueEx(k, "DisplayName")[0]))
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+    epic = Path("C:/ProgramData/Epic/EpicGamesLauncher/Data/Manifests")
+    for item in epic.glob("*.item") if epic.is_dir() else []:
+        try:
+            names.append(str(json.loads(item.read_text(encoding="utf-8", errors="ignore")).get("DisplayName", "")))
+        except (OSError, ValueError):
+            continue
+    return names
+
+
+def installed_games() -> set[str]:
+    """Jogos da lista instalados neste PC: Steam (manifesto do app), programas instalados, Epic e pastas."""
+    import os
+
+    found: set[str] = set()
+    manifests = {f.name for lib in steam_libraries() for f in lib.glob("appmanifest_*.acf")}
+    for gid, app in STEAM_APPS.items():
+        if f"appmanifest_{app}.acf" in manifests:
+            found.add(gid)
+    names = [_norm(n) for n in _installed_names() if n]
+    for g in GAMES:
+        if g.id in found or g.id == "chroma":
+            continue
+        pat = re.compile(INSTALL_PATTERNS.get(g.id) or re.escape(_norm(g.name)))
+        if any(pat.search(n) for n in names):
+            found.add(g.id)
+            continue
+        if any(Path(os.path.expandvars(d)).is_dir() for d in INSTALL_DIRS.get(g.id, ())):
+            found.add(g.id)
+    return found
 
 
 GSI_DIRS = {"cs2": ("Counter-Strike Global Offensive", "game/csgo/cfg"),
@@ -246,6 +354,9 @@ class GameState:
     win_team: str = ""                # CT | T quando o round acaba
     alive: bool = True
     grid: list[list[RGB]] | None = None  # quadro pronto (Chroma)
+    kills: int | None = None
+    level: int | None = None
+    status: tuple[str, ...] = ()      # Dota 2: stunned, silenced, hexed...
 
     def stale(self, now: float) -> bool:
         return now - self.at > STALE_AFTER
@@ -254,6 +365,13 @@ class GameState:
 def _f(v, hi: float) -> float | None:
     try:
         return max(0.0, min(1.0, float(v) / hi)) if v is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _int(v) -> int | None:
+    try:
+        return int(v) if v is not None else None
     except (TypeError, ValueError):
         return None
 
@@ -268,7 +386,12 @@ def parse_gsi(data: dict) -> GameState | None:
         st.health = _f(hero.get("health_percent"), 100)
         st.mana = _f(hero.get("mana_percent"), 100)
         st.alive = bool(hero.get("alive", True))
-        st.team = str((data.get("player") or {}).get("team_name", ""))
+        pl = data.get("player") or {}
+        st.team = str(pl.get("team_name", ""))
+        st.kills = _int(pl.get("kills"))
+        st.level = _int(hero.get("level"))
+        st.status = tuple(k for k in ("stunned", "silenced", "hexed", "magicimmune", "disarmed", "smoked")
+                          if hero.get(k))
         return st
     state = player.get("state") or {}
     if not state:
@@ -303,6 +426,15 @@ def parse_riot(data: dict) -> GameState | None:
     if mp_max:
         st.mana = max(0.0, min(1.0, float(mp or 0) / float(mp_max)))
     st.alive = (st.health or 0) > 0
+    st.level = _int(active.get("level"))
+    me = {active.get("riotId"), active.get("summonerName")} - {None, ""}
+    for pl in data.get("allPlayers") or []:
+        if me & {pl.get("riotId"), pl.get("summonerName")}:
+            st.team = str(pl.get("team") or "")  # ORDER (azul) | CHAOS (vermelho)
+            st.kills = _int((pl.get("scores") or {}).get("kills"))
+            if pl.get("isDead"):
+                st.alive = False
+            break
     return st
 
 
@@ -404,6 +536,8 @@ class Scene:
     result: tuple[tuple[RGB, RGB], float] | None = None
     keys: set[str] = field(default_factory=set)
     key_color: RGB = RGB(255, 255, 255)
+    theme: game_fx.Theme | None = None              # luz do jogo aberto sem dados (todos menos o CS2)
+    events: list[tuple[str, float, float]] = field(default_factory=list)  # (tipo, idade, força)
 
     def result_now(self) -> RGB | None:
         return result_color(*self.result) if self.result is not None else None
@@ -411,7 +545,7 @@ class Scene:
     def background(self) -> RGB | None:
         """Cor de fundo de todos os dispositivos, ou ``None`` para manter o efeito normal."""
         st = self.state
-        if st is None or st.grid is not None:
+        if st is None or st.grid is not None or st.game != "cs2":
             return None
         res = self.result_now()
         if res is not None:
@@ -461,9 +595,13 @@ class Scene:
         out: dict[int, list[RGB]] = {}
         for zi, z in enumerate(device.zones):
             if st is not None and st.grid is not None:
-                leds = self._chroma(z)
+                leds = [game_fx.vivid(c) for c in self._chroma(z)]
+            elif st is not None and st.game != "cs2":
+                leds = game_fx.render_live(z, st, self.t, self.events, self.theme)
             elif bg is not None:
                 leds = [bg] * z.led_count
+            elif st is None and self.theme is not None:
+                leds = game_fx.render_theme(z, self.theme, self.t)
             else:
                 leds = list(frame.get(zi) or [BLACK] * z.led_count)
             if z.matrix and not blinded:
@@ -595,6 +733,7 @@ def port_busy(port: int) -> bool:
 @dataclass
 class GameSnapshot:
     running: set[str] = field(default_factory=set)   # ids dos jogos abertos
+    installed: set[str] = field(default_factory=set)  # ids dos jogos instalados neste PC
     active: str = ""                                 # id do jogo que está mandando dados
     gsi_ok: bool = False
     chroma_ok: bool = False
@@ -621,6 +760,8 @@ class GameService:
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._t0 = time.monotonic()
+        self._events: list[tuple[str, float, float]] = []
+        self._smooth = game_fx.ChromaSmoother()
 
     # -- configuração -------------------------------------------------------
     def enabled(self, game_id: str) -> bool:
@@ -720,6 +861,9 @@ class GameService:
                 if st.flashed > 0 and prev == 0:
                     log.info("cs2: flashbang (%.0f%%)", st.flashed * 100)
                 self._last_win = st.win_team
+            elif st.grid is None:
+                self._events = [e for e in self._events if now - e[1] < 1.5]
+                self._events += game_fx.events_between(self._state, st, now)
             self._state = st
 
     def chroma_session(self, title: str) -> int:
@@ -756,7 +900,7 @@ class GameService:
         with self._lock:
             s = self._snap
             st = self._state
-            return GameSnapshot(running=set(s.running), gsi_ok=s.gsi_ok, chroma_ok=s.chroma_ok,
+            return GameSnapshot(running=set(s.running), installed=set(s.installed), gsi_ok=s.gsi_ok, chroma_ok=s.chroma_ok,
                                 chroma_app=self._chroma_app, error=s.error,
                                 active=(st.game if st is not None and not st.stale(time.monotonic()) else ""))
 
@@ -798,8 +942,11 @@ class GameService:
             if st is not None and st.stale(now):
                 self._state = st = None
             planted, res = self._planted_at, self._result
+            events = [(k, now - at, f) for k, at, f in self._events if now - at < 1.5]
         if st is not None and st.game != gid:
             st = None
+        if st is not None and st.grid is not None:  # Chroma: transição suave entre os quadros do jogo
+            st = dataclasses.replace(st, grid=self._smooth.step(st.grid, now))
         kc = self.keys_for(gid)
         try:
             key_color = RGB.from_hex(kc.get("color") or "#ffffff")
@@ -808,11 +955,22 @@ class GameService:
         return Scene(state=st, t=now - self._t0,
                      bomb=now - planted if (planted is not None and st is not None) else None,
                      result=(res[0], now - res[1]) if (res is not None and st is not None) else None,
-                     keys=key_set(kc.get("keys")), key_color=key_color)
+                     keys=key_set(kc.get("keys")), key_color=key_color,
+                     theme=game_fx.THEMES.get(gid), events=events)
 
     # -- laço ---------------------------------------------------------------
     def _run(self) -> None:
+        last_install = -1e9
         while not self._stop.is_set():
+            if time.monotonic() - last_install > 120:  # instalados: ao abrir e a cada 2 minutos
+                last_install = time.monotonic()
+                try:
+                    inst = installed_games()
+                except Exception as exc:  # pragma: no cover - registro do Windows
+                    log.debug("não foi possível ver os jogos instalados: %s", exc)
+                    inst = set()
+                with self._lock:
+                    self._snap.installed = inst
             self._scan_processes()
             self._poll_riot()
             self._stop.wait(1.0)

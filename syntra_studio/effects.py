@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from typing import Callable
 
 from .color import BLACK, RGB
+from . import layers as layers_mod
 from .devices.base import Device, Zone
 
 log = logging.getLogger(__name__)
@@ -121,6 +122,7 @@ class DeviceJob:
     brightness: float = 1.0
     custom: list[RGB] | None = None
     zones: dict[int, "DeviceJob"] = field(default_factory=dict)  # saídas com efeito próprio
+    layers: list = field(default_factory=list)  # camadas por cima (teclado): layers.Layer
 
     def for_zone(self, zone_idx: int) -> "DeviceJob":
         return self.zones.get(zone_idx, self)
@@ -128,6 +130,8 @@ class DeviceJob:
     @property
     def animated(self) -> bool:
         jobs = [self, *self.zones.values()]
+        if self.layers:
+            return True
         return any((EFFECTS_BY_ID.get(j.effect) is None) or EFFECTS_BY_ID[j.effect].animated for j in jobs)
 
 
@@ -237,6 +241,12 @@ class EffectEngine:
                     frame[zi] = self.canvas.sample(dev_id, zi, z, t, c1, c2, j.speed, j.brightness)
                     continue
                 frame[zi] = render(j.effect, zi, z, t, j.colors, j.speed, j.brightness, j.custom, self._states[dev_id])
+            if job.layers:  # efeito personalizado: tecla acende, onda... por cima do efeito
+                inp = layers_mod.key_input()
+                inp.poll(now)
+                for zi, z in enumerate(device.zones):
+                    if z.matrix and zi in frame:
+                        frame[zi] = layers_mod.apply_layers(z, frame[zi], job.layers, now, inp)
             if scene is not None:
                 frame = scene.apply(device, frame)
                 self._gamed.add(dev_id)

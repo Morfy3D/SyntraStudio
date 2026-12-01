@@ -108,13 +108,31 @@ def set_admin_task(enabled: bool) -> None:
 def mode() -> str:
     if admin_task_exists():
         return "admin"
+    if always_admin():
+        return "admin" if is_enabled() else "off"  # pedido do instalador ainda não convertido
     return "normal" if is_enabled() else "off"
+
+
+def always_admin() -> bool:
+    """O .exe instalado pede administrador sempre: a chave Run não abre um app assim (o Windows pula)."""
+    return supported()
+
+
+def migrate() -> None:
+    """Troca a chave Run (instalador ou versões antigas) pela tarefa elevada. Sem pergunta: o app já é admin."""
+    from .elevation import is_admin
+
+    if always_admin() and is_admin() and is_enabled():
+        set_admin_task(True)
+        set_enabled(False)
 
 
 def set_mode(new: str) -> None:
     """Liga um jeito e desliga o outro (nunca os dois ao mesmo tempo)."""
     if new not in MODES:
         raise ValueError(new)
+    if new == "normal" and always_admin():
+        new = "admin"
     current = mode()
     if new == current:
         return

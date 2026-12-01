@@ -40,6 +40,8 @@ class DeviceSettings:
     zones: dict[str, dict] = field(default_factory=dict)
     # True: o Syntra Studio para de enviar cores; o dispositivo fica com o software do fabricante
     released: bool = False
+    # Camadas por cima do efeito (teclado): [{"type": "reactive"|"ripple", "color": "#fff", "duration": 0.6}]
+    layers: list[dict] = field(default_factory=list)
 
 
 @dataclass

@@ -418,3 +418,35 @@ def test_ucal_calibration_page_maps_clicked_key(qapp, window):
     assert win.manager.config.ucal_map == {"Escape": 0} and cal.slot == 1
     cal._undo()
     assert win.manager.config.ucal_map == {}
+
+
+def test_games_installed_first_and_search(qapp, window):
+    win = window
+    win.go("games")
+    page = win.games_page
+    win.games._snap.installed = {"valorant", "rust"}
+    page.refresh()
+    ids = [c.info.id for c in page.shown()]
+    assert ids[:2] == ["valorant", "rust"]  # instalados sobem, na ordem de sempre
+    page.search.setText("elden")
+    assert [c.info.id for c in page.shown()] == ["eldenring"] and not page.empty.isVisible()
+    page.search.setText("PoKéMoN")
+    assert page.shown() == [] and page.empty.isVisibleTo(page)
+    page.search.setText("")
+    assert len(page.shown()) == len(page.cards)
+
+
+def test_layers_box_adds_edits_and_removes(qapp, window):
+    from syntra_studio.gui.layers_box import LayersBox
+
+    win = window
+    dev = win.devices[0]
+    calls = []
+    box = LayersBox(win, dev, calls.append)
+    box._add({"type": "reactive", "color": "#ffffff", "duration": 0.5})
+    box._add({"type": "ripple", "color": "#00e5ff", "duration": 0.9})
+    assert [x["type"] for x in win.manager.settings(dev).layers] == ["reactive", "ripple"]
+    box._set(0, "color", "#ff0000")
+    box._remove(1)
+    assert win.manager.settings(dev).layers == [{"type": "reactive", "color": "#ff0000", "duration": 0.5}]
+    assert calls and box.rows.count() == 1

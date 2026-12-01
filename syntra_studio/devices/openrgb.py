@@ -268,9 +268,14 @@ def write_openrgb_settings(config_dir: Path, disabled_detectors: list[str], extr
     detectors = settings.setdefault("Detectors", {}).setdefault("detectors", {})
     for name in DETECTOR_BY_USB.values():
         detectors[name] = name not in disabled_detectors
-    for name in list(detectors):
-        if "corsair" in name.lower():
-            detectors[name] = not corsair_off
+    # lista completa dos detectores Corsair do núcleo: vale já na 1ª abertura (o arquivo ainda não tem os nomes).
+    # Se o OpenRGB abrir o Commander Core, o keepalive dele briga com o iCUE e as fans não acendem pelo SDK.
+    try:
+        corsair = json.loads((Path(__file__).with_name("corsair_detectors.json")).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        corsair = []
+    for name in set(corsair) | {n for n in detectors if "corsair" in n.lower()}:
+        detectors[name] = not corsair_off
     for key, value in (extra or {}).items():
         settings[key] = value
     path.write_text(json.dumps(settings, indent=4), encoding="utf-8")

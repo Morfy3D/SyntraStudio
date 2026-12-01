@@ -570,6 +570,17 @@ class DevicePage(QWidget):
         lay.addWidget(sec)
         self._controlled.append(sec)
 
+        self.layers_box = None
+        if has_matrix:  # efeito personalizado: o efeito acima + camadas que reagem às teclas
+            from .layers_box import LayersBox
+
+            ls, ll = section("Efeito personalizado", "Combine o efeito com camadas por cima, como no Razer Chroma "
+                                                     "Studio: ex.: Arco-íris + a tecla acende em branco ao apertar.")
+            self.layers_box = LayersBox(win, d, self._changed)
+            ll.addWidget(self.layers_box)
+            lay.addWidget(ls)
+            self._controlled.append(ls)
+
         self.keys = None
         if has_matrix:
             ks, kl = section("Teclas", "Escolha o efeito Pintar teclas e clique ou arraste sobre as teclas para pintá-las com a cor principal.")
@@ -845,10 +856,12 @@ class SettingsPage(QWidget):
         sl.addSpacing(6)
         if autostart.supported():
             sl.addWidget(label("Ao ligar o computador", "field"))
-            self.autostart = ChipGroup([("off", "Não abrir"), ("normal", "Abrir na bandeja"),
-                                        ("admin", "Abrir como administrador")], autostart.mode())
-            self.autostart.setToolTip("Como administrador o Syntra Studio também controla as fans da placa-mãe. "
-                                      "O Windows pede confirmação só na hora de ativar.")
+            choices = ([("off", "Não abrir"), ("admin", "Abrir na bandeja (como administrador)")]
+                       if autostart.always_admin() else
+                       [("off", "Não abrir"), ("normal", "Abrir na bandeja"), ("admin", "Abrir como administrador")])
+            self.autostart = ChipGroup(choices, autostart.mode())
+            self.autostart.setToolTip("O Syntra Studio abre sempre como administrador: assim controla RAM, placa-mãe "
+                                      "e fans. Ao ligar o computador ele abre sozinho, sem perguntar.")
             self.autostart.changed.connect(win.set_autostart_mode)
             sl.addWidget(self.autostart)
         lay.addWidget(s)
@@ -990,8 +1003,7 @@ class SettingsPage(QWidget):
                 text = "Falta baixar o iCUE SDK."
             else:
                 n = sum(1 for d in self.win.devices if getattr(d, "kind", "") == "icue")
-                text = (f"{n} aparelho(s) pelo iCUE. Se faltar algum aparelho Corsair, reabra o Syntra: ao abrir, "
-                        "o OpenRGB deixa os aparelhos Corsair para o iCUE." if n else
+                text = (f"{n} aparelho(s) pelo iCUE." if n else
                         "Nenhum aparelho pelo iCUE ainda: abra o iCUE, ligue \"Habilitar SDK\" nas configurações "
                         "dele e clique em Procurar dispositivos.")
         self.icue_state.setText(text)
@@ -1018,8 +1030,8 @@ class SettingsPage(QWidget):
             return
         self.win.scan(rescan=True)
         self._icue_note()
-        self.win.toast("Reabra o Syntra para o OpenRGB " + ("soltar" if on else "voltar a usar") +
-                       " os aparelhos Corsair")
+        if not on:
+            self.win.restart_bar.need_restart("Reinicie o Syntra para o OpenRGB voltar a controlar os aparelhos Corsair.")
 
     def _icue_downloaded(self, err) -> None:
         if err is not None:

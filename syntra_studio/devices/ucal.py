@@ -28,6 +28,7 @@ PLANE_A, PLANE_B, PLANE_C, SLOTS = 8, 134, 260, 126
 CHANNEL_PLANES = {"r": PLANE_A, "g": PLANE_C, "b": PLANE_B}  # inferência condicional (ver docstring)
 TAIL = (386, 520)
 MIN_INTERVAL = 0.3  # no máximo ~3 transações por segundo: mais rápido o teclado pisca e desconecta
+REPORT_GAP = 0.004  # pausa entre os 3 relatórios de uma transação
 
 
 def templates() -> dict[str, bytes]:
@@ -82,30 +83,33 @@ def _row(y, start, keys):
     return out
 
 
-# ABNT2 75% do Ucal Pro (82 LEDs; o knob não tem LED), em unidades de tecla.
+# ABNT2 75% do Ucal Pro K673 (foto oficial vista de cima), em unidades de tecla. 82 LEDs; o knob (acima do Ins)
+# não tem LED. F1 começa a 1 tecla do Esc, os grupos de F têm meia tecla entre si, a coluna da direita
+# (Ins, Del, PgUp, PgDn) fica meia tecla afastada e as setas um pouco mais baixas.
 GEOMETRY = [
-    _row(0, 0, ["Escape", ("+", .25), "F1", "F2", "F3", "F4", ("+", .25), "F5", "F6", "F7", "F8", ("+", .25),
+    _row(0, 0, ["Escape", ("+", 1), "F1", "F2", "F3", "F4", ("+", .5), "F5", "F6", "F7", "F8", ("+", .5),
                 "F9", "F10", "F11", "F12"]),
     _row(1.25, 0, ["'", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "-", "=", ("Backspace", 2),
-                   ("+", .25), "Delete"]),
+                   ("+", .5), "Insert"]),
     _row(2.25, 0, [("Tab", 1.5), "Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P", "´", "[",
-                   ("+", .25), ("Enter", 1.25, 2), ("+", .25), "Page Up"]),
+                   ("+", .25), ("Enter", 1.25, 2), ("+", .5), "Delete"]),
     _row(3.25, 0, [("Caps Lock", 1.75), "A", "S", "D", "F", "G", "H", "J", "K", "L", "Ç", "~", "]",
-                   ("+", 1.5), "Page Down"]),
+                   ("+", 1.75), "Page Up"]),
     _row(4.25, 0, [("Left Shift", 1.25), "\\", "Z", "X", "C", "V", "B", "N", "M", ",", ".", ";",
-                   ("/", 1.75), "Up Arrow", "End"]),
+                   ("/", 1.75), ("+", .25), "Up Arrow", ("+", .25), "Page Down"]),
     _row(5.25, 0, [("Left Control", 1.25), ("Left Windows", 1.25), ("Left Alt", 1.25), ("Space", 6.25),
                    "Right Alt", "Fn", "Right Control", ("+", .25), "Left Arrow", "Down Arrow", "Right Arrow"]),
 ]
+ARROW_DROP = 0.15  # o bloco das setas fica um pouco abaixo da fileira
+GEOMETRY = [[(k, x, y + (ARROW_DROP if k.endswith("Arrow") else 0), w, h) for k, x, y, w, h in r] for r in GEOMETRY]
 ROWS = [[k[0] for k in r] for r in GEOMETRY]
-SHORT = {"Escape": "Esc", "Delete": "Del", "Backspace": "Bksp", "Page Up": "PgUp", "Page Down": "PgDn",
-         "Caps Lock": "Caps", "Left Shift": "Shift", "Right Shift": "Shift", "Left Control": "Ctrl",
+SHORT = {"Escape": "Esc", "Insert": "Ins", "Delete": "Del", "Backspace": "Bksp", "Page Up": "PgUp",
+         "Page Down": "PgDn", "Caps Lock": "Caps", "Left Shift": "Shift", "Left Control": "Ctrl",
          "Right Control": "Ctrl", "Left Windows": "Win", "Left Alt": "Alt", "Right Alt": "Alt", "Up Arrow": "↑",
-         "Down Arrow": "↓", "Left Arrow": "←", "Right Arrow": "→"}
-
-
-SHORT.update({"Fn": "Fn", "Space": ""})
-# os 82 slots que acendem na captura, em ordem; ligados às teclas na ordem do desenho até calibrar
+         "Down Arrow": "↓", "Left Arrow": "←", "Right Arrow": "→", "Space": ""}
+# Os 82 slots que acendem na captura. O firmware usa uma grade de 21 colunas x 6 linhas, por coluna:
+# slot = 6 * coluna + linha. Cada linha da grade tem exatamente as teclas da fileira (13, 15, 14, 15, 15, 10);
+# o Enter ISO acende pela linha de baixo (a do Caps).
 ACTIVE_SLOTS = [0, 1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 24, 25, 26, 27, 28,
                 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 42, 43, 44, 45, 46, 48, 49, 50, 51, 52, 53, 54, 55, 56,
                 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 72, 73, 74, 75, 76, 78, 79, 81, 82, 83, 88, 89,
@@ -121,11 +125,23 @@ def layout_zone() -> Zone:
             keys.append(k[0] if k else "")
             geo.append(tuple(k[1:]) if k else None)
     labels = [SHORT.get(k, k) for k in keys]
-    return Zone("Teclado", len(keys), (len(GEOMETRY), cols), labels, keys, geo)
+    z = Zone("Teclado", len(keys), (len(GEOMETRY), cols), labels, keys, geo)
+    z.knobs = [(15.5, 0, 1, 1)]  # o knob (sem LED) acima do Ins, só no desenho
+    z.naming = "abnt"  # nomes pelas legendas ABNT2 (camadas: tecla pressionada -> LED pela posição)
+    return z
 
 
 def default_mapping() -> dict[str, int]:
-    return dict(zip([k for r in ROWS for k in r], ACTIVE_SLOTS))
+    """Tecla -> slot pela grade do firmware: em cada linha, as teclas da esquerda para a direita."""
+    rows = [list(r) for r in ROWS]
+    rows[2].remove("Enter")
+    rows[3].insert(rows[3].index("Page Up"), "Enter")
+    out = {}
+    for r, keys in enumerate(rows):
+        slots = sorted(n for n in ACTIVE_SLOTS if n % 6 == r)
+        assert len(slots) == len(keys), (r, len(slots), len(keys))
+        out.update(zip(keys, slots))
+    return out
 
 
 # ------------------------------------------------------------------- aparelho
@@ -159,6 +175,7 @@ class UcalTransport:
                     if not self.hid.set_feature(self.handle, r):
                         ok = False
                         break
+                    time.sleep(REPORT_GAP)  # o firmware perde relatórios colados um no outro
                 if ok:
                     return
                 log.warning("Ucal Pro: falha ao escrever o relatório 0x%02X (tentativa %d)", r[1], attempt)
@@ -171,7 +188,18 @@ class UcalTransport:
             self.handle = None
 
 
+def _quant(c: RGB) -> RGB:
+    """Arredonda em degraus de 8: diferenças invisíveis não viram uma transação USB a mais."""
+    return RGB(min(255, (c.r + 4) & ~7), min(255, (c.g + 4) & ~7), min(255, (c.b + 4) & ~7))
+
+
 class UcalProDevice(Device):
+    """Envio por uma thread própria: só o quadro mais recente, em ritmo fixo, uma transação por vez.
+
+    O motor de efeitos nunca espera o USB (a escrita de Feature Report bloqueia), quadros repetidos não saem
+    e, se o teclado cair, a thread reconecta com espera crescente sem travar o app.
+    """
+
     kind = "ucal"
 
     def __init__(self, transport, mapping: dict[str, int] | None = None) -> None:
@@ -182,8 +210,11 @@ class UcalProDevice(Device):
         # nome da tecla -> slot HID (calibrado pela pessoa); o mesmo dicionário da configuração, para salvar
         self.mapping = mapping if mapping is not None else {}
         self._zone = layout_zone()
-        self._last: dict[int, RGB] | None = None
-        self._last_at = 0.0
+        self._cv = threading.Condition()
+        self._want: dict[int, RGB] | None = None  # quadro mais recente ainda não enviado
+        self._sent: dict[int, RGB] | None = None  # último quadro que o teclado recebeu
+        self._stop = False
+        self._thread: threading.Thread | None = None
 
     @property
     def id(self) -> str:
@@ -200,10 +231,15 @@ class UcalProDevice(Device):
     def hardware_effects(self) -> list[HardwareEffect]:
         return [HardwareEffect("global", "Cor única (comando global do teclado)", 1, False, False, False)]
 
+    def _drop_pending(self) -> None:
+        with self._cv:
+            self._want = None
+            self._sent = None
+
     def apply_hardware_effect(self, effect_id, colors=None, speed=2, direction=1) -> None:
         if effect_id == "global":
+            self._drop_pending()  # um quadro de efeito na fila não pode sobrescrever a cor única
             self.io.send(build_global(self.t, (colors or [RGB(255, 255, 255)])[0]))
-            self._last = None
 
     def slots_for(self, colors: list[RGB]) -> dict[int, RGB]:
         """Cor de cada slot: a calibração da pessoa vale; o resto usa o mapa provisório."""
@@ -217,17 +253,70 @@ class UcalProDevice(Device):
         return out
 
     def send_slots(self, slots: dict[int, RGB]) -> None:
+        """Envio imediato (calibração); descarta o quadro pendente do efeito."""
+        self._drop_pending()
         self.io.send(build_individual(self.t, self.base, slots))
 
     def set_frame(self, frame: dict[int, list[RGB]]) -> None:
-        slots = self.slots_for(frame.get(0) or [])
-        now = time.monotonic()
-        if slots == self._last or (now - self._last_at < MIN_INTERVAL and self._last is not None):
-            return
-        self.send_slots(slots)
-        self._last, self._last_at = slots, now
+        slots = {n: _quant(c) for n, c in self.slots_for(frame.get(0) or []).items()}
+        with self._cv:
+            if slots == self._sent or slots == self._want:
+                return
+            self._want = slots
+            if self._thread is None or not self._thread.is_alive():
+                self._stop = False
+                self._thread = threading.Thread(target=self._run, name="ucal-tx", daemon=True)
+                self._thread.start()
+            self._cv.notify()
+
+    def _run(self) -> None:
+        backoff = 0.0
+        last = 0.0
+        while True:
+            with self._cv:
+                while not self._stop and (self._want is None or self._want == self._sent):
+                    self._cv.wait(1.0)
+                if self._stop:
+                    return
+            wait = MIN_INTERVAL - (time.monotonic() - last)
+            if wait > 0:  # ritmo fixo: no máximo uma transação a cada MIN_INTERVAL
+                time.sleep(wait)
+            with self._cv:
+                slots = self._want  # o mais recente (os intermediários foram descartados)
+                if slots is None or slots == self._sent:
+                    continue
+            try:
+                self.io.send(build_individual(self.t, self.base, slots))
+                with self._cv:
+                    self._sent = slots
+                    if self._want == slots:
+                        self._want = None
+                if backoff:
+                    log.info("Ucal Pro: conexão de volta")
+                backoff = 0.0
+            except (OSError, ValueError) as exc:
+                if not backoff:
+                    log.warning("Ucal Pro: %s; tentando de novo", exc)
+                self.io.close()
+                backoff = min(5.0, (backoff or 0.5) * 2)  # 1 s, 2 s, 4 s, 5 s...
+                time.sleep(backoff)
+            last = time.monotonic()
+
+    def flush(self, timeout: float = 2.0) -> None:
+        """Espera o quadro pendente sair (usado nos testes)."""
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            with self._cv:
+                if self._want is None:
+                    return
+            time.sleep(0.01)
 
     def close(self) -> None:
+        with self._cv:
+            self._stop = True
+            self._cv.notify()
+        if self._thread is not None:
+            self._thread.join(timeout=1.0)
         self.io.close()
 
 

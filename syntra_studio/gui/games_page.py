@@ -2,14 +2,15 @@
 
 from __future__ import annotations
 
+import unicodedata
 import zlib
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import QEasingCurve, QPropertyAnimation, QRectF, QSize, Qt, QVariantAnimation, Signal
+from PySide6.QtCore import QAbstractAnimation, QEasingCurve, QPropertyAnimation, QRectF, QSize, Qt, QVariantAnimation, Signal
 from PySide6.QtGui import (QColor, QFont, QKeySequence, QLinearGradient, QPainter, QPainterPath, QPen,
                            QPixmap, QShortcut)
-from PySide6.QtWidgets import (QAbstractButton, QFileDialog, QGridLayout, QHBoxLayout, QScrollArea, QSizePolicy,
+from PySide6.QtWidgets import (QAbstractButton, QFileDialog, QGridLayout, QHBoxLayout, QLineEdit, QScrollArea, QSizePolicy,
                                QVBoxLayout, QWidget)
 
 from ..color import RGB
@@ -20,6 +21,11 @@ from .widgets import ColorButton, KeyMap, ToggleSwitch, button, label
 
 if TYPE_CHECKING:
     from .app import MainWindow
+
+def _fold(text: str) -> str:
+    """Minúsculas e sem acento, para a busca achar "pokemon" em "Pokémon"."""
+    return "".join(ch for ch in unicodedata.normalize("NFD", text.lower()) if not unicodedata.combining(ch)).strip()
+
 
 PRESETS = [("WASD", ["W", "A", "S", "D"]),
            ("Setas", ["Up Arrow", "Down Arrow", "Left Arrow", "Right Arrow"]), ("Limpar", [])]
@@ -138,8 +144,9 @@ class GameCard(QAbstractButton):
         snap = self.page.snap
         live = snap.active == self.info.id or self.info.id in snap.running
         on = self.page.on.get(self.info.id, False)
-        if live or on:
-            text = "RODANDO" if live else "ATIVO"
+        inst = self.info.id in snap.installed
+        if live or on or inst:
+            text = "RODANDO" if live else "ATIVO" if on else "INSTALADO"
             f.setPixelSize(10)
             f.setWeight(QFont.Bold)
             g.setFont(f)
@@ -148,7 +155,7 @@ class GameCard(QAbstractButton):
             g.setPen(Qt.NoPen)
             g.setBrush(QColor(0, 0, 0, 160))
             g.drawRoundedRect(pill, 10, 10)
-            g.setBrush(QColor(p.ok if live else p.accent))
+            g.setBrush(QColor(p.ok if live else p.accent if on else "#9aa4b2"))
             g.drawEllipse(QRectF(pill.left() + 8, pill.center().y() - 3.5, 7, 7))
             g.setPen(QColor(255, 255, 255))
             g.drawText(pill.adjusted(18, 0, 0, 0), Qt.AlignVCenter | Qt.AlignLeft, text)
@@ -543,8 +550,10 @@ class GamesPage(QWidget):
     def __init__(self, win: "MainWindow") -> None:
         super().__init__()
         self.win = win
-        self.covers = Covers(win.manager.config.games.setdefault("covers", {}))
-        self.covers.loaded.connect(lambda _gid: [c.update() for c in self.cards])
+        self.covers = Covers(win.manager.config.games.setdefault("covers", {}),
+                             (round(CARD_W * OVERSCAN * 2), round(CARD_H * OVERSCAN * 2)))
+        # só o card daquela capa redesenha (antes eram todos, a cada capa que chegava)
+        self.covers.loaded.connect(lambda gid: [c.update() for c in self.cards if c.info.id == gid])
         self.snap = win.games.snapshot()
         self.on: dict[str, bool] = {}
         self.selected: str | None = None
@@ -563,6 +572,16 @@ class GamesPage(QWidget):
 
         gsec, gl = section("Jogos", "Clique num jogo para ver as opções dele. Nada aqui lê a memória do jogo nem "
                                     "injeta código: só APIs oficiais.")
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("Pesquisar jogo…")
+        self.search.setClearButtonEnabled(True)
+        self.search.setMaximumWidth(360)
+        self.search.textChanged.connect(lambda _t: self._relayout(force=True))
+        gl.addWidget(self.search)
+        self.empty = label("Nenhum jogo com esse nome.", "muted")
+        self.empty.setVisible(False)
+        gl.addWidget(self.empty)
+        self._order_key = None
         self.host = GridHost()
         self.host.setObjectName("clear")
         self.grid = QGridLayout(self.host)
@@ -600,10 +619,19 @@ class GamesPage(QWidget):
         self.refresh()
 
     # -- grade ----------------------------------------------------------------
+    def shown(self) -> list:
+        """Cards na ordem da grade: abertos, instalados e o resto (cada grupo na ordem de sempre), com a busca."""
+        q = _fold(self.search.text())
+        snap = self.snap
+        rank = {c.info.id: (0 if (c.info.id in snap.running or snap.active == c.info.id) else
+                            1 if c.info.id in snap.installed else 2, i) for i, c in enumerate(self.cards)}
+        return sorted((c for c in self.cards if not q or q in _fold(c.info.name) or q in c.info.id),
+                      key=lambda c: rank[c.info.id])
+
     def _row_of(self, gid: str | None) -> int | None:
         if gid is None or not self._cols:
             return None
-        i = next((n for n, c in enumerate(self.cards) if c.info.id == gid), None)
+        i = next((n for n, c in enumerate(self.shown()) if c.info.id == gid), None)
         return None if i is None else i // self._cols
 
     def _relayout(self, force: bool = False) -> None:
@@ -611,16 +639,22 @@ class GamesPage(QWidget):
         if cols == self._cols and not force:
             return
         self._cols = cols
+        shown = self.shown()
+        if self.selected and self.expander.content is not None and all(c.info.id != self.selected for c in shown):
+            self.close_detail()  # a busca escondeu o jogo aberto
         sel_row = self._row_of(self.selected if self.expander.content is not None else None)
         while self.grid.count():
             self.grid.takeAt(0)
-        for i, card in enumerate(self.cards):
+        for card in self.cards:
+            card.setVisible(card in shown)
+        self.empty.setVisible(not shown)
+        for i, card in enumerate(shown):
             r = i // cols
             grid_row = r + (1 if sel_row is not None and r > sel_row else 0)  # abre espaço abaixo da fileira
             self.grid.addWidget(card, grid_row, i % cols, Qt.AlignLeft | Qt.AlignTop)
         for c in range(cols + 1):  # sobra de largura vai para uma coluna vazia no fim
             self.grid.setColumnStretch(c, 1 if c == cols else 0)
-        last = (len(self.cards) - 1) // cols
+        last = max(0, len(shown) - 1) // cols
         exp_row = sel_row + 1 if sel_row is not None else last + 1 + (1 if sel_row is not None else 0)
         self.grid.addWidget(self.expander, exp_row, 0, 1, cols + 1)
         self.expander.setVisible(sel_row is not None)
@@ -677,6 +711,11 @@ class GamesPage(QWidget):
     def refresh(self, source=None) -> None:
         svc = self.win.games
         self.snap = svc.snapshot()
+        key = (frozenset(self.snap.running), frozenset(self.snap.installed), self.snap.active)
+        if key != self._order_key:
+            self._order_key = key
+            if self.expander.h.state() != QAbstractAnimation.Running:
+                self._relayout(force=True)
         self.on = {g.id: is_on(self.win, g) for g in GAMES}
         for c in self.cards:
             c.update()

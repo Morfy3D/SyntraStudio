@@ -18,7 +18,8 @@ a = Analysis(
     # Sensores/fans: LibreHardwareMonitorLib (.NET) em _internal/lhm
     binaries=native_bins + [(str(p), "lhm") for p in sorted((ROOT / "native" / "third_party" / "lhm").glob("*.dll"))],
     datas=[(str(ROOT / "syntra_studio" / "assets"), "syntra_studio/assets"),
-           (str(ROOT / "syntra_studio" / "devices" / "ucal_pro.json"), "syntra_studio/devices")],
+           (str(ROOT / "syntra_studio" / "devices" / "ucal_pro.json"), "syntra_studio/devices"),
+           (str(ROOT / "syntra_studio" / "devices" / "corsair_detectors.json"), "syntra_studio/devices")],
     hiddenimports=["clr", "pythonnet", "clr_loader"],
     excludes=["tkinter", "PySide6.QtWebEngineCore", "PySide6.QtWebEngineWidgets", "PySide6.Qt3DCore",
               "PySide6.QtQuick", "PySide6.QtQml", "PySide6.QtPdf"],
@@ -32,6 +33,7 @@ exe = EXE(
     exclude_binaries=True,
     name="SyntraStudio",
     console=False,
+    uac_admin=True,  # sempre como administrador (RAM, placa-mãe e fans precisam; o Windows pede ao abrir)
     icon=str(ROOT / "packaging" / "windows" / "icon.ico"),
     version=str(ROOT / "build" / "version_info.txt") if (ROOT / "build" / "version_info.txt").exists() else None,
 )

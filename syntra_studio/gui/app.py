@@ -141,6 +141,18 @@ class ConflictBar(QFrame):
         self.found: list = []
         self.hide()
 
+    def need_restart(self, text: str) -> None:
+        """Aviso com botão para reabrir o app (ex.: o OpenRGB precisa soltar os aparelhos Corsair)."""
+        if self.found == "restart":
+            return
+        self.found = "restart"
+        self.text.setText(f"⚠ {text}")
+        b = button("Reiniciar o Syntra", "primary")
+        b.clicked.connect(self.win.restart_app)
+        self.lay.addWidget(b)
+        self.buttons.append(b)
+        self.show()
+
     def update_found(self, found: list) -> None:
         if [n for n, _ in found] == [n for n, _ in self.found]:
             return
@@ -264,6 +276,8 @@ class MainWindow(QMainWindow):
         right.setSpacing(0)
         self.conflict_bar = ConflictBar(self)
         right.addWidget(self.conflict_bar)
+        self.restart_bar = ConflictBar(self)
+        right.addWidget(self.restart_bar)
         self.stack = QStackedWidget()
         right.addWidget(self.stack, 1)
         body.addLayout(right, 1)
@@ -306,6 +320,10 @@ class MainWindow(QMainWindow):
             pass
         self._setup_tray()
         self.go("all")
+        from .. import autostart
+
+        if autostart.always_admin():  # chave Run do instalador/versões antigas -> tarefa elevada
+            self.worker.submit(autostart.migrate, lambda *_: None)
 
     # ============================================================ estrutura
     def _build_sidebar(self) -> QFrame:
@@ -636,6 +654,9 @@ class MainWindow(QMainWindow):
         if self.current.startswith("dev:"):
             self.go(self.current)  # recria com o objeto novo (ou volta para Todos se sumiu)
         self._update_status()
+        if getattr(self.manager, "corsair_conflict", False):
+            self.restart_bar.need_restart("Os aparelhos Corsair ainda estão abertos pelo núcleo do OpenRGB e ele briga "
+                                          "com o iCUE (as fans não acendem). Reinicie o Syntra para o iCUE assumir.")
         if self._rescan_again is not None:
             again, self._rescan_again = self._rescan_again, None
             self.scan(rescan=again)
@@ -920,10 +941,26 @@ class MainWindow(QMainWindow):
         self._update_status()
         self._watch_games()
         self._watch_conflicts()
+        self._watch_icue()
         if self.stack.currentWidget() is self.settings_page:
             self.settings_page.refresh()
         elif self.stack.currentWidget() is self.games_page:
             self.games_page.refresh()
+
+    def _watch_icue(self) -> None:
+        """A cada 5 s: se o iCUE abriu (ou reabriu) e os aparelhos dele não estão na lista, procura de novo."""
+        if not getattr(self.manager.config, "icue_enabled", False) or self.scanning:
+            return
+        self._icue_tick = (getattr(self, "_icue_tick", 0) + 1) % 5
+        if self._icue_tick:
+            return
+        from ..games import running_processes
+
+        up = "icue.exe" in running_processes()
+        was, self._icue_up = getattr(self, "_icue_up", up), up
+        if up and not was and not any(getattr(d, "kind", "") == "icue" for d in self.devices):
+            log.info("iCUE abriu: procurando os aparelhos Corsair")
+            QTimer.singleShot(4000, self.scan)  # dá tempo do iCUE ligar o SDK
 
     def _watch_conflicts(self, force: bool = False) -> None:
         """A cada 3 s, vê se iCUE, Synapse e afins estão abertos."""
@@ -973,6 +1010,22 @@ class MainWindow(QMainWindow):
         self.showMaximized()
         self.activateWindow()
         self.raise_()
+
+    def restart_app(self) -> None:
+        """Fecha e abre de novo (com a mesma elevação), esperando esta instância sair."""
+        import subprocess
+        import sys
+
+        exe = sys.executable.replace("'", "''")
+        extra = "" if getattr(sys, "frozen", False) else " -ArgumentList '-m','syntra_studio'"
+        cmd = f"Start-Sleep -Seconds 3; Start-Process -FilePath '{exe}'{extra}"
+        try:
+            subprocess.Popen(["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", cmd],
+                             creationflags=0x08000000)
+        except OSError as exc:
+            self.toast(f"Não foi possível reiniciar: {exc}", "error")
+            return
+        self.quit()
 
     def quit(self) -> None:
         self._quitting = True

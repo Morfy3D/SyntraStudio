@@ -54,15 +54,17 @@ Name: "{autoprograms}\Syntra Studio"; Filename: "{app}\SyntraStudio.exe"
 Name: "{autodesktop}\Syntra Studio"; Filename: "{app}\SyntraStudio.exe"; Tasks: desktopicon
 
 [Registry]
-; nome antigo (até a 0.5.4) da inicialização com o Windows
+; nome antigo (até a 0.5.4) da inicialização com o Windows. A chave "SyntraStudio" é só um pedido: o app
+; (que sempre abre como administrador) troca por uma tarefa agendada com privilégio elevado na primeira abertura
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueName: "PrismaRGB"; Flags: deletevalue
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "SyntraStudio"; ValueData: """{app}\SyntraStudio.exe"" --minimized"; Tasks: autostart; Flags: uninsdeletevalue
 
 [Run]
 ; instalação normal: oferece abrir no final
-Filename: "{app}\SyntraStudio.exe"; Description: "{cm:LaunchProgram,Syntra Studio}"; Flags: nowait postinstall skipifsilent
+; shellexec: o app pede administrador (sem isso o Windows recusa abrir com o erro 740)
+Filename: "{app}\SyntraStudio.exe"; Description: "{cm:LaunchProgram,Syntra Studio}"; Flags: nowait postinstall skipifsilent shellexec
 ; atualização silenciosa (vinda do próprio app): reabre sozinho
-Filename: "{app}\SyntraStudio.exe"; Flags: nowait; Check: WizardSilent
+Filename: "{app}\SyntraStudio.exe"; Flags: nowait shellexec; Check: WizardSilent
 
 [Code]
 { Baixa o instalador oficial do PawnIO (github.com/namazso/PawnIO.Setup) e o abre.

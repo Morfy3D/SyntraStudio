@@ -72,9 +72,12 @@ def download() -> Path:
 
 
 # --------------------------------------------------------------- estruturas C
+class _Version(ctypes.Structure):
+    _fields_ = [("major", ctypes.c_int), ("minor", ctypes.c_int), ("patch", ctypes.c_int)]
+
+
 class _Details(ctypes.Structure):
-    _fields_ = [("clientVersion", ctypes.c_char * S), ("serverVersion", ctypes.c_char * S),
-                ("serverHostVersion", ctypes.c_char * S)]
+    _fields_ = [("clientVersion", _Version), ("serverVersion", _Version), ("serverHostVersion", _Version)]
 
 
 class _StateChanged(ctypes.Structure):
@@ -115,43 +118,135 @@ class _Property(ctypes.Structure):
 _HANDLER = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.POINTER(_StateChanged))
 
 
-class ICueSession:
-    """Conexão com o iCUE (uma por processo)."""
+CE_SUCCESS, CE_NOT_CONNECTED, CE_NO_CONTROL, CE_INVALID_ARGS = 0, 1, 2, 4
+ERRORS = {0: "ok", 1: "sem conexão com o iCUE", 2: "sem controle da luz", 3: "protocolo incompatível",
+          4: "argumentos inválidos", 5: "operação inválida", 6: "aparelho não encontrado", 7: "não permitido"}
+STATES = {0: "inválido", 1: "fechado", 2: "conectando", 3: "tempo esgotado", 4: "conexão recusada",
+          5: "conexão perdida", 6: "conectado"}
+CAL_EXCLUSIVE_LIGHTING = 1
 
-    def __init__(self) -> None:
-        self.dll = ctypes.CDLL(str(dll_path()))
+
+class ICueSession:
+    """Conexão com o iCUE (uma por processo). Depois de conectado nenhuma chamada levanta exceção:
+    cada erro do SDK vai para o log com o nome da função e o código."""
+
+    def __init__(self, dll=None) -> None:
+        self.dll = dll if dll is not None else ctypes.CDLL(str(dll_path()))
+        self._declare()
         self.state = 0
+        self.generation = 0  # +1 a cada (re)conexão: os aparelhos pedem o controle de novo
         self.lock = threading.Lock()
+        self._seen: dict[tuple[str, int], int] = {}
+        self._reconnecting = False
+        self._last_try = 0.0
         self._cb = _HANDLER(self._on_state)  # guardado: o iCUE chama de volta depois
-        err = self.dll.CorsairConnect(self._cb, None)
+        self._connect()
+
+    def _declare(self) -> None:
+        """Tipos de cada função (sem isso o ctypes adivinha e ponteiros podem ser cortados)."""
+        sig = {"CorsairConnect": [_HANDLER, ctypes.c_void_p],
+               "CorsairGetDevices": [ctypes.POINTER(_Filter), ctypes.c_int, ctypes.POINTER(_DeviceInfo),
+                                     ctypes.POINTER(ctypes.c_int)],
+               "CorsairGetLedPositions": [ctypes.c_char_p, ctypes.c_int, ctypes.POINTER(_LedPosition),
+                                          ctypes.POINTER(ctypes.c_int)],
+               "CorsairSetLedColors": [ctypes.c_char_p, ctypes.c_int, ctypes.POINTER(_LedColor)],
+               "CorsairRequestControl": [ctypes.c_char_p, ctypes.c_int],
+               "CorsairReadDeviceProperty": [ctypes.c_char_p, ctypes.c_int, ctypes.c_uint,
+                                             ctypes.POINTER(_Property)],
+               "CorsairFreeProperty": [ctypes.POINTER(_Property)]}
+        for name, args in sig.items():
+            fn = getattr(self.dll, name, None)
+            if fn is not None:
+                fn.argtypes, fn.restype = args, ctypes.c_int
+
+    def check(self, func: str, err: int) -> int:
+        """Registra o erro de uma chamada (o 1º de cada tipo e depois a cada 200, para não lotar o log)."""
+        if err:
+            k = (func, int(err))
+            n = self._seen[k] = self._seen.get(k, 0) + 1
+            if n == 1 or n % 200 == 0:
+                log.warning("iCUE %s: erro %d (%s)%s", func, err, ERRORS.get(err, "?"), f" x{n}" if n > 1 else "")
+        return err
+
+    def _connect(self) -> None:
+        err = self.check("CorsairConnect", self.dll.CorsairConnect(self._cb, None))
         if err != 0:
-            raise RuntimeError(f"iCUE recusou a conexão (erro {err})")
+            raise RuntimeError(f"iCUE recusou a conexão (erro {err}: {ERRORS.get(err, '?')})")
         t0 = time.monotonic()
         while self.state != CSS_CONNECTED and time.monotonic() - t0 < 5:
             time.sleep(0.05)
         if self.state != CSS_CONNECTED:
+            try:
+                self.dll.CorsairDisconnect()  # não deixa uma conexão pela metade para a próxima tentativa
+            except Exception:
+                pass
             raise RuntimeError("o iCUE não respondeu: abra o iCUE e ligue 'Habilitar SDK' nas configurações dele")
 
     def _on_state(self, _ctx, ev) -> None:
-        self.state = ev.contents.state
+        st = ev.contents.state
+        if st != self.state:
+            log.info("iCUE: %s", STATES.get(st, st))
+            if st == CSS_CONNECTED:
+                self.generation += 1
+        self.state = st
+
+    @property
+    def connected(self) -> bool:
+        return self.state == CSS_CONNECTED
+
+    def maybe_reconnect(self) -> None:
+        """iCUE fechou ou reiniciou: tenta de novo em segundo plano, no máximo a cada 5 s."""
+        if self.connected or self._reconnecting or time.monotonic() - self._last_try < 5:
+            return
+        self._reconnecting, self._last_try = True, time.monotonic()
+
+        def job():
+            try:
+                with self.lock:
+                    try:
+                        self.dll.CorsairDisconnect()
+                    except Exception:
+                        pass
+                self._connect()
+            except Exception as exc:
+                log.info("iCUE ainda indisponível: %s", exc)
+            finally:
+                self._reconnecting = False
+
+        threading.Thread(target=job, name="icue-reconnect", daemon=True).start()
+
+    def request_control(self, device_id: bytes) -> int:
+        with self.lock:
+            return self.check("CorsairRequestControl",
+                              self.dll.CorsairRequestControl(device_id, CAL_EXCLUSIVE_LIGHTING))
 
     def devices(self) -> list["ICueDevice"]:
         arr = (_DeviceInfo * 64)()
         n = ctypes.c_int(0)
         flt = _Filter(-1)
-        if self.dll.CorsairGetDevices(ctypes.byref(flt), 64, arr, ctypes.byref(n)) != 0:
+        with self.lock:
+            err = self.check("CorsairGetDevices",
+                             self.dll.CorsairGetDevices(ctypes.byref(flt), 64, arr, ctypes.byref(n)))
+        if err != 0:
             return []
         out = []
         log.info("iCUE SDK informou: %s", [(i.model.decode("utf-8", "ignore"), hex(i.type), i.ledCount,
                                              f"{i.channelCount} canais") for i in arr[: n.value]])
         for info in arr[: n.value]:
             # placa-mãe e placa de vídeo ficam com o OpenRGB (no iCUE são plugins de terceiros: viraria duplicata)
-            if info.ledCount <= 0 or info.type in (0x200, 0x400):  # placa-mãe e GPU
+            if info.ledCount <= 0 or info.type in (0x200, 0x400):
                 continue
             pos = (_LedPosition * max(1, info.ledCount))()
             m = ctypes.c_int(0)
-            self.dll.CorsairGetLedPositions(info.id, info.ledCount, pos, ctypes.byref(m))
+            with self.lock:
+                self.check("CorsairGetLedPositions",
+                           self.dll.CorsairGetLedPositions(info.id, info.ledCount, pos, ctypes.byref(m)))
             leds = [(p.id, p.cx, p.cy) for p in pos[: m.value]]
+            groups: dict[int, list[int]] = {}
+            for p in leds:
+                groups.setdefault(p[0] >> 16, []).append(p[0] & 0xFFFF)
+            log.info("%s: LEDs por grupo %s", info.model.decode("utf-8", "ignore"),
+                     {g: f"{len(v)} ({min(v)}-{max(v)})" for g, v in sorted(groups.items())})
             channels = [self._channel(info.id, c) for c in range(max(0, info.channelCount))]
             out.append(ICueDevice(self, info, leds, channels))
         return out
@@ -159,7 +254,10 @@ class ICueSession:
     def _int_array(self, device_id: bytes, prop: int, index: int) -> list[int] | None:
         p = _Property()
         try:
-            if self.dll.CorsairReadDeviceProperty(device_id, prop, ctypes.c_uint(index), ctypes.byref(p)) != 0:
+            with self.lock:
+                err = self.dll.CorsairReadDeviceProperty(device_id, prop, index, ctypes.byref(p))
+            if err != 0:
+                log.debug("iCUE propriedade %d do canal %d: erro %d", prop, index, err)
                 return None
             if p.type != CT_INT32_ARRAY or not p.value.array.items:
                 return None
@@ -180,16 +278,17 @@ class ICueSession:
         types = self._int_array(device_id, CDPI_DEVICE_TYPES, index) or []
         return [(n, types[i] if i < len(types) else 0) for i, n in enumerate(leds) if n > 0]
 
-    def set_colors(self, device_id: bytes, ids: list[int], colors: list[RGB]) -> None:
+    def set_colors(self, device_id: bytes, ids: list[int], colors: list[RGB]) -> int:
+        """Envia as cores; devolve o código do SDK (0 = ok)."""
         n = min(len(ids), len(colors))
-        arr = (_LedColor * max(1, n))()
+        if n == 0:
+            return 0
+        arr = (_LedColor * n)()
         for i in range(n):
             c = colors[i]
             arr[i] = _LedColor(ids[i], c.r, c.g, c.b, 255)
         with self.lock:
-            err = self.dll.CorsairSetLedColors(device_id, n, arr)
-        if err != 0:
-            raise OSError(f"iCUE recusou as cores (erro {err})")
+            return self.check("CorsairSetLedColors", self.dll.CorsairSetLedColors(device_id, n, arr))
 
     def close(self) -> None:
         try:
@@ -300,7 +399,8 @@ class ICueDevice(Device):
             log.info("%s: canais do iCUE %s", name, channels)
         self._names = [n for n, _ids in parts]
         self._base = [ids for _n, ids in parts]  # na ordem em que o iCUE entrega
-        self._all = [p[0] for p in leds]  # todos os LEDs, como era antes da divisão (reserva se o iCUE recusar)
+        self._gen = -1
+        self._bad: set[int] = set()
         self.order = list(range(len(parts)))
         self._apply()
         log.info("%s: %s", name, ", ".join(f"{n}={len(ids)}" for n, ids in parts))
@@ -335,13 +435,18 @@ class ICueDevice(Device):
         return self._zones
 
     def on_software_mode(self) -> None:
-        # controle exclusivo da luz: sem isso o perfil do iCUE se mistura com as cores do Syntra
-        try:
-            self.session.dll.CorsairRequestControl(self.device_id, 1)
-        except Exception as exc:
-            log.debug("controle exclusivo do iCUE indisponível: %s", exc)
+        self._gen = -1  # pede o controle exclusivo no próximo quadro
 
     def set_frame(self, frame: dict[int, list[RGB]]) -> None:
+        """Nunca levanta exceção (o motor largaria o aparelho de vez): os erros vão para o log."""
+        s = self.session
+        if not s.connected:
+            s.maybe_reconnect()
+            return
+        if self._gen != s.generation:
+            # controle exclusivo da luz: sem isso o perfil do iCUE se mistura com as cores do Syntra
+            s.request_control(self.device_id)
+            self._gen = s.generation
         ids: list[int] = []
         colors: list[RGB] = []
         for zi, zids in enumerate(self.zone_ids):
@@ -349,28 +454,21 @@ class ICueDevice(Device):
             n = min(len(zids), len(cs))
             ids += zids[:n]
             colors += cs[:n]
-        try:
-            self.session.set_colors(self.device_id, ids, colors)
-        except OSError as exc:
-            # um id recusado derruba o lote inteiro: manda zona por zona para as outras continuarem acendendo
-            if not getattr(self, "_warned", False):
-                log.warning("%s: %s; enviando por zona", self.name, exc)
-                self._warned = True
+        if self._bad:
+            keep = [i for i, x in enumerate(ids) if x not in self._bad]
+            ids, colors = [ids[i] for i in keep], [colors[i] for i in keep]
+        err = s.set_colors(self.device_id, ids, colors)
+        if err in (CE_NOT_CONNECTED, CE_NO_CONTROL):
+            self._gen = -1  # perdeu a conexão ou o controle: pede de novo no próximo quadro
+        elif err == CE_INVALID_ARGS:
+            # um LED recusado derruba o lote inteiro: acha quais são e tira só eles
             for zi, zids in enumerate(self.zone_ids):
-                cs = frame.get(zi) or []
-                n = min(len(zids), len(cs))
-                try:
-                    self.session.set_colors(self.device_id, zids[:n], cs[:n])
-                except OSError:
-                    break
-            else:
-                return
-            # nem por zona: manda para todos os LEDs na ordem do iCUE, como antes da divisão em fans
-            flat = [c for zi in range(len(self.zone_ids)) for c in (frame.get(zi) or [])]
-            try:
-                self.session.set_colors(self.device_id, self._all[:len(flat)], flat[:len(self._all)])
-            except OSError as exc2:
-                log.warning("%s: iCUE recusou também o envio geral: %s", self.name, exc2)
+                cs = (frame.get(zi) or [])[:len(zids)]
+                if cs and s.set_colors(self.device_id, zids[:len(cs)], cs) == CE_INVALID_ARGS:
+                    for x, c in zip(zids, cs):
+                        if s.set_colors(self.device_id, [x], [c]) == CE_INVALID_ARGS:
+                            self._bad.add(x)
+            log.warning("%s: LEDs recusados pelo iCUE: %s", self.name, sorted(self._bad)[:20])
 
 
 _session: ICueSession | None = None
@@ -382,12 +480,19 @@ def scan() -> list[ICueDevice]:
     if not available():
         return []
     try:
+        from ..games import running_processes
+
+        procs = running_processes()
+        if procs and "icue.exe" not in procs:
+            log.info("iCUE fechado: aparelhos Corsair pelo iCUE ficam para quando ele abrir")
+            return []
         if _session is None:
             _session = ICueSession()
+        elif not _session.connected:
+            _session._connect()  # o iCUE foi reaberto: mesma sessão, conecta de novo
         return _session.devices()
     except Exception as exc:
         log.warning("iCUE SDK indisponível: %s", exc)
-        _session = None
         return []
 
 

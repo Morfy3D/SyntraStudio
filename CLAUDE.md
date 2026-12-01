@@ -47,6 +47,12 @@ Feche o Razer Synapse e o software da Nollie antes de testar (disputam o USB).
 - No PowerShell 5.1, não redirecionar a saída do build com `2>&1`: com `$ErrorActionPreference = "Stop"`, os avisos do pip viram erro.
 - Modo demonstração removido a pedido do usuário (27/11/2026).
 - O teste de integração do núcleo usa só os dispositivos "Debug …": antes ele mandava cores para o primeiro teclado real.
+- **iCUE + OpenRGB**: se o núcleo abrir o Commander Core, o keepalive dele briga com o iCUE e as fans não acendem pelo SDK. `write_openrgb_settings(corsair_off=True)` desliga a lista completa `devices/corsair_detectors.json` antes do núcleo iniciar; se o núcleo já abriu um Corsair na sessão, o app mostra "Reiniciar o Syntra".
+- `ICueDevice.set_frame` e `UcalProDevice.set_frame` nunca levantam exceção: o motor larga de vez um aparelho que levanta erro.
+- Ucal Pro: grade do firmware 21x6 por coluna (slot = 6*coluna + linha); envio por thread própria, só o quadro mais novo, no máximo a cada 0,3 s.
+- Capas dos jogos: carregadas e reduzidas fora da thread da interface (na hora de desenhar travavam a animação dos cards). Fora da Steam, a arte vem do catálogo público da Microsoft Store (`covers.MS_APPS`).
+- **Sempre administrador** (0.6.0): `uac_admin=True` no spec. O instalador abre o app com `shellexec` (sem isso, erro 740). A chave Run não abre app elevado: o instalador grava um pedido nela e o app troca por tarefa agendada `/RL HIGHEST` (`autostart.migrate`).
+- Camadas do teclado (`layers.py`): teclas lidas por GetAsyncKeyState e casadas pela posição física (scan code), porque os nomes do OpenRGB seguem o teclado americano e os do Ucal as legendas ABNT2 (`zone.naming = "abnt"`).
 
 ## Ideias pendentes
 

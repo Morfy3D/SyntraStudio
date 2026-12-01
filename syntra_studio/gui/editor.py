@@ -6,6 +6,7 @@ cada saída com efeito próprio; muda só o alvo (``Target``).
 
 from __future__ import annotations
 
+import time
 from typing import TYPE_CHECKING, Callable
 
 from PySide6.QtCore import Qt
@@ -14,6 +15,7 @@ from PySide6.QtWidgets import QComboBox, QGridLayout, QHBoxLayout, QSlider, QWid
 from ..color import RGB
 from ..devices.base import Device
 from ..effects import EFFECTS_BY_ID, EffectState, render
+from ..layers import apply_layers, key_input, parse_layers
 from .widgets import ChipGroup, ColorButton, label
 
 if TYPE_CHECKING:
@@ -89,6 +91,14 @@ def preview_frame(settings, device: Device, t: float, state: EffectState, canvas
                                         max(0.12, settings.brightness))
                 continue
             out[zi] = render(eff, zi, z, t, colors, settings.speed, max(0.12, settings.brightness), custom, state)
+    lay = parse_layers(getattr(settings, "layers", None)) if not info["hw"] else []
+    if lay:  # a prévia mostra as camadas também (a tecla acende na tela enquanto você digita)
+        inp = key_input()
+        now = time.monotonic()
+        inp.poll(now)
+        for zi, z in enumerate(device.zones):
+            if z.matrix and zi in out:
+                out[zi] = apply_layers(z, out[zi], lay, now, inp)
     return out
 
 

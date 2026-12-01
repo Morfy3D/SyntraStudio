@@ -83,7 +83,7 @@ def _(p):
 @_icon("power")
 def _(p):
     p.moveTo(12, 3); p.lineTo(12, 12)
-    p.arcMoveTo(QRectF(4, 5, 16, 16), 60); p.arcTo(QRectF(4, 5, 16, 16), 60, 240)
+    p.arcMoveTo(QRectF(4, 5, 16, 16), 60); p.arcTo(QRectF(4, 5, 16, 16), 60, -300)  # abertura em cima
 
 
 @_icon("plus")
@@ -1080,7 +1080,7 @@ class KeyMap(QWidget, ThemedWidget):
         g.setFont(f)
         radius = max(3.0, s * 0.16)
         for i, rect in self._cells():
-            if labels and i < len(labels) and not labels[i]:
+            if self._empty(i):
                 continue
             c = self.colors[i] if i < len(self.colors) else None
             lit = c is not None and c.r + c.g + c.b > 12
@@ -1104,10 +1104,29 @@ class KeyMap(QWidget, ThemedWidget):
             if labels and i < len(labels) and rect.width() > 16:
                 g.setPen(readable_on(base) if lit else QColor(p.muted))
                 g.drawText(rect, Qt.AlignCenter, labels[i])
+        if self._units():  # peças sem LED do desenho (ex.: o knob do Ucal Pro)
+            uw, _uh = self._units()
+            u = self._unit()
+            x0 = (self.width() - uw * u) / 2
+            for x, y, w, h in getattr(self.zone, "knobs", []):
+                r = QRectF(x0 + x * u + 2 + w * u * 0.08, 4 + y * u + h * u * 0.04, w * u * 0.84 - 4, h * u * 0.84 - 4)
+                g.setPen(QPen(QColor(p.line), 1))
+                g.setBrush(QColor(p.raised).darker(130))
+                g.drawEllipse(r)
+                g.setPen(QPen(QColor(p.muted), 2))
+                c = r.center()
+                g.drawLine(c, QPointF(c.x(), r.top() + r.height() * 0.22))
         g.end()
 
+    def _empty(self, i: int) -> bool:
+        """Célula sem tecla. Com desenho físico vale o nome (a barra de espaço não tem legenda)."""
+        if self.zone.geometry:
+            return i >= len(self.zone.geometry) or self.zone.geometry[i] is None
+        labels = self.zone.labels
+        return bool(labels) and i < len(labels) and not labels[i]
+
     def _hit(self, pos) -> int | None:
-        return next((i for i, r in self._cells() if r.contains(pos)), None)
+        return next((i for i, r in self._cells() if r.contains(pos) and not self._empty(i)), None)
 
     def _tip(self, i: int | None) -> None:
         keys = self.zone.keys

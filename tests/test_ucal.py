@@ -69,7 +69,7 @@ def test_device_sends_only_calibrated_keys_and_serializes(t):
     colors = [RGB(0, 0, 0)] * z.led_count
     colors[z.keys.index("W")] = RGB(255, 0, 0)
     s = d.slots_for(colors)
-    assert s[7] == RGB(255, 0, 0) and len(s) == 80  # calibradas valem, o resto pelo mapa provisório
+    assert s[7] == RGB(255, 0, 0) and len(s) == 81  # calibradas valem, o resto pelo mapa provisório
     threads = [threading.Thread(target=d.send_slots, args=({1: RGB(1, 2, 3)},)) for _ in range(8)]
     for th in threads:
         th.start()
@@ -120,3 +120,52 @@ def test_mapping_and_option_persist(tmp_path):
     c.save(tmp_path / "c.json")
     back = Config.load(tmp_path / "c.json")
     assert back.ucal_enabled and back.ucal_map == {"Escape": 0, "W": 7}
+
+
+def test_frames_go_through_one_paced_queue_with_only_the_latest(monkeypatch):
+    monkeypatch.setattr(ucal, "MIN_INTERVAL", 0.05)
+    io = FakeIO()
+    d = ucal.UcalProDevice(io, {})
+    n = d.zones[0].led_count
+    for v in range(0, 200, 8):  # 25 quadros de uma vez: o teclado recebe poucos, sempre o mais novo
+        d.set_frame({0: [RGB(v, 0, 0)] * n})
+    d.flush()
+    first = len(io.sent)
+    assert 3 <= first < 25 * 3
+    d.set_frame({0: [RGB(192, 0, 0)] * n})  # igual ao último enviado: não sai de novo
+    d.set_frame({0: [RGB(193, 1, 0)] * n})  # diferença invisível (arredonda igual): também não
+    d.flush()
+    assert len(io.sent) == first
+    d.close()
+
+
+def test_queue_survives_disconnect(monkeypatch):
+    monkeypatch.setattr(ucal, "MIN_INTERVAL", 0.01)
+
+    class Flaky(FakeIO):
+        fails = 1
+
+        def send(self, reports):
+            if self.fails:
+                self.fails -= 1
+                raise OSError("desconectado")
+            super().send(reports)
+
+    io = Flaky()
+    d = ucal.UcalProDevice(io, {})
+    d.set_frame({0: [RGB(0, 0, 255)] * d.zones[0].led_count})  # não levanta no motor
+    d.flush(timeout=3)
+    assert io.sent[-3:] == [0x84, 0x04, 0x06]
+    d.close()
+
+
+def test_layout_matches_k673_abnt2_and_firmware_grid():
+    m = ucal.default_mapping()
+    assert len(set(m.values())) == 82 and set(m.values()) == set(ucal.ACTIVE_SLOTS)
+    # grade do firmware por coluna (slot = 6 * coluna + linha): Esc 0, F1 na coluna 2, Enter ISO na linha do Caps
+    assert (m["Escape"], m["F1"], m["Enter"], m["Insert"], m["Space"], m["Right Arrow"]) == (0, 12, 81, 91, 35, 95)
+    z = ucal.layout_zone()
+    geo = dict(zip(z.keys, z.geometry))
+    assert geo["Insert"][0] == geo["Delete"][0] == geo["Page Up"][0] == geo["Page Down"][0] == 15.5
+    assert geo["F1"][0] == 2 and geo["Enter"][3] == 2 and geo["Space"][2] == 6.25
+    assert "End" not in z.keys and "Home" not in z.keys
