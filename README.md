@@ -30,6 +30,8 @@ Não é necessário instalar, abrir ou manter o OpenRGB separadamente. A interfa
 
 > **Plataforma principal: Windows 10/11 (64 bits).** O suporte efetivo depende dos controladores e recursos disponibilizados por cada dispositivo.
 
+A versão do aplicativo registrada em `syntra_studio/__init__.py` é **0.6.0**.
+
 ## Funcionalidades
 
 ### Iluminação RGB
@@ -56,6 +58,22 @@ Não é necessário instalar, abrir ou manter o OpenRGB separadamente. A interfa
 | Onda de cor | Movimento entre duas cores |
 | Starlight | Pontos de luz animados |
 | Canvas | Iluminação controlada pelo Canvas |
+
+### Integrações adicionais de hardware
+
+Além dos controladores carregados pelo OpenRGB embarcado, o código atual inclui integrações específicas:
+
+- **Redragon Ucal Pro (USB HID, VID:PID 258A:010C):** integração direta pelo HID do Windows, com layout de teclado e tela de calibração para associar os slots físicos às teclas. O layout documentado do Ucal Pro K673 possui 82 LEDs endereçáveis; o knob não tem LED.
+- **Corsair via iCUE SDK v4:** os dispositivos Corsair podem ser controlados pelo SDK oficial da Corsair. É necessário manter o iCUE aberto e habilitar a opção **Enable SDK** nas configurações do iCUE. O Syntra não distribui a DLL do SDK: ela é obtida da fonte oficial e guardada na pasta de configuração do usuário. Sem iCUE/SDK disponível, essa integração não detecta os dispositivos.
+
+### Camadas reativas de teclado
+
+Em teclados com matriz e mapeamento de teclas disponível, o aplicativo permite sobrepor efeitos de reação à iluminação base:
+
+- **Tecla acende ao pressionar** (`reactive`).
+- **Onda ao pressionar** (`ripple`).
+
+A leitura é feita no próprio Windows para identificar o estado de pressionamento e produzir os quadros de iluminação. O módulo não armazena texto digitado nem mantém histórico de teclas; usa o instante de pressionamento para desenhar o efeito.
 
 ### Canvas
 
