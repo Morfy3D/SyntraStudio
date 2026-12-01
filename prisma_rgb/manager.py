@@ -125,7 +125,7 @@ class Manager:
             if corsair:
                 # o iCUE é quem fala com os aparelhos Corsair: tira as cópias que o OpenRGB achou
                 self.devices = [d for d in self.devices if "corsair" not in d.name.lower()] + corsair
-                log.info("iCUE: %s", [f"{d.name} ({d.zones[0].led_count} LEDs)" for d in corsair])
+                log.info("iCUE: %s", [f"{d.name} ({sum(z.led_count for z in d.zones)} LEDs)" for d in corsair])
         return self.devices
 
     def _saved_zones(self, dev: openrgb.OpenRGBDevice) -> list[int] | None:

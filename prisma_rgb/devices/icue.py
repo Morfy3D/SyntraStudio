@@ -131,8 +131,8 @@ class ICueSession:
             pos = (_LedPosition * max(1, info.ledCount))()
             m = ctypes.c_int(0)
             self.dll.CorsairGetLedPositions(info.id, info.ledCount, pos, ctypes.byref(m))
-            leds = sorted(pos[: m.value], key=lambda p: (round(p.cy, 1), p.cx))
-            out.append(ICueDevice(self, info, [p.id for p in leds]))
+            leds = [(p.id, p.cx, p.cy) for p in pos[: m.value]]
+            out.append(ICueDevice(self, info, leds))
         return out
 
     def set_colors(self, device_id: bytes, ids: list[int], colors: list[RGB]) -> None:
@@ -158,17 +158,83 @@ class _NoTransport:
         pass
 
 
+MODULE_SIZES = (12, 11, 10, 6, 8)  # LEDs por pente: Dominator Platinum 12, Titanium 11, Vengeance Pro 10, RS 6
+
+
+def _clusters(leds: list[tuple[int, float, float]]) -> list[list[tuple[int, float, float]]]:
+    """Separa por posição: no layout do iCUE cada fan fica num bloco, com um espaço maior até o próximo."""
+    n = len(leds)
+    if n < 4:
+        return [leds]
+
+    def d(a, b):
+        return ((a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2) ** 0.5
+
+    nn = sorted(min(d(leds[i], leds[j]) for j in range(n) if j != i) for i in range(n))
+    thr = max(nn[n // 2] * 1.5, 1e-6)  # vizinho bem mais longe que o normal = outra fan
+    parent = list(range(n))
+
+    def find(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    for i in range(n):
+        for j in range(i + 1, n):
+            if d(leds[i], leds[j]) <= thr:
+                parent[find(i)] = find(j)
+    groups: dict[int, list] = {}
+    for i in range(n):
+        groups.setdefault(find(i), []).append(leds[i])
+    out = sorted(groups.values(), key=lambda g: (min(p[1] for p in g), min(p[2] for p in g)))
+    if not 1 < len(out) <= 12 or min(len(g) for g in out) < 2:
+        return [leds]
+    return out
+
+
+def split_zones(device_type: int, leds: list[tuple[int, float, float]]) -> list[tuple[str, list[int]]]:
+    """(nome, ids na ordem) de cada parte do aparelho, como o OpenRGB divide: pente, canal, fan."""
+    if not leds:
+        return []
+    ordered = sorted(leds, key=lambda p: p[0])
+    if device_type == 0x100:  # memória: um pente por bloco de LEDs do mesmo tamanho
+        n = len(ordered)
+        size = next((s for s in MODULE_SIZES if n % s == 0 and 1 < n // s <= 8), 0)
+        if size:
+            return [(f"Pente {i + 1}", [p[0] for p in ordered[i * size:(i + 1) * size]]) for i in range(n // size)]
+        return [("LEDs", [p[0] for p in ordered])]
+    groups: dict[int, list] = {}
+    for p in ordered:
+        groups.setdefault(p[0] >> 16, []).append(p)  # o iCUE guarda o grupo/canal nos 16 bits de cima do id
+    zones = []
+    multi = len(groups) > 1
+    for gi, (_g, items) in enumerate(sorted(groups.items()), 1):
+        parts = _clusters(items)
+        base = f"Canal {gi}" if multi else ""
+        for fi, part in enumerate(parts, 1):
+            ids = [p[0] for p in sorted(part, key=lambda p: p[0])]
+            if len(parts) > 1:
+                name = f"{base} · Fan {fi}" if base else f"Fan {fi}"
+            else:
+                name = base or "LEDs"
+            zones.append((name, ids))
+    return zones
+
+
 class ICueDevice(Device):
     kind = "icue"
 
-    def __init__(self, session: ICueSession, info: _DeviceInfo, led_ids: list[int]) -> None:
+    def __init__(self, session: ICueSession, info: _DeviceInfo, leds: list[tuple[int, float, float]]) -> None:
         name = info.model.decode("utf-8", "ignore").strip() or "Aparelho Corsair"
         super().__init__(_NoTransport(), name, info.serial.decode("utf-8", "ignore").strip())
         self.session = session
         self.device_id = bytes(info.id)
-        self.led_ids = led_ids
         self._type = TYPES.get(info.type, "Corsair")
-        self._zones = [Zone("LEDs", len(led_ids))]
+        parts = split_zones(info.type, leds) or [("LEDs", [p[0] for p in leds])]
+        self.zone_ids = [ids for _n, ids in parts]
+        self._zones = [Zone(n, len(ids)) for n, ids in parts]
+        log.info("%s: %s", name, ", ".join(f"{n}={len(ids)}" for n, ids in parts))
 
     @property
     def id(self) -> str:
@@ -190,7 +256,14 @@ class ICueDevice(Device):
             log.debug("controle exclusivo do iCUE indisponível: %s", exc)
 
     def set_frame(self, frame: dict[int, list[RGB]]) -> None:
-        self.session.set_colors(self.device_id, self.led_ids, frame.get(0) or [])
+        ids: list[int] = []
+        colors: list[RGB] = []
+        for zi, zids in enumerate(self.zone_ids):
+            cs = frame.get(zi) or []
+            n = min(len(zids), len(cs))
+            ids += zids[:n]
+            colors += cs[:n]
+        self.session.set_colors(self.device_id, ids, colors)
 
 
 _session: ICueSession | None = None

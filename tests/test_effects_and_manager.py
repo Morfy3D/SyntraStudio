@@ -142,3 +142,22 @@ def test_icue_devices_replace_openrgb_corsair_copies(tmp_path, monkeypatch):
     assert sent and sent[-1][0] == _RGB(255, 0, 0)
     m_off = _Manager(_Config(), tmp_path / "d.json", openrgb_backend=_Fake())
     assert not any(d.kind == "icue" for d in m_off.scan())
+
+
+def test_icue_split_memory_channels_and_fans():
+    import math
+
+    from prisma_rgb.devices.icue import split_zones
+
+    ram = [((8 << 16) | i, i * 1.0, 0.0) for i in range(48)]
+    zs = split_zones(0x100, ram)
+    assert [n for n, _ in zs] == ["Pente 1", "Pente 2", "Pente 3", "Pente 4"] and all(len(i) == 12 for _, i in zs)
+    fans = []
+    for f in range(3):  # 3 fans de 8 LEDs em anel, lado a lado, no canal 1; fita de 10 no canal 2
+        for k in range(8):
+            a = 2 * math.pi * k / 8
+            fans.append(((11 << 16) | (f * 8 + k), f * 100 + 50 + 30 * math.cos(a), 50 + 30 * math.sin(a)))
+    strip = [((12 << 16) | i, 400 + i * 3.0, 50.0) for i in range(10)]
+    zs = split_zones(0x40, fans + strip)
+    assert [n for n, _ in zs] == ["Canal 1 · Fan 1", "Canal 1 · Fan 2", "Canal 1 · Fan 3", "Canal 2"]
+    assert [len(i) for _, i in zs] == [8, 8, 8, 10]
