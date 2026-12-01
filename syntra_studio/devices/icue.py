@@ -300,6 +300,7 @@ class ICueDevice(Device):
             log.info("%s: canais do iCUE %s", name, channels)
         self._names = [n for n, _ids in parts]
         self._base = [ids for _n, ids in parts]  # na ordem em que o iCUE entrega
+        self._all = [p[0] for p in leds]  # todos os LEDs, como era antes da divisão (reserva se o iCUE recusar)
         self.order = list(range(len(parts)))
         self._apply()
         log.info("%s: %s", name, ", ".join(f"{n}={len(ids)}" for n, ids in parts))
@@ -361,7 +362,15 @@ class ICueDevice(Device):
                 try:
                     self.session.set_colors(self.device_id, zids[:n], cs[:n])
                 except OSError:
-                    pass
+                    break
+            else:
+                return
+            # nem por zona: manda para todos os LEDs na ordem do iCUE, como antes da divisão em fans
+            flat = [c for zi in range(len(self.zone_ids)) for c in (frame.get(zi) or [])]
+            try:
+                self.session.set_colors(self.device_id, self._all[:len(flat)], flat[:len(self._all)])
+            except OSError as exc2:
+                log.warning("%s: iCUE recusou também o envio geral: %s", self.name, exc2)
 
 
 _session: ICueSession | None = None

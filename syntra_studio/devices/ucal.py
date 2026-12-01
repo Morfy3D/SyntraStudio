@@ -1,4 +1,4 @@
-"""Redragon Ucal Pro (258A:010C) direto por USB HID, com os relatórios capturados no software original.
+﻿"""Redragon Ucal Pro (258A:010C) direto por USB HID, com os relatórios capturados no software original.
 
 Fatos (captura): Feature Report 0x06 de 520 bytes na interface MI_01.
 - Global: 0x84 -> 0x04(global) -> 0x0A, com R/G/B nos offsets 29/30/31 do 0x0A.
@@ -27,7 +27,7 @@ GLOBAL_RGB = (29, 30, 31)
 PLANE_A, PLANE_B, PLANE_C, SLOTS = 8, 134, 260, 126
 CHANNEL_PLANES = {"r": PLANE_A, "g": PLANE_C, "b": PLANE_B}  # inferência condicional (ver docstring)
 TAIL = (386, 520)
-MIN_INTERVAL = 0.1  # no máximo 10 transações por segundo
+MIN_INTERVAL = 0.3  # no máximo ~3 transações por segundo: mais rápido o teclado pisca e desconecta
 
 
 def templates() -> dict[str, bytes]:
