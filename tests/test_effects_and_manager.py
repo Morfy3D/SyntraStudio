@@ -106,3 +106,39 @@ def test_identify_blinks_zone_then_restores(tmp_path):
     m.engine.tick()  # fim: callback reaplica
     m.engine.tick()
     assert b.calls("leds")[-1].args[0] == [RGB(255, 0, 0)] * 9
+
+
+def test_icue_devices_replace_openrgb_corsair_copies(tmp_path, monkeypatch):
+    from prisma_rgb.color import RGB as _RGB
+    from prisma_rgb.config import Config as _Config
+    from prisma_rgb.devices import icue
+    from prisma_rgb.devices.base import Device as _Device, Zone as _Zone
+    from prisma_rgb.devices.openrgb_fake import FakeBackend as _Fake
+    from prisma_rgb.manager import Manager as _Manager
+
+    sent = []
+
+    class Fake(_Device):
+        kind = "icue"
+
+        def __init__(self):
+            super().__init__(type("T", (), {"close": lambda s: None})(), "Commander Core XT", "x1")
+
+        @property
+        def zones(self):
+            return [_Zone("LEDs", 3)]
+
+        def set_frame(self, frame):
+            sent.append(frame[0])
+
+    monkeypatch.setattr(icue, "scan", lambda: [Fake()])
+    m = _Manager(_Config(icue_enabled=True), tmp_path / "c.json", openrgb_backend=_Fake())
+    devs = m.scan()
+    assert any(d.kind == "icue" for d in devs)
+    xt = next(d for d in devs if d.kind == "icue")
+    m.settings(xt).mode, m.settings(xt).colors = "sw:static", ["#ff0000", "#000000"]
+    m.apply(xt)
+    m.engine.tick()
+    assert sent and sent[-1][0] == _RGB(255, 0, 0)
+    m_off = _Manager(_Config(), tmp_path / "d.json", openrgb_backend=_Fake())
+    assert not any(d.kind == "icue" for d in m_off.scan())

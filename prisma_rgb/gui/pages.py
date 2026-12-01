@@ -791,6 +791,21 @@ class SettingsPage(QWidget):
         self._usb_text = ""
         self._usb_bridge = _Bridge()
         self._usb_bridge.done.connect(self._usb_done)
+
+        sl.addWidget(label("Aparelhos Corsair (ex.: Commander Core XT) que não respondem pelo OpenRGB podem ser "
+                           "controlados pelo iCUE SDK oficial. O iCUE fica aberto, com \"Habilitar SDK\" ligado nas "
+                           "configurações dele, e o Syntra manda as cores através dele.", "small", wrap=True))
+        row = QHBoxLayout()
+        self.icue = ToggleSwitch("Controlar aparelhos Corsair pelo iCUE", cfg.icue_enabled)
+        self.icue.toggled.connect(self._icue_toggled)
+        row.addWidget(self.icue)
+        row.addStretch()
+        sl.addLayout(row)
+        self.icue_state = label("", "small", wrap=True)
+        sl.addWidget(self.icue_state)
+        self._icue_bridge = _Bridge()
+        self._icue_bridge.done.connect(self._icue_downloaded)
+        self._icue_note()
         lay.addWidget(s)
 
         version = getattr(win.manager.openrgb, "version", None)
@@ -820,12 +835,59 @@ class SettingsPage(QWidget):
         self.status.setText(text)
         self.rescan.setEnabled(not self.win.scanning)
         self.rescan.setText("Procurando…" if self.win.scanning else "Procurar dispositivos")
+        if not self.icue_state.text().startswith(("Baixando", "Não foi")):
+            self._icue_note()
 
     def rebuild(self) -> None:
         self.refresh()
 
     def tick(self) -> None:
         pass
+
+    def _icue_note(self, text: str | None = None) -> None:
+        from ..devices import icue
+
+        if text is None:
+            if not self.win.manager.config.icue_enabled:
+                text = ""
+            elif not icue.available():
+                text = "Falta baixar o iCUE SDK."
+            else:
+                n = sum(1 for d in self.win.devices if getattr(d, "kind", "") == "icue")
+                text = (f"{n} aparelho(s) Corsair pelo iCUE." if n else
+                        "Nenhum aparelho pelo iCUE ainda: abra o iCUE, ligue \"Habilitar SDK\" nas configurações "
+                        "dele e clique em Procurar dispositivos.")
+        self.icue_state.setText(text)
+        self.icue_state.setVisible(bool(text))
+
+    def _icue_toggled(self, on: bool) -> None:
+        import threading
+
+        from ..devices import icue
+
+        self.win.manager.config.icue_enabled = on
+        self.win._save_timer.start()
+        if on and not icue.available():
+            self._icue_note("Baixando o iCUE SDK oficial da Corsair…")
+
+            def job():
+                try:
+                    icue.download()
+                    self._icue_bridge.done.emit(None)
+                except Exception as exc:
+                    self._icue_bridge.done.emit(exc)
+
+            threading.Thread(target=job, name="icue-sdk", daemon=True).start()
+            return
+        self.win.scan(rescan=True)
+        self._icue_note()
+
+    def _icue_downloaded(self, err) -> None:
+        if err is not None:
+            self._icue_note(f"Não foi possível baixar o iCUE SDK: {err}")
+            return
+        self.win.scan(rescan=True)
+        self._icue_note()
 
     def _scan_usb(self) -> None:
         import threading

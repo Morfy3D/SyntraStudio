@@ -51,6 +51,8 @@ class Config:
     canvas: dict = field(default_factory=dict)
     # Jogos: {"enabled": {id do jogo: bool}, "profiles": {id do jogo: id do perfil}}
     games: dict = field(default_factory=dict)
+    # Aparelhos Corsair pelo iCUE SDK (o iCUE fica aberto e é quem fala com eles)
+    icue_enabled: bool = False
 
     @classmethod
     def load(cls, path: Path | None = None) -> "Config":
@@ -74,6 +76,7 @@ class Config:
             fans=raw.get("fans") if isinstance(raw.get("fans"), dict) else {},
             canvas=raw.get("canvas") if isinstance(raw.get("canvas"), dict) else {},
             games=raw.get("games") if isinstance(raw.get("games"), dict) else {},
+            icue_enabled=bool(raw.get("icue_enabled", False)),
         )
 
     def save(self, path: Path | None = None) -> None:

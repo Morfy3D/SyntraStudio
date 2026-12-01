@@ -117,6 +117,14 @@ class Manager:
             if ctrls:
                 log.info("OpenRGB: %s", [c.name for c in ctrls])
         self.devices = self.build_devices(ctrls)
+        if getattr(self.config, "icue_enabled", False):
+            from .devices import icue
+
+            corsair = icue.scan()
+            if corsair:
+                # o iCUE é quem fala com os aparelhos Corsair: tira as cópias que o OpenRGB achou
+                self.devices = [d for d in self.devices if "corsair" not in d.name.lower()] + corsair
+                log.info("iCUE: %s", [f"{d.name} ({d.zones[0].led_count} LEDs)" for d in corsair])
         return self.devices
 
     def _saved_zones(self, dev: openrgb.OpenRGBDevice) -> list[int] | None:
@@ -230,5 +238,9 @@ class Manager:
     def shutdown(self) -> None:
         self.engine.stop()
         self._release()
+        if getattr(self.config, "icue_enabled", False):
+            from .devices import icue
+
+            icue.shutdown()
         if self.openrgb is not None:
             self.openrgb.shutdown()

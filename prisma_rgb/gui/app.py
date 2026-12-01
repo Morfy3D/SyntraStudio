@@ -902,7 +902,10 @@ class MainWindow(QMainWindow):
         from ..games import running_processes
 
         try:
-            self.conflict_bar.update_found(conflicts.running(running_processes()))
+            found = conflicts.running(running_processes())
+            if self.manager.config.icue_enabled:  # com o iCUE SDK ligado, o iCUE precisa ficar aberto
+                found = [f for f in found if f[0] != "iCUE"]
+            self.conflict_bar.update_found(found)
         except Exception as exc:
             log.debug("verificação de programas em conflito falhou: %s", exc)
 
