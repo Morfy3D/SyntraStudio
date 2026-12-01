@@ -7,167 +7,198 @@
 <h1 align="center">Syntra Studio</h1>
 
 <p align="center">
-  Controle unificado de iluminação RGB e ventoinhas para Windows.
+  Controle unificado de RGB, ventoinhas e iluminação reativa para Windows.
   <br>
-  Dispositivos, efeitos sincronizados, Canvas e iluminação reativa a jogos em um só aplicativo.
+  Um único aplicativo para gerenciar periféricos, efeitos, Canvas, perfis e integrações com jogos.
 </p>
 
 <p align="center">
   <a href="https://github.com/Morfy3D/SyntraStudio/releases/latest"><img src="https://img.shields.io/github/v/release/Morfy3D/SyntraStudio?display_name=tag&style=for-the-badge" alt="Última versão"></a>
   <a href="https://github.com/Morfy3D/SyntraStudio/actions/workflows/build.yml"><img src="https://img.shields.io/github/actions/workflow/status/Morfy3D/SyntraStudio/build.yml?branch=main&style=for-the-badge" alt="Build"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--2.0--or--later-blue?style=for-the-badge" alt="Licença"></a>
-  <img src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D6?style=for-the-badge&logo=windows" alt="Windows 10 e 11">
-  <img src="https://img.shields.io/badge/Python-3.12-3776AB?style=for-the-badge&logo=python&logoColor=white" alt="Python 3.12">
+  <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078D6?style=for-the-badge&logo=windows&logoColor=white" alt="Windows 10 e 11">
+  <img src="https://img.shields.io/badge/Python-3.12-3776AB?style=for-the-badge&logo=python&logoColor=white" alt="Python 3.12 no build oficial">
+  <img src="https://img.shields.io/badge/C%2B%2B-17-00599C?style=for-the-badge&logo=cplusplus&logoColor=white" alt="C++17">
 </p>
 
 ---
 
 ## Visão geral
 
-O **Syntra Studio** é um aplicativo desktop para centralizar o controle da iluminação RGB e da refrigeração do computador. Ele utiliza o núcleo do **OpenRGB 1.1 compilado e embarcado no próprio aplicativo**, por meio de uma biblioteca nativa, para detectar e controlar dispositivos compatíveis.
+O **Syntra Studio** é um aplicativo desktop para centralizar o controle da iluminação RGB e da refrigeração do computador. A aplicação combina uma interface nativa em **Python + PySide6** com o núcleo do **OpenRGB 1.1**, compilado como biblioteca compartilhada e carregado diretamente pelo processo do Syntra.
 
-Não é necessário instalar, abrir ou manter o OpenRGB separadamente. A interface é construída com **Python e PySide6**, enquanto o núcleo de comunicação com o hardware é compilado em C++.
+O OpenRGB não precisa estar instalado, aberto ou executando como servidor separado. A comunicação entre Python e o núcleo nativo é feita por uma ponte C/C++ e `ctypes`.
 
-> **Plataforma principal: Windows 10/11 (64 bits).** O suporte efetivo depende dos controladores e recursos disponibilizados por cada dispositivo.
+O foco de distribuição e suporte do projeto é **Windows 10 e Windows 11 (64 bits)**. A presença de caminhos internos para outros sistemas não significa que exista um fluxo oficial de build, instalação ou suporte para eles.
 
-A versão do aplicativo registrada em `syntra_studio/__init__.py` é **0.6.0**.
+> **Versão do código:** `0.7.0` (`syntra_studio/__init__.py`). O campo de versão do pacote em `pyproject.toml` ainda informa `0.1.0`; para a versão distribuída, o build usa a versão do módulo principal.
 
 ## Funcionalidades
 
-### Iluminação RGB
+### Controle RGB
 
-- Detecção de dispositivos compatíveis com o núcleo OpenRGB 1.1.
-- Controle centralizado ou individual por dispositivo.
+- Detecção e controle de dispositivos compatíveis com os controladores do OpenRGB 1.1 embarcado.
+- Controle global ou individual por dispositivo.
+- Configuração de efeitos por zona/saída, quando o hardware permite.
+- Ajuste de cor, brilho, velocidade e direção conforme os recursos expostos pelo controlador.
+- Efeitos por software e modos executados diretamente pelo firmware do dispositivo.
 - Sincronização de efeitos entre dispositivos selecionados.
-- Configuração independente por saída/zona, quando o hardware permite.
-- Ajuste de cor, brilho e velocidade.
-- Desligamento geral, por dispositivo ou por saída.
-- Identificação visual de dispositivos, saídas e ventoinhas.
-- Suporte aos modos de iluminação disponibilizados pelo próprio hardware.
+- Pintura personalizada por LED e identificação visual de zonas.
+- Desligamento geral, por dispositivo ou saída.
 
-**Efeitos por software:**
+Entre os efeitos por software estão:
 
-| Efeito | Descrição |
+| Efeito | Comportamento |
 |---|---|
-| Estático | Uma cor uniforme |
-| Personalizado | Pintura individual dos LEDs |
-| Gradiente | Transição entre duas cores |
-| Respiração | Variação suave de brilho |
-| Arco-íris | Onda multicolorida |
+| Estático | Cor uniforme |
+| Personalizado | Cor definida individualmente para cada LED |
+| Gradiente | Transição entre cores |
+| Respiração | Variação gradual de brilho |
+| Arco-íris | Animação multicolorida |
 | Ciclo de espectro | Alternância contínua de tonalidades |
-| Onda de cor | Movimento entre duas cores |
+| Onda de cor | Movimento de cores entre LEDs |
 | Starlight | Pontos de luz animados |
-| Canvas | Iluminação controlada pelo Canvas |
 
-### Integrações adicionais de hardware
+A lista de modos disponíveis também depende das capacidades reportadas pelo firmware de cada dispositivo.
 
-Além dos controladores carregados pelo OpenRGB embarcado, o código atual inclui integrações específicas:
+### Integrações específicas
 
-- **Redragon Ucal Pro (USB HID, VID:PID 258A:010C):** integração direta pelo HID do Windows, com layout de teclado e tela de calibração para associar os slots físicos às teclas. O layout documentado do Ucal Pro K673 possui 82 LEDs endereçáveis; o knob não tem LED.
-- **Corsair via iCUE SDK v4:** os dispositivos Corsair podem ser controlados pelo SDK oficial da Corsair. É necessário manter o iCUE aberto e habilitar a opção **Enable SDK** nas configurações do iCUE. O Syntra não distribui a DLL do SDK: ela é obtida da fonte oficial e guardada na pasta de configuração do usuário. Sem iCUE/SDK disponível, essa integração não detecta os dispositivos.
+**Corsair iCUE SDK v4**
+
+- Integração por meio do SDK oficial da Corsair.
+- O iCUE precisa permanecer aberto e com a opção **Enable SDK** habilitada.
+- A DLL do SDK não é distribuída pelo Syntra: o próprio aplicativo obtém o pacote oficial e guarda a biblioteca na pasta de configuração do usuário.
+- O núcleo OpenRGB desativa os detectores Corsair conflitantes quando a integração iCUE está ativa, evitando disputa pelo acesso ao hardware.
+
+**Redragon Ucal Pro (USB HID)**
+
+- Integração direta com o dispositivo identificado por VID/PID `258A:010C`.
+- Controle global e individual de LEDs usando relatórios HID baseados em templates capturados.
+- Layout visual do teclado para calibrar a associação entre teclas e slots físicos.
+- O mapa calibrado é salvo localmente.
+
+> A integração Ucal Pro é específica para o protocolo/layout implementado no código. Não representa suporte genérico a todos os teclados Redragon.
 
 ### Camadas reativas de teclado
 
-Em teclados com matriz e mapeamento de teclas disponível, o aplicativo permite sobrepor efeitos de reação à iluminação base:
+Em teclados com matriz e mapeamento disponível, efeitos podem ser desenhados sobre a iluminação base:
 
-- **Tecla acende ao pressionar** (`reactive`).
-- **Onda ao pressionar** (`ripple`).
+- **Reactive:** a tecla acende quando pressionada.
+- **Ripple:** uma onda se propaga a partir da tecla pressionada.
 
-A leitura é feita no próprio Windows para identificar o estado de pressionamento e produzir os quadros de iluminação. O módulo não armazena texto digitado nem mantém histórico de teclas; usa o instante de pressionamento para desenhar o efeito.
+A implementação utiliza o estado de teclas do Windows para produzir os quadros visuais. Ela não tem a finalidade de registrar texto digitado ou manter histórico de digitação.
 
 ### Canvas
 
-O Canvas permite distribuir uma composição visual pela área de LEDs dos dispositivos.
+O Canvas distribui uma composição visual pela área de LEDs dos dispositivos.
 
-- Fontes procedurais, como onda, plasma, rotação e ripple.
+- Efeitos procedurais, como onda, plasma, rotação e ripple.
 - Exibição de imagens, GIFs e vídeos.
 - Espelhamento da tela.
-- Layout configurável para posicionar as zonas dos dispositivos.
-- Envio dos quadros para os dispositivos pelo mecanismo de efeitos do aplicativo.
+- Layout para posicionar e dimensionar as zonas dos dispositivos.
+- Renderização de quadros e envio pelo mecanismo de efeitos do aplicativo.
 
-### Iluminação reativa a jogos
+A disponibilidade e a fluidez dependem do número de LEDs, do dispositivo e da taxa de atualização suportada.
 
-O Syntra Studio pode reconhecer jogos em execução e sincronizar a iluminação com eventos ou dados disponíveis, sem leitura de memória dos processos nem injeção de DLL.
+### Iluminação vinculada a jogos
 
-| Jogo / integração | Como funciona |
+O aplicativo identifica jogos em execução e, quando existe uma integração de estado disponível, utiliza os dados recebidos para adaptar a iluminação. O projeto não depende de injeção de DLL ou leitura de memória dos processos dos jogos.
+
+| Jogo / integração | Fonte de dados / comportamento |
 |---|---|
 | Counter-Strike 2 | Game State Integration: vida, colete, flashbang, fogo e bomba |
 | Dota 2 | Game State Integration: vida, mana e estado da partida |
-| League of Legends | Live Client Data API: vida e mana do campeão |
-| Overwatch 2 | Detecção do jogo e integração via Razer Chroma |
-| Diablo IV | Detecção do jogo e integração via Razer Chroma |
-| Apex Legends | Detecção do jogo e integração via Razer Chroma |
-| Fortnite | Detecção do jogo e integração via Razer Chroma |
-| Call of Duty | Detecção do jogo e integração via Razer Chroma |
-| Rainbow Six Siege | Detecção do jogo e integração via Razer Chroma |
-| Cyberpunk 2077 | Detecção do jogo e integração via Razer Chroma |
+| League of Legends | Live Client Data API: vida e mana durante a partida |
+| Overwatch 2 | Detecção do processo e integração Razer Chroma |
+| Diablo IV | Detecção do processo e integração Razer Chroma |
+| Apex Legends | Detecção do processo e integração Razer Chroma |
+| Fortnite | Detecção do processo e integração Razer Chroma |
+| Call of Duty | Detecção do processo e integração Razer Chroma |
+| Rainbow Six Siege | Detecção do processo e integração Razer Chroma |
+| Cyberpunk 2077 | Detecção do processo e integração Razer Chroma |
 | The Last of Us Part I / II | Detecção do processo e perfil vinculado |
 
-A integração Chroma utiliza uma interface local compatível com o protocolo Razer Chroma. Para receber dados enviados por jogos a essa interface, a porta correspondente precisa estar disponível. O Razer Synapse pode disputar essa porta.
+**Importante:** detectar que um jogo está aberto não significa que o Syntra tenha acesso ao estado da partida. Nos jogos sem integração de estado, a aplicação pode reconhecer o processo e aplicar o perfil vinculado, sem receber eventos detalhados do jogo.
 
-O comportamento varia conforme o jogo: detectar que ele está aberto não significa necessariamente receber dados da partida. Nos jogos sem integração de estado, o aplicativo pode apenas reconhecer o processo, destacar teclas e aplicar o perfil vinculado.
+A integração Razer Chroma usa uma interface local compatível com o protocolo Chroma. A comunicação depende da disponibilidade da porta local correspondente; outro software, como o Razer Synapse, pode disputar esse recurso.
 
-### Controle de ventoinhas e monitoramento
+### Ventoinhas, sensores e segurança térmica
 
-O controle de ventoinhas utiliza **LibreHardwareMonitor** via pythonnet.
+O monitoramento e o controle térmico são implementados por integração com **LibreHardwareMonitor**, carregada via pythonnet.
 
-- Monitoramento de temperaturas e RPM.
+- Leitura de temperaturas e rotações (RPM) expostas pelo hardware.
 - Controle por velocidade fixa ou curva de temperatura.
-- Presets silencioso, equilibrado, desempenho e máximo.
-- Curvas personalizadas e seleção do sensor de temperatura.
-- Velocidade mínima configurável por ventoinha.
-- Identificação de ventoinha por aumento temporário da rotação.
-- Modo de segurança: em temperatura crítica ou perda do sensor usado pela curva, as ventoinhas controladas vão para 100%.
-- Ao encerrar o aplicativo ou ocorrer falha no serviço, os controles são devolvidos ao modo automático do hardware.
+- Perfis predefinidos: silencioso, equilibrado, desempenho e máximo.
+- Curvas personalizadas e seleção da fonte de temperatura.
+- Piso mínimo de rotação por ventoinha.
+- Identificação de ventoinhas por alteração temporária da rotação.
+- Modo de segurança: temperatura crítica ou perda do sensor da curva levam os controles gerenciados a 100%.
+- Ao encerrar o aplicativo ou ocorrer falha, os controles são devolvidos ao modo automático do hardware.
 
-**Atenção:** a disponibilidade de sensores e controles depende da placa-mãe, GPU, drivers e permissões do Windows. Controles de placa-mãe podem exigir execução como administrador e o driver PawnIO. A leitura e o controle da GPU dependem do suporte disponibilizado pelo LibreHardwareMonitor.
+A disponibilidade depende da placa-mãe, GPU, firmware, drivers e permissões do Windows. Alguns controladores exigem execução como administrador e o driver **PawnIO**. Nem todo sensor detectado oferece um controle de ventoinha gravável.
 
 ### Perfis e experiência de uso
 
 - Criação, aplicação, duplicação, renomeação e exclusão de perfis.
-- Preferências e configurações persistidas localmente.
-- Tema claro e escuro, além da opção de acompanhar o tema do Windows.
-- Inicialização com o Windows, incluindo opção de inicialização elevada.
+- Configurações salvas localmente em JSON.
+- Tema claro, escuro e opção de acompanhar o tema do Windows.
+- Inicialização com o Windows.
 - Interface desktop nativa em PySide6.
-- Atualização automática por GitHub Releases nas versões instaladas.
+- Verificação de atualizações por GitHub Releases nas versões instaladas.
 
 ### Interface de linha de comando
 
-O projeto também disponibiliza o comando `syntra-studio-cli` para listar dispositivos, configurar efeitos, ajustar zonas e manter animações em execução.
+O projeto oferece o comando `syntra-studio-cli` para listar dispositivos, definir efeitos, configurar zonas e manter animações em execução.
+
+Exemplos:
+
+```powershell
+syntra-studio-cli list
+syntra-studio-cli set --mode sw:static --color "#ff0000"
+syntra-studio-cli set --device razer --mode sw:rainbow
+syntra-studio-cli zones --device nollie --leds 30,30,0,0,0,0,0,0
+syntra-studio-cli run
+```
+
+O filtro `--device` aceita parte do nome ou identificador do dispositivo. Consulte `syntra-studio-cli --help` e os subcomandos para as opções disponíveis.
 
 ## Download e instalação
 
-1. Acesse a página de **[Releases](https://github.com/Morfy3D/SyntraStudio/releases/latest)**.
+1. Abra a página de [Releases](https://github.com/Morfy3D/SyntraStudio/releases/latest).
 2. Baixe o instalador `SyntraStudio-Setup-X.Y.Z.exe`.
 3. Execute o instalador e siga as instruções.
 
-O instalador é configurado para instalação por usuário e normalmente não exige privilégios de administrador. Durante a instalação, há uma opção para baixar o PawnIO, necessário para determinados recursos de acesso a sensores e hardware.
+O instalador é configurado para instalação por usuário. O aplicativo empacotado solicita elevação do Windows porque alguns recursos de acesso a sensores e controladores dependem de privilégios administrativos.
 
-### Aviso do Windows SmartScreen
+Durante a instalação, é possível selecionar a instalação do **PawnIO**, necessário para determinados recursos de acesso de baixo nível ao hardware. O PawnIO é obtido de sua distribuição oficial, não é um componente escrito pelo Syntra.
 
-O instalador pode não possuir assinatura digital. Nesse caso, o Windows pode exibir um aviso do SmartScreen. Verifique se o arquivo foi baixado da página oficial de Releases antes de decidir executá-lo.
+### Windows SmartScreen
 
-### Atualização automática
+O instalador pode não possuir assinatura digital. O Windows pode, portanto, exibir um aviso do SmartScreen. Antes de executar, confira se o arquivo veio da página oficial de Releases do projeto.
 
-Nas versões instaladas, o aplicativo consulta as GitHub Releases para verificar se existe uma versão mais recente. Quando disponível, apresenta as novidades e permite baixar e executar o instalador de atualização.
+### Atualizações
 
-A atualização automática não é aplicada quando o aplicativo está sendo executado diretamente do código-fonte.
+A aplicação instalada consulta as GitHub Releases e pode oferecer o download do instalador mais recente. Quando executada diretamente do código-fonte, a atualização automática não substitui o ambiente de desenvolvimento.
 
 ## Requisitos
 
-### Para executar a versão instalada
+### Aplicativo instalado
 
 - Windows 10 ou Windows 11, 64 bits.
-- Dispositivos compatíveis com os controladores disponíveis no OpenRGB 1.1 para Windows.
-- Para controle de ventoinhas e sensores: hardware compatível com LibreHardwareMonitor.
-- PawnIO e execução elevada quando exigidos pelo hardware para acesso a sensores ou controladores específicos.
+- Hardware RGB suportado pelos controladores embarcados do OpenRGB 1.1 ou pelas integrações específicas implementadas.
+- Para ventoinhas e sensores: hardware reconhecido pelo LibreHardwareMonitor.
+- PawnIO e elevação administrativa quando exigidos pelo controlador.
 
-### Para desenvolvimento e compilação
+O suporte é específico por dispositivo e firmware. A presença de um controlador no OpenRGB não garante que todos os modos ou recursos estejam disponíveis em todos os modelos.
 
-- Python **3.12** para o fluxo de build documentado.
-- Visual Studio 2022 Build Tools com workload de desenvolvimento C++.
-- CMake (incluído na instalação adequada do Visual Studio Build Tools).
-- Inno Setup 6, somente para gerar o instalador.
+### Desenvolvimento e build local
+
+- Python **3.12** para seguir o fluxo de build validado pelo script do projeto.
+- Visual Studio 2022 Build Tools com o workload de desenvolvimento C++.
+- CMake, normalmente instalado junto ao Visual Studio Build Tools.
+- Inno Setup 6, somente para gerar o instalador com a opção `-Installer`.
+
+O metadado do pacote Python declara `requires-python = >=3.10`, mas o script de build recria o ambiente virtual caso ele não use Python 3.12. Para reproduzir o pacote Windows, use Python 3.12.
 
 ## Desenvolvimento
 
@@ -178,7 +209,7 @@ git clone https://github.com/Morfy3D/SyntraStudio.git
 cd SyntraStudio
 ```
 
-Crie o ambiente virtual e instale o projeto com as dependências de desenvolvimento:
+Crie o ambiente virtual e instale as dependências:
 
 ```powershell
 py -3.12 -m venv .venv
@@ -193,15 +224,15 @@ Execute os testes:
 python -m pytest -q
 ```
 
-Inicie a interface pelo código-fonte:
+Inicie a interface:
 
 ```powershell
 python -m syntra_studio
 ```
 
-### Compilação completa para Windows
+### Build completo para Windows
 
-O script automatiza os testes, obtenção das dependências nativas, compilação do núcleo OpenRGB, empacotamento com PyInstaller e, opcionalmente, a geração do instalador.
+O script automatiza os testes, a obtenção das dependências nativas, a compilação do núcleo OpenRGB, o empacotamento com PyInstaller e, opcionalmente, a geração do instalador.
 
 ```powershell
 # Testes + núcleo nativo + aplicativo empacotado
@@ -210,23 +241,26 @@ O script automatiza os testes, obtenção das dependências nativas, compilaçã
 # Inclui o instalador Inno Setup
 .\scripts\build-windows.ps1 -Installer
 
-# Compila e abre o aplicativo
+# Compila e abre o aplicativo ao final
 .\scripts\build-windows.ps1 -Run
 ```
 
-Para pular os testes durante o build:
+Para ignorar os testes:
 
 ```powershell
 .\scripts\build-windows.ps1 -SkipTests
 ```
 
-O executável empacotado é gerado em:
+Saídas esperadas:
 
 ```text
-dist\SyntraStudio\SyntraStudio.exe
+dist/
+├── SyntraStudio/
+│   └── SyntraStudio.exe
+└── SyntraStudio-Setup-X.Y.Z.exe   # quando usado -Installer
 ```
 
-Com `-Installer`, o instalador é gerado em `dist\SyntraStudio-Setup-X.Y.Z.exe`.
+O build nativo prepara a DLL do OpenRGB, bibliotecas auxiliares, módulos PawnIO e avisos de licença de terceiros. O executável é empacotado no formato de diretório do PyInstaller, não como um único arquivo independente.
 
 ### Testes
 
@@ -234,96 +268,136 @@ Com `-Installer`, o instalador é gerado em `dist\SyntraStudio-Setup-X.Y.Z.exe`.
 python -m pytest -q
 ```
 
-A suíte contém testes para Canvas, efeitos e gerenciamento de dispositivos, controle de ventoinhas, integração com jogos, interface gráfica, OpenRGB, teclado Ucal Pro e atualização.
+A suíte cobre módulos como Canvas, efeitos, gerenciamento de dispositivos, ventoinhas, jogos, interface, OpenRGB, iCUE, Ucal Pro e atualização. O teste do núcleo nativo também usa dispositivos de depuração, sem depender de periféricos físicos no runner.
 
-## Estrutura do projeto
+## Arquitetura
+
+```mermaid
+flowchart TD
+    UI["Interface PySide6"] --> CORE["Gerenciador e configurações"]
+    CLI["CLI"] --> CORE
+    CORE --> FX["Motor de efeitos RGB"]
+    CORE --> GAME["Integrações com jogos"]
+    CORE --> FAN["Sensores e controle de ventoinhas"]
+    FX --> ORGB["Ponte C/C++"]
+    ORGB --> LIB["OpenRGB 1.1 embarcado"]
+    LIB --> DEV["Dispositivos RGB compatíveis"]
+    FX --> HID["Integração USB HID Ucal Pro"]
+    FX --> ICUE["Corsair iCUE SDK v4"]
+    FAN --> LHM["LibreHardwareMonitor"]
+```
+
+## Estrutura do repositório
 
 ```text
 SyntraStudio/
-├── .github/
-│   └── workflows/          # Automação de build e releases
+├── .github/workflows/       # Automação de build e publicação
 ├── native/
-│   ├── bridge/             # Ponte C/C++ para o OpenRGB
-│   ├── CMakeLists.txt      # Compilação do núcleo nativo
-│   ├── fetch_openrgb.py    # Obtenção/preparação do OpenRGB
-│   └── fetch_lhm.py        # Obtenção da biblioteca de sensores
+│   ├── bridge/              # Ponte C/C++ para o núcleo OpenRGB
+│   ├── CMakeLists.txt       # Build da biblioteca nativa
+│   ├── fetch_openrgb.py     # Preparação do código OpenRGB
+│   └── fetch_lhm.py         # Obtenção da biblioteca de sensores
 ├── packaging/
-│   └── windows/            # PyInstaller, launcher e Inno Setup
+│   └── windows/             # PyInstaller, launcher e Inno Setup
 ├── scripts/
-│   └── build-windows.ps1   # Build completo para Windows
+│   └── build-windows.ps1    # Build Windows completo
 ├── syntra_studio/
-│   ├── devices/            # Integração com dispositivos
-│   ├── gui/                # Interface PySide6
-│   ├── assets/             # Ícones e recursos visuais
-│   ├── canvas.py           # Fontes e composição do Canvas
-│   ├── effects.py          # Renderização e loop de efeitos RGB
-│   ├── fans.py             # Monitoramento e controle térmico
-│   ├── games.py             # Integração com jogos
-│   ├── manager.py          # Gerenciamento dos dispositivos
-│   ├── updater.py           # Atualização via GitHub Releases
+│   ├── devices/             # OpenRGB, iCUE e Ucal Pro
+│   ├── gui/                 # Interface PySide6
+│   ├── assets/              # Logo e ícones
+│   ├── canvas.py            # Composição e layout do Canvas
+│   ├── effects.py           # Motor de efeitos
+│   ├── fans.py              # Monitoramento e controle térmico
+│   ├── games.py             # Integrações com jogos
+│   ├── manager.py           # Gerenciamento de dispositivos
+│   ├── updater.py           # Atualização por GitHub Releases
 │   └── cli.py               # Interface de linha de comando
-├── tests/                  # Testes automatizados
-├── CLAUDE.md               # Contexto de desenvolvimento
-├── pyproject.toml          # Metadados e dependências Python
+├── tests/                   # Testes automatizados
+├── CLAUDE.md                # Contexto interno de desenvolvimento
+├── pyproject.toml           # Metadados e dependências Python
 └── README.md
 ```
 
 ## Tecnologias
 
-| Tecnologia | Utilização |
+| Tecnologia | Responsabilidade |
 |---|---|
-| Python 3.12 | Aplicação e lógica principal |
+| Python | Aplicação, lógica e integrações |
 | PySide6 / Qt | Interface gráfica desktop |
-| C++17 e CMake | Compilação do núcleo OpenRGB |
-| OpenRGB 1.1 | Detecção e controle de dispositivos RGB |
+| C++17 e CMake | Compilação do núcleo nativo |
+| OpenRGB 1.1 | Detecção e controle RGB embarcados |
 | ctypes | Comunicação Python com a biblioteca nativa |
-| LibreHardwareMonitor | Sensores, RPM e controle de ventoinhas |
-| pythonnet | Integração Python com a biblioteca .NET |
+| USB HID | Comunicação direta com o Redragon Ucal Pro |
+| Corsair iCUE SDK v4 | Integração com dispositivos Corsair |
+| LibreHardwareMonitor | Sensores e controle de ventoinhas |
+| pythonnet | Interoperação com a biblioteca .NET |
 | PyInstaller | Empacotamento do aplicativo |
-| Inno Setup 6 | Instalador para Windows |
+| Inno Setup 6 | Instalador Windows |
 | pytest | Testes automatizados |
 
 ## Solução de problemas
 
-**Nenhum dispositivo foi encontrado**
-- Feche temporariamente softwares que disputam acesso ao mesmo controlador USB, como softwares do fabricante ou outros controladores RGB.
-- Execute uma nova busca de dispositivos no Syntra Studio.
-- Confira se o dispositivo e seu controlador são compatíveis com o OpenRGB 1.1.
+**Nenhum dispositivo RGB foi encontrado**
+- Feche temporariamente softwares que disputem acesso ao mesmo controlador USB.
+- Faça uma nova busca de dispositivos no Syntra.
+- Confira se o dispositivo e o controlador são compatíveis com a versão embarcada do OpenRGB.
 
-**O RGB de um dispositivo não responde**
-- Verifique se outro aplicativo não está controlando o mesmo hardware.
-- Alguns dispositivos oferecem efeitos próprios por hardware; outros dependem dos efeitos enviados pelo aplicativo.
-- Nem todos os recursos de todos os controladores são equivalentes.
+**Um dispositivo não responde ou apresenta efeitos inconsistentes**
+- Verifique se o software do fabricante está controlando o mesmo hardware.
+- Para Corsair, mantenha o iCUE aberto e habilite o SDK.
+- Se o dispositivo foi aberto pelo controlador conflitante anteriormente na mesma sessão, reinicie o Syntra após alterar a integração.
 
-**As ventoinhas ou sensores não aparecem**
-- Confira a compatibilidade do hardware com LibreHardwareMonitor.
+**iCUE não encontra os dispositivos Corsair**
+- Abra o iCUE e habilite **Enable SDK**.
+- Confirme que a DLL oficial do SDK está disponível na pasta de configuração do usuário.
+- Evite que o OpenRGB e o iCUE tentem controlar o mesmo dispositivo simultaneamente.
+
+**Ventoinhas ou sensores não aparecem**
+- Confira a compatibilidade com LibreHardwareMonitor.
 - Instale o PawnIO quando necessário.
-- Tente iniciar o aplicativo como administrador. O controle de ventoinhas da placa-mãe pode depender dessa permissão.
+- Execute o aplicativo com a elevação solicitada pelo Windows.
+- Lembre que nem todo sensor expõe um canal de controle gravável.
 
-**O RGB da RAM ou de alguns componentes da placa-mãe não aparece**
-- Esses dispositivos podem exigir acesso de baixo nível pelo PawnIO e execução elevada.
-- O suporte depende do controlador e da placa-mãe.
+**O Ucal Pro não mapeia as teclas corretamente**
+- Abra a tela de calibração e associe os slots aos locais físicos correspondentes.
+- Confira o layout do teclado e a conexão USB.
+- O knob do modelo documentado não possui LED.
 
-**O aplicativo não recebe iluminação de um jogo**
-- Verifique se a integração correspondente está habilitada.
-- No CS2 e Dota 2, confira a instalação do arquivo de configuração GSI e reinicie o jogo.
-- No League of Legends, os dados só ficam disponíveis durante uma partida.
-- Para jogos via Chroma, confira se a porta local está livre e se outro software não está interceptando a integração.
+**A iluminação do jogo não reage**
+- Confira se a integração correspondente está habilitada.
+- Para CS2 e Dota 2, verifique a configuração Game State Integration.
+- Para League of Legends, os dados da Live Client Data API são disponibilizados durante uma partida.
+- Para integrações Chroma, confira a disponibilidade da interface/porta local e possíveis conflitos com outros softwares.
 
-### Logs
+### Logs e configurações
 
-O log da instalação fica em:
+No Windows, os dados persistentes são armazenados em:
+
+```text
+%APPDATA%\syntra-studio\
+```
+
+O log principal da instalação fica em:
 
 ```text
 %APPDATA%\syntra-studio\syntra-studio.log
 ```
 
-## Licença e atribuições
+## CI e publicação
 
-O Syntra Studio é distribuído sob a licença **GNU General Public License v2.0 ou posterior (GPL-2.0-or-later)**.
+O repositório contém um workflow em `.github/workflows/build.yml` para build Windows, testes, empacotamento e publicação de Releases. O fluxo de build local documentado e validado pelo projeto está em `scripts/build-windows.ps1`.
 
-O projeto incorpora o núcleo do OpenRGB, também licenciado sob GPL-2.0. Consulte o arquivo [LICENSE](LICENSE) e os avisos de licença incluídos na distribuição para os termos completos e componentes de terceiros.
+**Nota de manutenção:** a revisão encontrou referências antigas no workflow de CI, incluindo caminhos `prisma_rgb/`, artefatos `PrismaRGB` e especificações antigas do PyInstaller. O código atual usa `syntra_studio/` e `packaging/windows/syntra-studio.spec`. Portanto, o status do badge de Actions deve ser conferido; o README não declara o CI como aprovado até que essas referências sejam alinhadas e o workflow execute com sucesso.
 
-- [Repositório Syntra Studio](https://github.com/Morfy3D/SyntraStudio)
+## Licença e componentes de terceiros
+
+O projeto declara **GNU General Public License v2.0 ou posterior (GPL-2.0-or-later)**. Consulte o arquivo [LICENSE](LICENSE) para o texto integral.
+
+O núcleo OpenRGB embarcado também é distribuído sob GPL-2.0. O processo de build copia o aviso de licença do OpenRGB para a distribuição. Componentes externos, como LibreHardwareMonitor, PawnIO e o SDK Corsair, mantêm seus próprios termos e condições; a licença do Syntra não substitui as licenças desses componentes.
+
+- [Releases](https://github.com/Morfy3D/SyntraStudio/releases)
+- [Código-fonte](https://github.com/Morfy3D/SyntraStudio)
 - [OpenRGB](https://openrgb.org)
 - [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor)
+- [Corsair iCUE SDK](https://github.com/CorsairOfficial/cue-sdk)
+- [PawnIO](https://pawnio.eu)
