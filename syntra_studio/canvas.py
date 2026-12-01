@@ -14,10 +14,11 @@ from __future__ import annotations
 import math
 import threading
 
+from . import canvas_fx
 from .color import BLACK, RGB
 
-SOURCES = [("wave", "Onda"), ("plasma", "Plasma"), ("spin", "Giro"), ("ripple", "Ondulação"),
-           ("media", "Vídeo ou GIF"), ("screen", "Espelhar a tela")]
+# Efeitos calculados (biblioteca em canvas_fx) + vídeo/GIF e tela
+SOURCES = [(e.id, e.name) for e in canvas_fx.EFFECTS] + [("media", "Vídeo ou GIF"), ("screen", "Espelhar a tela")]
 SHAPES = [("line", "Linha"), ("ring", "Anel"), ("grid", "Grade")]
 
 
@@ -48,19 +49,11 @@ def _hsv(h: float, s: float = 1.0, v: float = 1.0) -> RGB:
 
 
 def effect_color(source: str, x: float, y: float, t: float, c1: RGB, c2: RGB, speed: float = 1.0) -> RGB:
-    s = max(.05, speed)
-    if source == "wave":
-        return _hsv(x * .8 + y * .3 - t * .2 * s)
-    if source == "plasma":
-        v = (math.sin(x * 9 + t * 1.3 * s) + math.sin(y * 7 - t * s) + math.sin((x + y) * 6 + t * .7 * s)) / 3
-        return _hsv(.55 + v * .35)
-    if source == "spin":
-        return _hsv(math.atan2(y - .5, x - .5) / (2 * math.pi) + t * .15 * s)
-    if source == "ripple":
-        d = math.hypot(x - .5, (y - .5) * .6)
-        k = (math.sin(d * 25 - t * 4 * s) + 1) / 2
-        return c1.lerp(c2, k)
-    return BLACK
+    """Cor de um ponto (uso avulso; o motor usa ``Canvas.sample``, que monta o quadro uma vez só)."""
+    fx = canvas_fx.BY_ID.get(source)
+    if fx is None:
+        return BLACK
+    return fx.make(t, max(.05, speed), c1, c2)(x, y)
 
 
 class Canvas:
@@ -71,6 +64,8 @@ class Canvas:
         self._lock = threading.Lock()
         self._img: list[list[RGB]] | None = None  # [linha][coluna], atualizada pela interface
         self._cache: dict = {}
+        self._frames = canvas_fx.FrameCache()
+        self._frames_lock = threading.Lock()
 
     # -- configuração -------------------------------------------------------
     @property
@@ -140,7 +135,9 @@ class Canvas:
         if src in ("media", "screen"):
             out = [self._pixel(x, y) for x, y in pos]
         else:
-            out = [effect_color(src, x, y, t, c1, c2, speed) for x, y in pos]
+            with self._frames_lock:  # motor e prévia pedem o mesmo quadro: monta uma vez
+                fn = self._frames.get(src, t, speed, c1, c2)
+            out = [fn(x, y) for x, y in pos]
         if brightness < 1:
             out = [c.scaled(brightness) for c in out]
         return out

@@ -7,10 +7,12 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, QUrl
-from PySide6.QtGui import QColor, QFont, QGuiApplication, QImage, QMovie, QPainter, QPen
+from PySide6.QtGui import QColor, QFont, QGuiApplication, QImage, QMovie, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import QFileDialog, QHBoxLayout, QSlider, QVBoxLayout, QWidget
 
-from ..canvas import SHAPES, SOURCES, effect_color, led_positions
+from .. import canvas_fx
+from ..canvas import SHAPES, led_positions
+from .fx_gallery import FxGallery
 from ..color import RGB
 from .pages import page_base, section
 from .widgets import ChipGroup, ColorButton, ThemedWidget, button, label
@@ -150,20 +152,26 @@ class CanvasView(QWidget, ThemedWidget):
         cv = self.win.manager.canvas
         t = time.monotonic() - self.win._t0
         # fundo: a própria imagem do canvas, em baixa resolução
-        cols, rows = 48, 27
-        cw, ch = a.width() / cols, a.height() / rows
+        cols, rows = 40, 22
         g.setPen(Qt.NoPen)
         g_s = self.win.manager.config.global_settings
         c1 = RGB.from_hex(g_s.colors[0]) if g_s.colors else RGB(255, 255, 255)
         c2 = RGB.from_hex(g_s.colors[1]) if len(g_s.colors) > 1 else RGB(0, 0, 0)
+        fx = canvas_fx.BY_ID.get(cv.source)
+        fn = fx.make(t, max(.05, g_s.speed), c1, c2) if fx is not None else cv._pixel
+        img = QImage(cols, rows, QImage.Format_RGB32)
         for yy in range(rows):
             for xx in range(cols):
-                x, y = (xx + .5) / cols, (yy + .5) / rows
-                c = cv._pixel(x, y) if cv.source in ("media", "screen") else effect_color(cv.source, x, y, t, c1, c2, g_s.speed)
-                q = QColor(c.r, c.g, c.b)
-                q.setAlphaF(.35)
-                g.setBrush(q)
-                g.drawRect(QRectF(a.left() + xx * cw, a.top() + yy * ch, cw + .5, ch + .5))
+                c = fn((xx + .5) / cols, (yy + .5) / rows)
+                img.setPixel(xx, yy, (255 << 24) | (c.r << 16) | (c.g << 8) | c.b)
+        g.save()
+        clip = QPainterPath()
+        clip.addRoundedRect(a, 10, 10)
+        g.setClipPath(clip)
+        g.setRenderHint(QPainter.SmoothPixmapTransform)
+        g.setOpacity(.45)
+        g.drawImage(a, img)
+        g.restore()
         g.setPen(QPen(QColor(p.line), 1))
         g.setBrush(Qt.NoBrush)
         g.drawRoundedRect(a, 10, 10)
@@ -252,9 +260,17 @@ class CanvasPage(QWidget):
         outer.addWidget(page)
 
         src, sl = section("O que passa no canvas")
-        self.source = ChipGroup(SOURCES, win.manager.canvas.source)
-        self.source.changed.connect(self._source)
-        sl.addWidget(self.source)
+        cur = win.manager.canvas.source
+        self.kind = ChipGroup([("fx", "Efeitos"), ("media", "Vídeo ou GIF"), ("screen", "Espelhar a tela")],
+                              cur if cur in ("media", "screen") else "fx")
+        self.kind.changed.connect(self._kind)
+        sl.addWidget(self.kind)
+        g0 = win.manager.config.global_settings
+        cs0 = list(g0.colors) + ["#5FE1FF", "#B14DFF"]
+        self.gallery = FxGallery(lambda: win.palette, cur if cur in canvas_fx.BY_ID else "",
+                                 RGB.from_hex(cs0[0]), RGB.from_hex(cs0[1]), g0.speed)
+        self.gallery.chosen.connect(self._source)
+        sl.addWidget(self.gallery)
         media = QHBoxLayout()
         self.pick = button("Escolher vídeo ou GIF…")
         self.pick.clicked.connect(self._pick_media)
@@ -289,6 +305,8 @@ class CanvasPage(QWidget):
         sl.addWidget(self.opts_box)
         self.note = label("", "small", wrap=True)
         sl.addWidget(self.note)
+        sl.removeWidget(self.gallery)  # cores e velocidade ficam acima da galeria (antes ficavam lá embaixo)
+        sl.addWidget(self.gallery)
         lay.addWidget(src)
 
         lsec, ll = section("Layout", "Arraste cada dispositivo ou saída para onde ele fica no seu setup. Clique para "
@@ -335,6 +353,7 @@ class CanvasPage(QWidget):
 
     def tick(self) -> None:
         self.view.update()
+        self.gallery.tick()
 
     def select(self, sel) -> None:
         self._sel = sel
@@ -377,13 +396,28 @@ class CanvasPage(QWidget):
         self.media_name.setVisible(src == "media")
         path = cv.config.get("media", "")
         self.media_name.setText(Path(path).name if path else "Nenhum arquivo escolhido")
-        self.c1.setVisible(src == "ripple")
-        self.c2.setVisible(src == "ripple")
+        fx = canvas_fx.BY_ID.get(src)
+        self.kind.set_value("fx" if fx else src)
+        self.gallery.setVisible(fx is not None)
+        self.opts_box.setVisible(src != "screen")
+        self.c1.setVisible(bool(fx and fx.colors))
+        self.c2.setVisible(bool(fx and fx.colors))
         notes = {"screen": "As cores do seu monitor principal vão para o PC (10 vezes por segundo).",
                  "media": self.win.canvas_feed.error or "O vídeo ou GIF toca em repetição, sem som."}
-        self.note.setText(notes.get(src, "Efeito calculado pelo Syntra Studio."))
+        self.note.setText(notes.get(src, f"{fx.name}: efeito calculado pelo Syntra Studio" + (
+            " com as cores escolhidas." if fx and fx.colors else ".") if fx else ""))
+
+    def _kind(self, kind: str) -> None:
+        if kind == "fx":  # volta para o último efeito escolhido (ou o primeiro da galeria)
+            last = self.win.manager.canvas.config.get("last_fx", "fireplace")
+            self.gallery.select(last)
+            self._source(last)
+        else:
+            self._source(kind)
 
     def _source(self, src: str) -> None:
+        if src in canvas_fx.BY_ID:
+            self.win.manager.canvas.config["last_fx"] = src
         self.win.manager.canvas.config["source"] = src
         self.win.canvas_feed.apply()
         self.win._save_timer.start()
@@ -401,6 +435,7 @@ class CanvasPage(QWidget):
         cs = (list(g.colors) + ["#5FE1FF", "#B14DFF"])[:2]
         cs[i] = color
         g.colors = cs
+        self.gallery.set_colors(RGB.from_hex(cs[0]), RGB.from_hex(cs[1]), g.speed)
         self.win.remember_color(color)
         self.win.apply_to_all(True)
 

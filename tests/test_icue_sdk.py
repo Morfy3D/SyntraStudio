@@ -22,19 +22,22 @@ def _obj(x):
 
 
 class FakeICue:
-    """Commander Core XT: canal 1 com 6 fans QL (34 LEDs) e 284 reservados; canal 2 com 16."""
+    """Commander Core XT igual ao do log do usuário: o iCUE informa 6 QL (34) + 6 LL (16) = 300 LEDs,
+    mas agrupa os ids como 284 (grupo 11) + 16 (grupo 12)."""
 
-    def __init__(self):
+    def __init__(self, full_info=True):
+        self.full_info = full_info
         self.sent, self.control, self.cb = [], [], None
         self.reject = set()
         self.err = 0
+        self.colors = {}
         ch1 = [(11 << 16) | i for i in range(284)]
         ch2 = [(12 << 16) | i for i in range(16)]
         self.ids = ch1 + ch2
         self._keep = []
         for name in ("CorsairConnect", "CorsairGetDevices", "CorsairGetLedPositions", "CorsairSetLedColors",
                      "CorsairRequestControl", "CorsairReadDeviceProperty", "CorsairFreeProperty",
-                     "CorsairDisconnect"):
+                     "CorsairDisconnect", "CorsairGetLedColors"):
             setattr(self, name, FakeFn(getattr(self, "_" + name)))
 
     def state(self, st):
@@ -61,7 +64,10 @@ class FakeICue:
 
     def _CorsairReadDeviceProperty(self, _id, prop, index, p):
         p = _obj(p)
-        data = {(12, 0): [34] * 6, (13, 0): [5] * 6}.get((prop, index))
+        data = {(12, 0): [34] * 6, (13, 0): [5] * 6}
+        if self.full_info:
+            data.update({(12, 1): [16] * 6, (13, 1): [3] * 6})
+        data = data.get((prop, index))
         if data is None:
             return 4
         arr = (ctypes.c_int32 * len(data))(*data)
@@ -78,8 +84,16 @@ class FakeICue:
         self.control.append((dev, level))
         return 0
 
+    def _CorsairGetLedColors(self, _dev, n, arr):
+        for i in range(n):
+            r, g, b = self.colors.get(arr[i].id, (0, 0, 0))
+            arr[i].r, arr[i].g, arr[i].b = r, g, b
+        return 0
+
     def _CorsairSetLedColors(self, _dev, n, arr):
         ids = [arr[i].id for i in range(n)]
+        if not self.err and not (self.reject & set(ids)):
+            self.colors.update({arr[i].id: (arr[i].r, arr[i].g, arr[i].b) for i in range(n)})
         if self.err:
             return self.err
         if self.reject & set(ids):
@@ -88,7 +102,7 @@ class FakeICue:
         return 0
 
 
-def _device(fake):
+def _device(fake):  # noqa: D103
     s = icue.ICueSession(fake)
     [d] = s.devices()
     return s, d
@@ -96,9 +110,22 @@ def _device(fake):
 
 def test_zones_follow_icue_channels():
     _s, d = _device(FakeICue())
-    assert [z.name for z in d.zones] == [f"Canal 1 · Fan QL {i}" for i in range(1, 7)] + ["Canal 2"]
-    assert [z.led_count for z in d.zones] == [34] * 6 + [16]
-    assert d.zone_ids[1][0] == (11 << 16) | 34  # fan 2 começa no LED 34 do canal 1
+    assert [z.name for z in d.zones] == ([f"Canal 1 · Fan QL {i}" for i in range(1, 7)] +
+                                         [f"Canal 2 · Fan LL {i}" for i in range(1, 7)])
+    assert [z.led_count for z in d.zones] == [34] * 6 + [16] * 6
+    assert d.zone_ids[1][0] == (11 << 16) | 34  # fan 2 começa no LED 34 do grupo 11
+    assert d.zone_ids[6][0] == (11 << 16) | 204  # a 1ª LL continua no grupo 11 (é assim que o iCUE agrupa)
+    assert d.zone_ids[11] == [(12 << 16) | i for i in range(16)]  # só a última LL fica no grupo 12
+    assert not d._spill
+
+
+def test_leds_outside_zones_still_get_color():
+    """Se o iCUE informar menos LEDs do que lista, os que sobram recebem a cor da zona anterior (não ficam apagados)."""
+    fake = FakeICue(full_info=False)
+    _s, d = _device(fake)
+    assert [z.led_count for z in d.zones] == [34] * 6 + [16] and len(d._spill) == 80
+    d.set_frame({zi: [RGB(zi * 10, 0, 0)] * z.led_count for zi, z in enumerate(d.zones)})
+    assert len(fake.sent[-1]) == 300 and sorted(fake.sent[-1]) == sorted(fake.ids)
 
 
 def test_frame_requests_control_and_sends_every_fan_led():
@@ -107,7 +134,7 @@ def test_frame_requests_control_and_sends_every_fan_led():
     d.on_software_mode()
     d.set_frame({zi: [RGB(255, 0, 0)] * z.led_count for zi, z in enumerate(d.zones)})
     assert fake.control == [(b"{xt}", 1)]
-    assert len(fake.sent[-1]) == 34 * 6 + 16
+    assert len(fake.sent[-1]) == 300 and sorted(fake.sent[-1]) == sorted(fake.ids)  # todos os LEDs, como na 0.5.6
     d.set_frame({0: [RGB(1, 2, 3)] * 34})
     assert len(fake.control) == 1  # o controle só é pedido de novo depois de reconectar
     fake.state(5)  # iCUE fechou
@@ -124,7 +151,7 @@ def test_errors_never_raise_and_bad_leds_are_dropped():
     d.set_frame(frame)  # não levanta: acha o LED recusado
     assert d._bad == {(11 << 16) | 5}
     d.set_frame(frame)
-    assert (11 << 16) | 5 not in fake.sent[-1] and len(fake.sent[-1]) == 34 * 6 + 16 - 1
+    assert (11 << 16) | 5 not in fake.sent[-1] and len(fake.sent[-1]) == 299
     fake.err = icue.CE_NO_CONTROL
     d.set_frame(frame)  # sem controle: não levanta e pede de novo no próximo quadro
     assert d._gen == -1
@@ -147,3 +174,73 @@ def test_openrgb_leaves_commander_core_to_icue_on_first_run(tmp_path):
     openrgb.write_openrgb_settings(tmp_path, [], corsair_off=False)
     det = json.loads((tmp_path / "OpenRGB.json").read_text(encoding="utf-8"))["Detectors"]["detectors"]
     assert det["Corsair Commander Core XT"] is True
+
+
+def test_diagnostic_plan_runs_and_builds_report():
+    from syntra_studio import icue_diag
+
+    fake = FakeICue()
+    _s, d = _device(fake)
+    steps = icue_diag.plan(d)
+    assert steps[0].title == "Tudo em vermelho" and len(steps[0].colors) == 300
+    assert any("grupo 12" in st.title for st in steps) and steps[-1].exclusive
+    res = icue_diag.run_step(d, steps[1])  # só o grupo 11 em verde
+    assert res["SetLedColors"] == 0 and res["GetLedColors"] == 0
+    assert set(res["cores_lidas"].values()) <= {"#00ff00", "#000000"}
+    steps[1].answer = "não"
+
+    class M:
+        corsair_conflict = False
+
+    text = icue_diag.report(d, M(), steps)
+    assert "resposta = não" in text and "Commander CORE XT" in text and "grupo 11" in text
+
+
+def test_diagnostic_dialog_walks_all_steps(tmp_path, monkeypatch):
+    import os
+
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+
+    from syntra_studio import icue_diag
+    from syntra_studio.gui.icue_diag_dialog import IcueDiagDialog
+
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.setattr(icue_diag, "save", lambda text: tmp_path / "r.txt")
+    fake = FakeICue()
+    _s, d = _device(fake)
+
+    from PySide6.QtWidgets import QWidget
+
+    class FakeWin(QWidget):
+        def __init__(self):
+            super().__init__()
+            self.applied = []
+
+            class Eng:
+                def set_job(self, *_a):
+                    pass
+
+            class Man:
+                engine = Eng()
+                corsair_conflict = False
+            self.manager = Man()
+
+        def device_name(self, dev):
+            return dev.name
+
+        def theme_widget(self, _w):
+            pass
+
+        def request_apply(self, devs, *_a, **_k):
+            self.applied.append(devs)
+
+    w = FakeWin()
+    dlg = IcueDiagDialog(w, d)
+    dlg._next()
+    for _ in dlg.steps:
+        dlg._answer("não")
+    assert dlg.out.isVisibleTo(dlg) and "resposta = não" in dlg.out.toPlainText()
+    assert fake.sent  # mandou cores em cada passo
+    dlg.close()
+    assert w.applied  # devolveu o efeito normal

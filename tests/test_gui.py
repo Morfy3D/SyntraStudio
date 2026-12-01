@@ -450,3 +450,17 @@ def test_layers_box_adds_edits_and_removes(qapp, window):
     box._remove(1)
     assert win.manager.settings(dev).layers == [{"type": "reactive", "color": "#ff0000", "duration": 0.5}]
     assert calls and box.rows.count() == 1
+
+
+def test_canvas_gallery_picks_effect(qapp, window):
+    win = window
+    win.go("canvas")
+    page = win.canvas_page
+    page.gallery.tiles["neon_sunset"].click()
+    assert win.manager.canvas.source == "neon_sunset" and page.gallery.tiles["neon_sunset"].isChecked()
+    page.kind.set_value("screen")
+    page._kind("screen")
+    assert win.manager.canvas.source == "screen" and not page.gallery.isVisibleTo(page)
+    page._kind("fx")
+    assert win.manager.canvas.source == "neon_sunset"  # volta para o último efeito
+    page.tick()

@@ -570,8 +570,14 @@ class DevicePage(QWidget):
         lay.addWidget(sec)
         self._controlled.append(sec)
 
+        if getattr(d, "static_only", False):
+            sl.addWidget(label("Este teclado grava a luz na memória dele, como o \"salvar\" do app da Redragon. "
+                               "Por isso o Syntra só grava quando você muda algo, e efeitos animados ficam como uma "
+                               "imagem parada do efeito (animar exigiria regravar sem parar, e o teclado pisca a "
+                               "cada gravação). Para animação, use os efeitos do próprio teclado (Fn + teclas).",
+                               "muted", wrap=True))
         self.layers_box = None
-        if has_matrix:  # efeito personalizado: o efeito acima + camadas que reagem às teclas
+        if has_matrix and not getattr(d, "static_only", False):  # efeito personalizado: efeito + camadas
             from .layers_box import LayersBox
 
             ls, ll = section("Efeito personalizado", "Combine o efeito com camadas por cima, como no Razer Chroma "
@@ -625,6 +631,18 @@ class DevicePage(QWidget):
 
             self.ucal = UcalCalibration(win, d)
             lay.addWidget(self.ucal.box)
+        if getattr(d, "kind", "") == "icue":  # fans que não acendem: teste guiado com relatório
+            dsec, dl = section("Diagnóstico", "As fans não acendem ou acendem errado? O teste acende de jeitos "
+                                              "diferentes, pergunta o que você viu e cria um relatório para enviar.")
+            diag = button("Testar as fans", "primary")
+
+            def open_diag():
+                from .icue_diag_dialog import IcueDiagDialog
+
+                IcueDiagDialog(win, d).exec()
+            diag.clicked.connect(open_diag)
+            dl.addWidget(diag, 0, Qt.AlignLeft)
+            lay.addWidget(dsec)
         lay.addStretch()
         self._hw = mode_info(d, win.manager.settings(d).mode)["hw"]
         self.refresh()

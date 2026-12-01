@@ -903,7 +903,9 @@ class MainWindow(QMainWindow):
             t = time.monotonic() - self._t0
         for d in self.devices:
             st = self._states.setdefault(d.id, EffectState())
-            self.frames[d.id] = preview_frame(self.manager.settings(d), d, t, st, self.manager.canvas)
+            # aparelho que grava a luz na memória mostra a mesma "foto" parada que recebe
+            tt = 0.0 if getattr(d, "static_only", False) else t
+            self.frames[d.id] = preview_frame(self.manager.settings(d), d, tt, st, self.manager.canvas)
         all_cols = []
         for d in self.included_devices():
             fr = self.frames.get(d.id, {})

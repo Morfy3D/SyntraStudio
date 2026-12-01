@@ -169,3 +169,26 @@ def test_layout_matches_k673_abnt2_and_firmware_grid():
     assert geo["Insert"][0] == geo["Delete"][0] == geo["Page Up"][0] == geo["Page Down"][0] == 15.5
     assert geo["F1"][0] == 2 and geo["Enter"][3] == 2 and geo["Space"][2] == 6.25
     assert "End" not in z.keys and "Home" not in z.keys
+
+
+def test_ucal_is_written_like_the_redragon_save_not_streamed(monkeypatch):
+    """O comando grava na memória do teclado: efeito animado vira uma imagem, gravada só quando muda."""
+    from syntra_studio.effects import DeviceJob, EffectEngine
+
+    monkeypatch.setattr(ucal, "MIN_INTERVAL", 0.01)
+    monkeypatch.setattr(ucal, "SETTLE", 0.05)
+    io = FakeIO()
+    d = ucal.UcalProDevice(io, {})
+    assert d.static_only
+    e = EffectEngine()
+    e.set_job(d, DeviceJob("rainbow", [RGB(255, 0, 0)]))
+    for _ in range(10):  # 10 quadros de um efeito animado
+        e.tick()
+    d.flush()
+    assert io.sent == [0x84, 0x04, 0x06]  # uma gravação só
+    e.set_job(d, DeviceJob("static", [RGB(0, 0, 255)]))  # mudou o efeito: grava de novo
+    e.tick()
+    e.tick()
+    d.flush()
+    assert io.sent == [0x84, 0x04, 0x06] * 2
+    d.close()

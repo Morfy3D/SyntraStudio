@@ -229,8 +229,15 @@ class EffectEngine:
         for dev_id, (device, job) in jobs:
             if dev_id in blinks and blinks[dev_id][2] > now:
                 continue
+            # aparelho que grava a luz na memória (Ucal Pro): uma "foto" do efeito, só quando ele muda;
+            # sem animação, camadas nem jogo (cada gravação faz o teclado piscar)
+            static_only = getattr(device, "static_only", False)
+            if static_only and dev_id not in dirty:
+                continue
+            dev_scene = None if static_only else scene
+            tt = 0.0 if static_only else t  # a "foto" é sempre o mesmo instante (igual à prévia na tela)
             # efeitos estáticos só precisam ser enviados quando mudam (ou quando o jogo entra/sai)
-            if not job.animated and dev_id not in dirty and scene is None and dev_id not in self._gamed:
+            if not job.animated and dev_id not in dirty and dev_scene is None and dev_id not in self._gamed:
                 continue
             frame = {}
             for zi, z in enumerate(device.zones):
@@ -238,17 +245,17 @@ class EffectEngine:
                 if j.effect == "canvas" and self.canvas is not None:
                     c1 = j.colors[0] if j.colors else RGB(255, 255, 255)
                     c2 = j.colors[1] if len(j.colors) > 1 else BLACK
-                    frame[zi] = self.canvas.sample(dev_id, zi, z, t, c1, c2, j.speed, j.brightness)
+                    frame[zi] = self.canvas.sample(dev_id, zi, z, tt, c1, c2, j.speed, j.brightness)
                     continue
-                frame[zi] = render(j.effect, zi, z, t, j.colors, j.speed, j.brightness, j.custom, self._states[dev_id])
-            if job.layers:  # efeito personalizado: tecla acende, onda... por cima do efeito
+                frame[zi] = render(j.effect, zi, z, tt, j.colors, j.speed, j.brightness, j.custom, self._states[dev_id])
+            if job.layers and not static_only:  # efeito personalizado: tecla acende, onda... por cima do efeito
                 inp = layers_mod.key_input()
                 inp.poll(now)
                 for zi, z in enumerate(device.zones):
                     if z.matrix and zi in frame:
                         frame[zi] = layers_mod.apply_layers(z, frame[zi], job.layers, now, inp)
-            if scene is not None:
-                frame = scene.apply(device, frame)
+            if dev_scene is not None:
+                frame = dev_scene.apply(device, frame)
                 self._gamed.add(dev_id)
             else:
                 self._gamed.discard(dev_id)

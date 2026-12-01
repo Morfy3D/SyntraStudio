@@ -27,7 +27,8 @@ GLOBAL_RGB = (29, 30, 31)
 PLANE_A, PLANE_B, PLANE_C, SLOTS = 8, 134, 260, 126
 CHANNEL_PLANES = {"r": PLANE_A, "g": PLANE_C, "b": PLANE_B}  # inferência condicional (ver docstring)
 TAIL = (386, 520)
-MIN_INTERVAL = 0.3  # no máximo ~3 transações por segundo: mais rápido o teclado pisca e desconecta
+MIN_INTERVAL = 1.0  # entre duas gravações
+SETTLE = 0.6  # espera a luz parar de mudar (ex.: arrastando a cor) antes de gravar
 REPORT_GAP = 0.004  # pausa entre os 3 relatórios de uma transação
 
 
@@ -194,13 +195,18 @@ def _quant(c: RGB) -> RGB:
 
 
 class UcalProDevice(Device):
-    """Envio por uma thread própria: só o quadro mais recente, em ritmo fixo, uma transação por vez.
+    """O comando capturado grava a luz na memória do teclado (como o "salvar" do app da Redragon): cada envio
+    regrava e o teclado pisca. Por isso ``static_only``: o motor manda só uma imagem quando o efeito muda, e aqui
+    ela só é gravada depois que parar de mudar.
+
+    Envio por uma thread própria: só o quadro mais recente, em ritmo fixo, uma transação por vez.
 
     O motor de efeitos nunca espera o USB (a escrita de Feature Report bloqueia), quadros repetidos não saem
     e, se o teclado cair, a thread reconecta com espera crescente sem travar o app.
     """
 
     kind = "ucal"
+    static_only = True
 
     def __init__(self, transport, mapping: dict[str, int] | None = None) -> None:
         super().__init__(_NoTransport(), "Redragon Ucal Pro", "258A:010C")
@@ -213,6 +219,7 @@ class UcalProDevice(Device):
         self._cv = threading.Condition()
         self._want: dict[int, RGB] | None = None  # quadro mais recente ainda não enviado
         self._sent: dict[int, RGB] | None = None  # último quadro que o teclado recebeu
+        self._want_at = 0.0  # quando o quadro pendente mudou pela última vez
         self._stop = False
         self._thread: threading.Thread | None = None
 
@@ -263,6 +270,7 @@ class UcalProDevice(Device):
             if slots == self._sent or slots == self._want:
                 return
             self._want = slots
+            self._want_at = time.monotonic()
             if self._thread is None or not self._thread.is_alive():
                 self._stop = False
                 self._thread = threading.Thread(target=self._run, name="ucal-tx", daemon=True)
@@ -279,8 +287,14 @@ class UcalProDevice(Device):
                 if self._stop:
                     return
             wait = MIN_INTERVAL - (time.monotonic() - last)
-            if wait > 0:  # ritmo fixo: no máximo uma transação a cada MIN_INTERVAL
+            if wait > 0:  # no máximo uma gravação a cada MIN_INTERVAL
                 time.sleep(wait)
+            while True:  # só grava quando a luz parar de mudar
+                with self._cv:
+                    calm = SETTLE - (time.monotonic() - self._want_at)
+                if calm <= 0 or self._stop:
+                    break
+                time.sleep(min(calm, 0.1))
             with self._cv:
                 slots = self._want  # o mais recente (os intermediários foram descartados)
                 if slots is None or slots == self._sent:

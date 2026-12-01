@@ -139,6 +139,8 @@ class ICueSession:
         self._seen: dict[tuple[str, int], int] = {}
         self._reconnecting = False
         self._last_try = 0.0
+        self._lost_at = 0.0
+        self.details: dict = {}
         self._cb = _HANDLER(self._on_state)  # guardado: o iCUE chama de volta depois
         self._connect()
 
@@ -153,7 +155,9 @@ class ICueSession:
                "CorsairRequestControl": [ctypes.c_char_p, ctypes.c_int],
                "CorsairReadDeviceProperty": [ctypes.c_char_p, ctypes.c_int, ctypes.c_uint,
                                              ctypes.POINTER(_Property)],
-               "CorsairFreeProperty": [ctypes.POINTER(_Property)]}
+               "CorsairFreeProperty": [ctypes.POINTER(_Property)],
+               "CorsairGetLedColors": [ctypes.c_char_p, ctypes.c_int, ctypes.POINTER(_LedColor)],
+               "CorsairSetLayerPriority": [ctypes.c_uint]}
         for name, args in sig.items():
             fn = getattr(self.dll, name, None)
             if fn is not None:
@@ -184,6 +188,15 @@ class ICueSession:
 
     def _on_state(self, _ctx, ev) -> None:
         st = ev.contents.state
+        try:
+            d = ev.contents.details
+            v = lambda x: f"{x.major}.{x.minor}.{x.patch}"  # noqa: E731
+            self.details = {"cliente": v(d.clientVersion), "servidor": v(d.serverVersion),
+                            "icue": v(d.serverHostVersion)}
+        except Exception:  # pragma: no cover - estrutura vinda do SDK
+            pass
+        if st != CSS_CONNECTED and self.state == CSS_CONNECTED:
+            self._lost_at = time.monotonic()
         if st != self.state:
             log.info("iCUE: %s", STATES.get(st, st))
             if st == CSS_CONNECTED:
@@ -198,6 +211,8 @@ class ICueSession:
         """iCUE fechou ou reiniciou: tenta de novo em segundo plano, no máximo a cada 5 s."""
         if self.connected or self._reconnecting or time.monotonic() - self._last_try < 5:
             return
+        if self.state in (2, 3, 5) and time.monotonic() - self._lost_at < 30:
+            return  # conectando / tempo esgotado / perdida: o SDK reconecta sozinho (chamar Connect dava erro 5)
         self._reconnecting, self._last_try = True, time.monotonic()
 
         def job():
@@ -215,10 +230,30 @@ class ICueSession:
 
         threading.Thread(target=job, name="icue-reconnect", daemon=True).start()
 
+    def read_colors(self, device_id: bytes, ids: list[int]) -> tuple[int, list[RGB]]:
+        """Cores que o iCUE diz ter para esses LEDs (diagnóstico)."""
+        fn = getattr(self.dll, "CorsairGetLedColors", None)
+        if fn is None or not ids:
+            return -1, []
+        arr = (_LedColor * len(ids))()
+        for i, lid in enumerate(ids):
+            arr[i].id = lid
+        with self.lock:
+            err = self.check("CorsairGetLedColors", fn(device_id, len(ids), arr))
+        return err, [RGB(arr[i].r, arr[i].g, arr[i].b) for i in range(len(ids))]
+
     def request_control(self, device_id: bytes) -> int:
         with self.lock:
-            return self.check("CorsairRequestControl",
-                              self.dll.CorsairRequestControl(device_id, CAL_EXCLUSIVE_LIGHTING))
+            err = self.check("CorsairRequestControl",
+                             self.dll.CorsairRequestControl(device_id, CAL_EXCLUSIVE_LIGHTING))
+            # nossa camada fica acima da iluminação do iCUE mesmo sem o controle exclusivo
+            fn = getattr(self.dll, "CorsairSetLayerPriority", None)
+            if fn is not None:
+                self.check("CorsairSetLayerPriority", fn(ctypes.c_uint(255)))
+        if err == CE_NO_CONTROL:
+            log.info("iCUE não deu o controle exclusivo de %s: outro programa (SignalRGB, outro Syntra aberto) "
+                     "pode estar com ele; seguimos no modo compartilhado", device_id.decode("utf-8", "ignore"))
+        return err
 
     def devices(self) -> list["ICueDevice"]:
         arr = (_DeviceInfo * 64)()
@@ -352,6 +387,22 @@ def split_zones(device_type: int, leds: list[tuple[int, float, float]],
         if size:
             return [(f"Pente {i + 1}", [p[0] for p in ordered[i * size:(i + 1) * size]]) for i in range(n // size)]
         return [("LEDs", [p[0] for p in ordered])]
+    infos = [ch for ch in (channels or [])]
+    if infos and sum(n for ch in infos for n, _t in ch) == len(ordered):
+        # Os grupos do iCUE nem sempre são os canais: no Commander Core XT do usuário o iCUE informa
+        # 6 QL (204) + 6 LL (96) = 300, mas agrupa os LEDs como 284 + 16. A ordem dos LEDs segue a das fans,
+        # então a lista inteira é dividida na ordem informada e nenhum LED fica sem cor.
+        zones, pos = [], 0
+        multi = sum(1 for ch in infos if ch) > 1
+        for ci, ch in enumerate(infos, 1):
+            count: dict[str, int] = {}
+            for n, t in ch:
+                tname = CHANNEL_TYPES.get(t, "Parte")
+                count[tname] = count.get(tname, 0) + 1
+                label_ = f"{tname} {count[tname]}"
+                zones.append((f"Canal {ci} · {label_}" if multi else label_, [p[0] for p in ordered[pos:pos + n]]))
+                pos += n
+        return zones
     groups: dict[int, list] = {}
     for p in ordered:
         groups.setdefault(p[0] >> 16, []).append(p)  # o iCUE guarda o grupo/canal nos 16 bits de cima do id
@@ -401,6 +452,16 @@ class ICueDevice(Device):
         self._base = [ids for _n, ids in parts]  # na ordem em que o iCUE entrega
         self._gen = -1
         self._bad: set[int] = set()
+        # LEDs que o iCUE lista mas que não couberam em nenhuma zona: recebem a cor da zona anterior a eles
+        # (até a 0.5.9 ficavam sem cor, e no Commander Core XT do usuário eram justamente fans ligadas)
+        assigned = {i for ids in self._base for i in ids}
+        firsts = sorted((min(ids), b) for b, ids in enumerate(self._base) if ids)
+        self._spill: list[tuple[int, int, int]] = []  # (id do LED, peça de origem, índice do LED na peça)
+        for k, lid in enumerate(i for i in sorted(p[0] for p in leds) if i not in assigned):
+            src = next((b for first, b in reversed(firsts) if first < lid), firsts[0][1] if firsts else 0)
+            self._spill.append((lid, src, k % max(1, len(self._base[src]))))
+        if self._spill:
+            log.info("%s: %d LEDs fora das zonas recebem a cor da zona anterior", name, len(self._spill))
         self.order = list(range(len(parts)))
         self._apply()
         log.info("%s: %s", name, ", ".join(f"{n}={len(ids)}" for n, ids in parts))
@@ -408,6 +469,7 @@ class ICueDevice(Device):
     def _apply(self) -> None:
         # o nome fica na posição ("Pente 1"), os LEDs vêm da peça escolhida para ela
         self.zone_ids = [self._base[k] for k in self.order]
+        self._pos_of = {b: pos for pos, b in enumerate(self.order)}  # peça -> posição na lista de saídas
         self._zones = [Zone(self._names[i], len(ids)) for i, ids in enumerate(self.zone_ids)]
 
     def set_order(self, order: list[int] | None) -> None:
@@ -454,6 +516,11 @@ class ICueDevice(Device):
             n = min(len(zids), len(cs))
             ids += zids[:n]
             colors += cs[:n]
+        for lid, b, k in self._spill:
+            cs = frame.get(self._pos_of.get(b, 0)) or []
+            if cs:
+                ids.append(lid)
+                colors.append(cs[k % len(cs)])
         if self._bad:
             keep = [i for i, x in enumerate(ids) if x not in self._bad]
             ids, colors = [ids[i] for i in keep], [colors[i] for i in keep]

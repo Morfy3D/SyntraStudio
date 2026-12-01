@@ -40,6 +40,9 @@ class HardwareEffect:
 
 class Device(ABC):
     kind: str = "device"
+    # True: o aparelho grava a luz na memória a cada envio (não aguenta efeito ao vivo); o motor manda só
+    # uma imagem quando o efeito muda
+    static_only: bool = False
 
     def __init__(self, transport: Transport, name: str, serial: str = "") -> None:
         self.transport = transport
