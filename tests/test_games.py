@@ -2,9 +2,9 @@ import json
 import time
 import urllib.request
 
-from prisma_rgb import games
-from prisma_rgb.color import BLACK, RGB
-from prisma_rgb.devices.base import Zone
+from syntra_studio import games
+from syntra_studio.color import BLACK, RGB
+from syntra_studio.devices.base import Zone
 
 
 def test_parse_cs2_state():
@@ -152,9 +152,9 @@ def test_scene_only_with_rgb_on_game_and_game_open():
 
 
 def test_engine_puts_scene_over_static_effect_and_restores():
-    from prisma_rgb.config import Config
-    from prisma_rgb.devices.openrgb_fake import FakeBackend
-    from prisma_rgb.manager import Manager
+    from syntra_studio.config import Config
+    from syntra_studio.devices.openrgb_fake import FakeBackend
+    from syntra_studio.manager import Manager
 
     b = FakeBackend()
     m = Manager(Config(), None, openrgb_backend=b)
@@ -230,7 +230,7 @@ def test_chroma_server_handshake_and_frame():
 
 
 def test_usb_scan_groups_and_marks_supported():
-    from prisma_rgb import usbscan
+    from syntra_studio import usbscan
 
     entries = [{"FriendlyName": "Dispositivo de entrada USB", "InstanceId": r"USB\VID_258A&PID_0049\5&1"},
                {"FriendlyName": "Redragon Ucal Pro", "InstanceId": r"HID\VID_258A&PID_0049&MI_00\7&2"},
@@ -242,7 +242,7 @@ def test_usb_scan_groups_and_marks_supported():
 
 
 def test_conflicting_apps_detected():
-    from prisma_rgb import conflicts
+    from syntra_studio import conflicts
 
     found = conflicts.running({"icue.exe", "explorer.exe", "corsair.service.exe"})
     assert found == [("iCUE", ["icue.exe", "corsair.service.exe"])]

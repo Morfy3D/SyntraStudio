@@ -240,8 +240,8 @@ DETECTOR_BY_USB = {
 def find_library() -> Path | None:
     """Procura a biblioteca: variável de ambiente, executável congelado, pacote, build local."""
     candidates = []
-    if os.environ.get("PRISMA_OPENRGB_LIB"):
-        candidates.append(Path(os.environ["PRISMA_OPENRGB_LIB"]))
+    if os.environ.get("SYNTRA_OPENRGB_LIB"):
+        candidates.append(Path(os.environ["SYNTRA_OPENRGB_LIB"]))
     if getattr(sys, "frozen", False):
         base = Path(getattr(sys, "_MEIPASS", Path(sys.executable).parent))
         candidates += [base / LIB_NAME, Path(sys.executable).parent / LIB_NAME]

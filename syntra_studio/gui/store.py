@@ -2,7 +2,7 @@
 
 Fica separado da tela (testável sem Qt) e da configuração dos dispositivos
 (``config.json``, que continua sendo do ``Manager``). Arquivos em
-``%APPDATA%\\prisma-rgb``: ``ui.json`` e ``profiles.json``.
+``%APPDATA%\\syntra-studio``: ``ui.json`` e ``profiles.json``.
 """
 
 from __future__ import annotations

@@ -1,11 +1,11 @@
 import math
 
-from prisma_rgb.canvas import Canvas, led_positions
-from prisma_rgb.color import RGB
-from prisma_rgb.config import Config
-from prisma_rgb.devices.base import Zone
-from prisma_rgb.devices.openrgb_fake import FakeBackend
-from prisma_rgb.manager import Manager
+from syntra_studio.canvas import Canvas, led_positions
+from syntra_studio.color import RGB
+from syntra_studio.config import Config
+from syntra_studio.devices.base import Zone
+from syntra_studio.devices.openrgb_fake import FakeBackend
+from syntra_studio.manager import Manager
 
 
 def test_positions_line_ring_grid():

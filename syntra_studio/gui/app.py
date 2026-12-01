@@ -44,10 +44,10 @@ from .widgets import (
 )
 from .worker import HardwareWorker
 
-log = logging.getLogger("prisma_rgb")
+log = logging.getLogger("syntra_studio")
 
 ICON_PATH = Path(__file__).resolve().parent.parent / "assets" / "icon.png"
-INSTANCE_KEY = "prisma-rgb-single-instance"
+INSTANCE_KEY = "syntra-studio-single-instance"
 EDGE = 5  # borda para redimensionar a janela sem moldura
 
 
@@ -971,7 +971,7 @@ def _setup_logging(verbose: bool) -> None:
     try:
         config_dir().mkdir(parents=True, exist_ok=True)
         handlers.append(logging.handlers.RotatingFileHandler(
-            config_dir() / "prisma-rgb.log", maxBytes=512_000, backupCount=1, encoding="utf-8"))
+            config_dir() / "syntra-studio.log", maxBytes=512_000, backupCount=1, encoding="utf-8"))
     except OSError:
         pass
     logging.basicConfig(level=level, format="%(asctime)s %(levelname)s %(name)s: %(message)s", handlers=handlers)
@@ -1005,7 +1005,7 @@ def _listen_for_instances(win: "MainWindow") -> QLocalServer | None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    p = argparse.ArgumentParser(prog="prisma-rgb")
+    p = argparse.ArgumentParser(prog="syntra-studio")
     p.add_argument("--minimized", action="store_true", help="inicia escondido na bandeja")
     p.add_argument("-v", "--verbose", action="store_true")
     p.add_argument("--after-restart", action="store_true", help=argparse.SUPPRESS)

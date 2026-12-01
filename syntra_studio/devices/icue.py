@@ -28,9 +28,16 @@ DLL_NAME = "iCUESDK.x64_2019.dll"
 RELEASES = "https://api.github.com/repos/CorsairOfficial/cue-sdk/releases/latest"
 S, M = 64, 128
 CSS_CONNECTED = 6
-TYPES = {0x1: "Teclado", 0x2: "Mouse", 0x4: "Mousepad", 0x8: "Headset", 0x10: "Suporte de headset", 0x20: "Controle",
-         0x40: "Controladora de fans", 0x80: "Controladora de LEDs", 0x100: "Memória", 0x200: "Placa-mãe",
-         0x400: "Placa de vídeo", 0x800: "Water cooler", 0x1000: "Teclado numérico", 0x2000: "Microfone"}
+# tipos do iCUE SDK v4 (iCUESDK.h, CorsairDeviceType)
+TYPES = {0x1: "Teclado", 0x2: "Mouse", 0x4: "Mousepad", 0x8: "Headset", 0x10: "Suporte de headset",
+         0x20: "Controladora de fans", 0x40: "Controladora de LEDs", 0x80: "Memória", 0x100: "Water cooler",
+         0x200: "Placa-mãe", 0x400: "Placa de vídeo", 0x800: "Touchbar", 0x1000: "Controle"}
+MEMORY = 0x80
+CLG_DIY1 = 11  # grupo dos LEDs do canal 1 (12 e 13 para os canais 2 e 3); o grupo fica nos 16 bits de cima do id
+# CorsairChannelDeviceType -> nome da parte
+CHANNEL_TYPES = {1: "Fan HD", 2: "Fan SP", 3: "Fan LL", 4: "Fan ML", 5: "Fan QL", 6: "Fan", 7: "Fita",
+                 8: "DAP", 9: "Bomba", 10: "Memória", 11: "Water block", 12: "Fan QX"}
+CDPI_DEVICE_LEDS, CDPI_DEVICE_TYPES, CT_INT32_ARRAY = 12, 13, 17
 
 
 def dll_path() -> Path:
@@ -92,6 +99,19 @@ class _LedColor(ctypes.Structure):
                 ("a", ctypes.c_ubyte)]
 
 
+class _IntArray(ctypes.Structure):
+    _fields_ = [("items", ctypes.c_void_p), ("count", ctypes.c_uint)]
+
+
+class _Value(ctypes.Union):
+    _fields_ = [("boolean", ctypes.c_bool), ("int32", ctypes.c_int32), ("float64", ctypes.c_double),
+                ("string", ctypes.c_char_p), ("array", _IntArray)]
+
+
+class _Property(ctypes.Structure):
+    _fields_ = [("type", ctypes.c_int), ("value", _Value)]
+
+
 _HANDLER = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.POINTER(_StateChanged))
 
 
@@ -126,14 +146,39 @@ class ICueSession:
                                             for i in arr[: n.value]])
         for info in arr[: n.value]:
             # placa-mãe e placa de vídeo ficam com o OpenRGB (no iCUE são plugins de terceiros: viraria duplicata)
-            if info.ledCount <= 0 or info.type in (0x200, 0x400):
+            if info.ledCount <= 0 or info.type in (0x200, 0x400):  # placa-mãe e GPU
                 continue
             pos = (_LedPosition * max(1, info.ledCount))()
             m = ctypes.c_int(0)
             self.dll.CorsairGetLedPositions(info.id, info.ledCount, pos, ctypes.byref(m))
             leds = [(p.id, p.cx, p.cy) for p in pos[: m.value]]
-            out.append(ICueDevice(self, info, leds))
+            channels = [self._channel(info.id, c) for c in range(max(0, info.channelCount))]
+            out.append(ICueDevice(self, info, leds, channels))
         return out
+
+    def _int_array(self, device_id: bytes, prop: int, index: int) -> list[int] | None:
+        p = _Property()
+        try:
+            if self.dll.CorsairReadDeviceProperty(device_id, prop, ctypes.c_uint(index), ctypes.byref(p)) != 0:
+                return None
+            if p.type != CT_INT32_ARRAY or not p.value.array.items:
+                return None
+            arr = ctypes.cast(p.value.array.items, ctypes.POINTER(ctypes.c_int32))
+            return [int(arr[i]) for i in range(p.value.array.count)]
+        except Exception as exc:
+            log.debug("propriedade %d do iCUE: %s", prop, exc)
+            return None
+        finally:
+            try:
+                self.dll.CorsairFreeProperty(ctypes.byref(p))
+            except Exception:
+                pass
+
+    def _channel(self, device_id: bytes, index: int) -> list[tuple[int, int]]:
+        """(LEDs, tipo) de cada aparelho ligado no canal, na ordem em que o iCUE mostra."""
+        leds = self._int_array(device_id, CDPI_DEVICE_LEDS, index) or []
+        types = self._int_array(device_id, CDPI_DEVICE_TYPES, index) or []
+        return [(n, types[i] if i < len(types) else 0) for i, n in enumerate(leds) if n > 0]
 
     def set_colors(self, device_id: bytes, ids: list[int], colors: list[RGB]) -> None:
         n = min(len(ids), len(colors))
@@ -193,12 +238,16 @@ def _clusters(leds: list[tuple[int, float, float]]) -> list[list[tuple[int, floa
     return out
 
 
-def split_zones(device_type: int, leds: list[tuple[int, float, float]]) -> list[tuple[str, list[int]]]:
-    """(nome, ids na ordem) de cada parte do aparelho, como o OpenRGB divide: pente, canal, fan."""
+def split_zones(device_type: int, leds: list[tuple[int, float, float]],
+                channels: list[list[tuple[int, int]]] | None = None) -> list[tuple[str, list[int]]]:
+    """(nome, ids na ordem) de cada parte do aparelho: pente, canal, fan.
+
+    ``channels``: o que o próprio iCUE informa por canal, [(LEDs, tipo), ...] de cada fan/fita na ordem.
+    """
     if not leds:
         return []
     ordered = sorted(leds, key=lambda p: p[0])
-    if device_type == 0x100:  # memória: um pente por bloco de LEDs do mesmo tamanho
+    if device_type == MEMORY:  # memória: um pente por bloco de LEDs do mesmo tamanho
         n = len(ordered)
         size = next((s for s in MODULE_SIZES if n % s == 0 and 1 < n // s <= 8), 0)
         if size:
@@ -209,9 +258,21 @@ def split_zones(device_type: int, leds: list[tuple[int, float, float]]) -> list[
         groups.setdefault(p[0] >> 16, []).append(p)  # o iCUE guarda o grupo/canal nos 16 bits de cima do id
     zones = []
     multi = len(groups) > 1
-    for gi, (_g, items) in enumerate(sorted(groups.items()), 1):
-        parts = _clusters(items)
+    for gi, (g, items) in enumerate(sorted(groups.items()), 1):
         base = f"Canal {gi}" if multi else ""
+        ch = g - CLG_DIY1
+        info = channels[ch] if channels and 0 <= ch < len(channels) else []
+        if info and sum(n for n, _t in info) == len(items):  # do jeito que o iCUE mostra
+            count: dict[str, int] = {}
+            pos = 0
+            for n, t in info:
+                tname = CHANNEL_TYPES.get(t, "Parte")
+                count[tname] = count.get(tname, 0) + 1
+                label_ = f"{tname} {count[tname]}"
+                zones.append((f"{base} · {label_}" if base else label_, [p[0] for p in items[pos:pos + n]]))
+                pos += n
+            continue
+        parts = _clusters(items)  # reserva: posição no layout
         for fi, part in enumerate(parts, 1):
             ids = [p[0] for p in sorted(part, key=lambda p: p[0])]
             if len(parts) > 1:
@@ -225,13 +286,16 @@ def split_zones(device_type: int, leds: list[tuple[int, float, float]]) -> list[
 class ICueDevice(Device):
     kind = "icue"
 
-    def __init__(self, session: ICueSession, info: _DeviceInfo, leds: list[tuple[int, float, float]]) -> None:
+    def __init__(self, session: ICueSession, info: _DeviceInfo, leds: list[tuple[int, float, float]],
+                 channels: list[list[tuple[int, int]]] | None = None) -> None:
         name = info.model.decode("utf-8", "ignore").strip() or "Aparelho Corsair"
         super().__init__(_NoTransport(), name, info.serial.decode("utf-8", "ignore").strip())
         self.session = session
         self.device_id = bytes(info.id)
         self._type = TYPES.get(info.type, "Corsair")
-        parts = split_zones(info.type, leds) or [("LEDs", [p[0] for p in leds])]
+        parts = split_zones(info.type, leds, channels) or [("LEDs", [p[0] for p in leds])]
+        if channels:
+            log.info("%s: canais do iCUE %s", name, channels)
         self.zone_ids = [ids for _n, ids in parts]
         self._zones = [Zone(n, len(ids)) for n, ids in parts]
         log.info("%s: %s", name, ", ".join(f"{n}={len(ids)}" for n, ids in parts))

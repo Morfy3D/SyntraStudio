@@ -1,4 +1,4 @@
-"""Gera prisma_rgb/assets/icon.png e packaging/windows/icon.ico (rodar uma vez)."""
+"""Gera syntra_studio/assets/icon.png e packaging/windows/icon.ico (rodar uma vez)."""
 import os
 import sys
 from pathlib import Path
@@ -59,7 +59,7 @@ p.setBrush(QColor(255, 255, 255, 230))
 p.drawEllipse(QPointF(cx - 22, cy - 26), 16, 16)
 p.end()
 
-png = ROOT / "prisma_rgb" / "assets" / "icon.png"
+png = ROOT / "syntra_studio" / "assets" / "icon.png"
 img.scaled(256, 256, Qt.KeepAspectRatio, Qt.SmoothTransformation).save(str(png))
 
 from PIL import Image  # noqa: E402

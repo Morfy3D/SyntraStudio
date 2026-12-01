@@ -88,7 +88,7 @@ def check_for_update(timeout: float = 10.0) -> Release | None:
 def download(release: Release, progress: Callable[[int, int], None] | None = None) -> Path:
     if not release.asset_url or not release.asset_name:
         raise RuntimeError("a release não tem instalador para Windows")
-    dest = Path(tempfile.gettempdir()) / "prisma-rgb-update" / release.asset_name
+    dest = Path(tempfile.gettempdir()) / "syntra-studio-update" / release.asset_name
     dest.parent.mkdir(parents=True, exist_ok=True)
     req = urllib.request.Request(release.asset_url, headers={"User-Agent": USER_AGENT})
     tmp = dest.with_suffix(".part")

@@ -1,5 +1,5 @@
 ﻿<#
-  Build local completo do Prisma RGB no Windows (o mesmo que o GitHub Actions faz).
+  Build local completo do Syntra Studio no Windows (o mesmo que o GitHub Actions faz).
 
   Pré-requisitos (uma vez):
     - Python 3.12 (python.org, marcar "Add to PATH")
@@ -8,7 +8,7 @@
     - Inno Setup 6 (só para gerar o instalador, opção -Installer)
 
   Uso (PowerShell, na raiz do repositório):
-    .\scripts\build-windows.ps1              # testes + DLL do OpenRGB + PrismaRGB.exe
+    .\scripts\build-windows.ps1              # testes + DLL do OpenRGB + SyntraStudio.exe
     .\scripts\build-windows.ps1 -Installer   # ... e o instalador em dist\
     .\scripts\build-windows.ps1 -Run         # ... e abre o app no fim
 
@@ -43,7 +43,7 @@ if (!(Test-Path $py)) {
 }
 & $py -m pip install --quiet --upgrade pip
 & $py -m pip install --quiet -e ".[dev]" pyinstaller; Check "instalar dependências"
-$version = (Select-String -Path prisma_rgb/__init__.py -Pattern '__version__ = "(.+)"').Matches[0].Groups[1].Value
+$version = (Select-String -Path syntra_studio/__init__.py -Pattern '__version__ = "(.+)"').Matches[0].Groups[1].Value
 Write-Host "Versão: $version"
 
 if (!$SkipTests) {
@@ -111,15 +111,15 @@ Copy-Item "$($crt.FullName)\msvcp140*.dll", "$($crt.FullName)\vcruntime140*.dll"
 
 if (!$SkipTests) {
     Step "Teste do núcleo (dispositivos de depuração do OpenRGB)"
-    $env:PRISMA_OPENRGB_LIB = (Resolve-Path native/out/prisma_openrgb.dll).Path
+    $env:SYNTRA_OPENRGB_LIB = (Resolve-Path native/out/prisma_openrgb.dll).Path
     & $py -m pytest -q tests/test_openrgb.py -k real -s; Check "teste do núcleo"
-    Remove-Item Env:PRISMA_OPENRGB_LIB
+    Remove-Item Env:SYNTRA_OPENRGB_LIB
 }
 
 # ---- Executável -----------------------------------------------------------
 Step "SyntraStudio.exe (PyInstaller)"
 & $py packaging/windows/make_version_info.py $version; Check "version_info"
-& $py -m PyInstaller --noconfirm --log-level WARN packaging/windows/prisma-rgb.spec; Check "PyInstaller"
+& $py -m PyInstaller --noconfirm --log-level WARN packaging/windows/syntra-studio.spec; Check "PyInstaller"
 Copy-Item native/out/modules/*.bin dist/SyntraStudio/ -Force          # o OpenRGB procura ao lado do .exe
 Copy-Item native/out/OpenRGB-LICENSE.txt dist/SyntraStudio/ -Force
 Copy-Item LICENSE dist/SyntraStudio/LICENSE.txt -Force

@@ -1,12 +1,12 @@
-# Prisma RGB — contexto para o Claude Code
+# Syntra Studio — contexto para o Claude Code
 
 App próprio (Windows) para controlar o RGB dos periféricos do usuário. Comunicação com o usuário em **português (pt-BR)**, direto ao ponto.
 
 ## Situação atual (v0.3.0 publicada)
 
 - **Todos os dispositivos vêm do OpenRGB 1.1 embutido.** Decisão do usuário em 27/11/2026: os drivers próprios do Razer e da Nollie foram removidos.
-- **OpenRGB 1.1 embutido**: o núcleo do OpenRGB (detecção + ~200 famílias de drivers, sem Qt) é compilado como `prisma_openrgb.dll` (`native/`) e carregado via ctypes (`prisma_rgb/devices/openrgb.py`). O usuário **não quer depender do OpenRGB instalado/aberto**: foi uma decisão explícita.
-- Interface PySide6 "PRISMA" em `prisma_rgb/gui/` (`app.py` janela, `pages.py` telas, `widgets.py` componentes, `theme.py` temas, `store.py` perfis e preferências, `worker.py` fila de hardware). Direção "mesa de luz" aprovada pelo usuário: janela sem moldura com barra de título própria (tema + sino de atualizações), lateral com "Todos os dispositivos" + aparelhos com faixa de luz ao vivo, editor único (`editor.py`) reaproveitado em Todos/aparelho/saída. Cada saída tem nome, tipo, nº de LEDs e efeito próprio opcional (`DeviceSettings.zones`); nome/ícone dos aparelhos ficam em `ui.json`. Qt puro (o usuário recusou QtWebEngine), efeitos em software sincronizáveis (`effects.py`), CLI (`cli.py`), atualização automática pelo GitHub Releases (`updater.py`), instalador Inno Setup com opção de baixar o driver PawnIO.
+- **OpenRGB 1.1 embutido**: o núcleo do OpenRGB (detecção + ~200 famílias de drivers, sem Qt) é compilado como `prisma_openrgb.dll` (`native/`) e carregado via ctypes (`syntra_studio/devices/openrgb.py`). O usuário **não quer depender do OpenRGB instalado/aberto**: foi uma decisão explícita.
+- Interface PySide6 "Syntra Studio" em `syntra_studio/gui/` (`app.py` janela, `pages.py` telas, `widgets.py` componentes, `theme.py` temas, `store.py` perfis e preferências, `worker.py` fila de hardware). Direção "mesa de luz" aprovada pelo usuário: janela sem moldura com barra de título própria (tema + sino de atualizações), lateral com "Todos os dispositivos" + aparelhos com faixa de luz ao vivo, editor único (`editor.py`) reaproveitado em Todos/aparelho/saída. Cada saída tem nome, tipo, nº de LEDs e efeito próprio opcional (`DeviceSettings.zones`); nome/ícone dos aparelhos ficam em `ui.json`. Qt puro (o usuário recusou QtWebEngine), efeitos em software sincronizáveis (`effects.py`), CLI (`cli.py`), atualização automática pelo GitHub Releases (`updater.py`), instalador Inno Setup com opção de baixar o driver PawnIO.
 - Hardware do usuário: Razer BlackWidow V3 (`1532:024E`), **Nollie 8CH `16D2:1F01`** (firmware original, serial `CDAB1F9262BC4EFA`), RTX 3080 Gainward Phoenix e placa-mãe MSI MPG B550 Gaming Plus. Falta confirmar cores e efeitos no hardware real pelo OpenRGB.
 
 ## Decisões do usuário
@@ -14,18 +14,18 @@ App próprio (Windows) para controlar o RGB dos periféricos do usuário. Comuni
 - **Só Windows.** Não gastar tempo com Linux/macOS (CI, empacotamento, udev).
 - Licença **GPL-2.0-or-later** (necessária por embutir o OpenRGB).
 - Tudo pelo OpenRGB embutido, sem servidor nem porta. `write_openrgb_settings` religa os detectores de Razer/Nollie que versões antigas desligavam, e o manager migra `zone_sizes["nollie:<serial>"]` para o id novo.
-- Pedido só de interface: mexer apenas em `prisma_rgb/gui/`.
-- Publicar versão = mudar `__version__` em `prisma_rgb/__init__.py` e enviar para a `main`; o workflow cria a tag `vX.Y.Z` e a Release com `PrismaRGB-Setup-X.Y.Z.exe`. Os apps instalados se atualizam a partir disso. Confirme com o usuário antes de publicar.
+- Pedido só de interface: mexer apenas em `syntra_studio/gui/`.
+- Publicar versão = mudar `__version__` em `syntra_studio/__init__.py` e enviar para a `main`; o workflow cria a tag `vX.Y.Z` e a Release com `SyntraStudio-Setup-X.Y.Z.exe`. Os apps instalados se atualizam a partir disso. Confirme com o usuário antes de publicar.
 
 ## Build local (Windows)
 
 Pré-requisitos: Python 3.12, Visual Studio 2022 Build Tools (C++ + CMake), Inno Setup 6 (só para o instalador). No PC do usuário já estão instalados via winget (o Inno Setup por usuário, em `%LOCALAPPDATA%\Programs`).
 
 ```powershell
-.\scripts\build-windows.ps1              # testes + DLL do OpenRGB + dist\PrismaRGB\PrismaRGB.exe
-.\scripts\build-windows.ps1 -Installer   # + dist\PrismaRGB-Setup-<versão>.exe
+.\scripts\build-windows.ps1              # testes + DLL do OpenRGB + dist\SyntraStudio\SyntraStudio.exe
+.\scripts\build-windows.ps1 -Installer   # + dist\SyntraStudio-Setup-<versão>.exe
 .\scripts\build-windows.ps1 -Run         # + abre o app
-.\.venv\Scripts\python -m prisma_rgb          # app do código-fonte
+.\.venv\Scripts\python -m syntra_studio          # app do código-fonte
 .\.venv\Scripts\python -m pytest -q
 ```
 
@@ -39,9 +39,9 @@ Feche o Razer Synapse e o software da Nollie antes de testar (disputam o USB).
 - A ponte só usa a **API pública** do `RGBController` 1.1 (membros são protegidos). Os dados dos dispositivos saem no formato binário do protocolo SDK v4 e são lidos por `parse_controller`.
 - O núcleo é um singleton C++: inicializa **uma vez por processo** (`Manager._ensure_openrgb`) e só encerra na saída. Não ler a lista de controladores enquanto `is_detecting()`.
 - `EffectEngine.set_job(dev, None)` espera o quadro em andamento (tick lock): necessário antes de redimensionar zonas ou recriar dispositivos.
-- Os módulos `.bin` do PawnIO precisam ficar **ao lado do `PrismaRGB.exe`** (não em `_internal`).
+- Os módulos `.bin` do PawnIO precisam ficar **ao lado do `SyntraStudio.exe`** (não em `_internal`).
 - No Windows, ler/escrever arquivos e subprocessos sempre com `encoding="utf-8"` (o padrão é cp1252).
-- Na versão empacotada, o app usa instância única (QLocalServer) e log em `%APPDATA%\prisma-rgb\prisma-rgb.log`.
+- Na versão empacotada, o app usa instância única (QLocalServer) e log em `%APPDATA%\syntra-studio\syntra-studio.log`.
 
 - **Caminho com acento** (`C:\Users\Usuário`): o CL.exe não abre arquivos nesse caminho e a saída estruturada do MSBuild quebra (MSB8084). O `build-windows.ps1` compila o núcleo pela unidade `P:` (`subst`) e com `/p:UseStructuredOutput=false`.
 - No PowerShell 5.1, não redirecionar a saída do build com `2>&1`: com `$ErrorActionPreference = "Stop"`, os avisos do pip viram erro.

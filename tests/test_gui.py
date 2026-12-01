@@ -1,14 +1,14 @@
-"""Testes da interface PRISMA: armazenamento, limitação de envio e a janela."""
+"""Testes da interface Syntra Studio: armazenamento, limitação de envio e a janela."""
 
 import json
 import os
 
 import pytest
 
-from prisma_rgb.config import Config
-from prisma_rgb.devices.openrgb_fake import FakeBackend
-from prisma_rgb.gui.store import ProfileStore, UiPrefs
-from prisma_rgb.manager import Manager
+from syntra_studio.config import Config
+from syntra_studio.devices.openrgb_fake import FakeBackend
+from syntra_studio.gui.store import ProfileStore, UiPrefs
+from syntra_studio.manager import Manager
 
 
 def manager(tmp_path, backend=None):
@@ -126,7 +126,7 @@ def _wait(qapp, cond, ms=3000):
 def test_throttle_sends_final_value(qapp):
     from PySide6.QtWidgets import QWidget
 
-    from prisma_rgb.gui.widgets import Throttle
+    from syntra_studio.gui.widgets import Throttle
 
     host = QWidget()
     sent = []
@@ -143,7 +143,7 @@ def test_throttle_sends_final_value(qapp):
 @pytest.fixture
 def window(qapp, tmp_path, monkeypatch):
     monkeypatch.setenv("APPDATA", str(tmp_path))
-    from prisma_rgb.gui import app as gui
+    from syntra_studio.gui import app as gui
 
     m = Manager(Config(), config_path=tmp_path / "config.json", openrgb_backend=FakeBackend())
     win = gui.MainWindow(m)
@@ -250,7 +250,7 @@ def test_bell_shows_update_and_themes(qapp, window):
 
 
 def test_fans_page_modes_reach_hardware(qapp, window):
-    from prisma_rgb.fans import FanChannel, FanService, Temp
+    from syntra_studio.fans import FanChannel, FanService, Temp
 
     class Fake:
         def __init__(self):
@@ -278,8 +278,10 @@ def test_fans_page_modes_reach_hardware(qapp, window):
     win.go("fans")
     page = win.fans_page
     page.refresh()
-    assert list(page.rows) == ["/lpc/c/control/2"]  # a saída vazia (0 RPM) fica escondida
+    assert list(page.cards) == ["/lpc/c/control/2"]  # a saída vazia (0 RPM) fica escondida
+    page.select("/lpc/c/control/2")  # clicar no card abre as opções
     row = page.rows["/lpc/c/control/2"]
+    assert page.tiles and not win.grab().isNull()  # sensores em cards por componente
     row._mode("fixed")
     row._put(fixed=65.0)
     assert _wait(qapp, lambda: ("/lpc/c/control/2", 65.0) in fake.sets)

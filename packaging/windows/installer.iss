@@ -54,7 +54,9 @@ Name: "{autoprograms}\Syntra Studio"; Filename: "{app}\SyntraStudio.exe"
 Name: "{autodesktop}\Syntra Studio"; Filename: "{app}\SyntraStudio.exe"; Tasks: desktopicon
 
 [Registry]
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "PrismaRGB"; ValueData: """{app}\SyntraStudio.exe"" --minimized"; Tasks: autostart; Flags: uninsdeletevalue
+; nome antigo (até a 0.5.4) da inicialização com o Windows
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueName: "PrismaRGB"; Flags: deletevalue
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "SyntraStudio"; ValueData: """{app}\SyntraStudio.exe"" --minimized"; Tasks: autostart; Flags: uninsdeletevalue
 
 [Run]
 ; instalação normal: oferece abrir no final

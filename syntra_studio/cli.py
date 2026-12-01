@@ -1,11 +1,11 @@
 """Interface de linha de comando.
 
 Exemplos:
-    prisma-rgb-cli list
-    prisma-rgb-cli set --mode sw:static --color "#ff0000"
-    prisma-rgb-cli set --device razer --mode sw:rainbow
-    prisma-rgb-cli zones --device nollie --leds 30,30,0,0,0,0,0,0
-    prisma-rgb-cli run            # mantém efeitos animados rodando
+    syntra-studio-cli list
+    syntra-studio-cli set --mode sw:static --color "#ff0000"
+    syntra-studio-cli set --device razer --mode sw:rainbow
+    syntra-studio-cli zones --device nollie --leds 30,30,0,0,0,0,0,0
+    syntra-studio-cli run            # mantém efeitos animados rodando
 """
 
 from __future__ import annotations
@@ -27,7 +27,7 @@ def _select(manager: Manager, query: str | None):
 
 
 def main(argv: list[str] | None = None) -> int:
-    p = argparse.ArgumentParser(prog="prisma-rgb-cli", description="Controle de RGB pelo núcleo do OpenRGB embutido")
+    p = argparse.ArgumentParser(prog="syntra-studio-cli", description="Controle de RGB pelo núcleo do OpenRGB embutido")
     p.add_argument("-v", "--verbose", action="store_true")
     sub = p.add_subparsers(dest="cmd", required=True)
 

@@ -15,7 +15,8 @@ import sys
 import time
 
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
-VALUE_NAME = "PrismaRGB"
+VALUE_NAME = "SyntraStudio"
+OLD_VALUE_NAME = "PrismaRGB"
 TASK_NAME = "Syntra Studio"
 MODES = ("off", "normal", "admin")
 
@@ -34,6 +35,13 @@ def is_enabled() -> bool:
         return False
     import winreg
 
+    try:  # versões antigas registravam como "PrismaRGB": troca pelo nome novo, apontando para o .exe atual
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_READ | winreg.KEY_SET_VALUE) as key:
+            winreg.QueryValueEx(key, OLD_VALUE_NAME)
+            winreg.DeleteValue(key, OLD_VALUE_NAME)
+            winreg.SetValueEx(key, VALUE_NAME, 0, winreg.REG_SZ, _command())
+    except OSError:
+        pass
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as key:
             winreg.QueryValueEx(key, VALUE_NAME)

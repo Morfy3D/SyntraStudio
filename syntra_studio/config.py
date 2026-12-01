@@ -16,7 +16,15 @@ def config_dir() -> Path:
         base = Path.home() / "Library" / "Application Support"
     else:
         base = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
-    return base / "prisma-rgb"
+    new, old = base / "syntra-studio", base / "prisma-rgb"
+    if not new.exists() and old.is_dir():  # versões até a 0.5.4 usavam o nome antigo: leva tudo junto
+        try:
+            old.rename(new)
+        except OSError:
+            import shutil
+
+            shutil.copytree(old, new, dirs_exist_ok=True, ignore_dangling_symlinks=True)
+    return new
 
 
 @dataclass

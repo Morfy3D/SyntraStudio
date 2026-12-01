@@ -1,10 +1,10 @@
-from prisma_rgb.color import RGB
-from prisma_rgb.config import Config
-from prisma_rgb.devices import openrgb as o
-from prisma_rgb.devices.base import Zone
-from prisma_rgb.devices.openrgb_fake import FakeBackend, mode
-from prisma_rgb.effects import SOFTWARE_EFFECTS, render
-from prisma_rgb.manager import Manager
+from syntra_studio.color import RGB
+from syntra_studio.config import Config
+from syntra_studio.devices import openrgb as o
+from syntra_studio.devices.base import Zone
+from syntra_studio.devices.openrgb_fake import FakeBackend, mode
+from syntra_studio.effects import SOFTWARE_EFFECTS, render
+from syntra_studio.manager import Manager
 
 
 def test_all_effects_render_right_length():
@@ -56,7 +56,7 @@ def test_old_mode_without_prefix_and_static_not_resent(tmp_path):
 
 
 def test_zone_with_own_effect(tmp_path):
-    from prisma_rgb.devices.openrgb_fake import FakeBackend
+    from syntra_studio.devices.openrgb_fake import FakeBackend
 
     b = FakeBackend()
     m = Manager(Config(), tmp_path / "c.json", openrgb_backend=b)
@@ -73,7 +73,7 @@ def test_zone_with_own_effect(tmp_path):
 
 
 def test_released_device_gets_nothing(tmp_path):
-    from prisma_rgb.devices.openrgb_fake import FakeBackend
+    from syntra_studio.devices.openrgb_fake import FakeBackend
 
     b = FakeBackend()
     m = Manager(Config(), tmp_path / "c.json", openrgb_backend=b)
@@ -88,7 +88,7 @@ def test_released_device_gets_nothing(tmp_path):
 
 def test_identify_blinks_zone_then_restores(tmp_path):
     import time
-    from prisma_rgb.devices.openrgb_fake import FakeBackend
+    from syntra_studio.devices.openrgb_fake import FakeBackend
 
     b = FakeBackend()
     m = Manager(Config(), tmp_path / "c.json", openrgb_backend=b)
@@ -109,12 +109,12 @@ def test_identify_blinks_zone_then_restores(tmp_path):
 
 
 def test_icue_devices_replace_openrgb_corsair_copies(tmp_path, monkeypatch):
-    from prisma_rgb.color import RGB as _RGB
-    from prisma_rgb.config import Config as _Config
-    from prisma_rgb.devices import icue
-    from prisma_rgb.devices.base import Device as _Device, Zone as _Zone
-    from prisma_rgb.devices.openrgb_fake import FakeBackend as _Fake
-    from prisma_rgb.manager import Manager as _Manager
+    from syntra_studio.color import RGB as _RGB
+    from syntra_studio.config import Config as _Config
+    from syntra_studio.devices import icue
+    from syntra_studio.devices.base import Device as _Device, Zone as _Zone
+    from syntra_studio.devices.openrgb_fake import FakeBackend as _Fake
+    from syntra_studio.manager import Manager as _Manager
 
     sent = []
 
@@ -147,10 +147,10 @@ def test_icue_devices_replace_openrgb_corsair_copies(tmp_path, monkeypatch):
 def test_icue_split_memory_channels_and_fans():
     import math
 
-    from prisma_rgb.devices.icue import split_zones
+    from syntra_studio.devices.icue import split_zones
 
     ram = [((8 << 16) | i, i * 1.0, 0.0) for i in range(48)]
-    zs = split_zones(0x100, ram)
+    zs = split_zones(0x80, ram)
     assert [n for n, _ in zs] == ["Pente 1", "Pente 2", "Pente 3", "Pente 4"] and all(len(i) == 12 for _, i in zs)
     fans = []
     for f in range(3):  # 3 fans de 8 LEDs em anel, lado a lado, no canal 1; fita de 10 no canal 2
@@ -161,3 +161,6 @@ def test_icue_split_memory_channels_and_fans():
     zs = split_zones(0x40, fans + strip)
     assert [n for n, _ in zs] == ["Canal 1 · Fan 1", "Canal 1 · Fan 2", "Canal 1 · Fan 3", "Canal 2"]
     assert [len(i) for _, i in zs] == [8, 8, 8, 10]
+    # com o que o iCUE informa por canal, a divisão segue o iCUE (sem depender de posição)
+    zs = split_zones(0x20, fans + strip, [[(8, 5), (16, 3)], [(10, 7)]])
+    assert [(n, len(i)) for n, i in zs] == [("Canal 1 · Fan QL 1", 8), ("Canal 1 · Fan LL 1", 16), ("Canal 2 · Fita 1", 10)]

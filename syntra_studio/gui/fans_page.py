@@ -1,24 +1,29 @@
-"""Tela Fans: RPM e temperaturas ao vivo, modos e curvas de cada fan."""
+"""Tela Fans: fans em cards (clicar abre as opções), sensores por componente com gráfico."""
 
 from __future__ import annotations
 
 import time
+from collections import deque
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen
-from PySide6.QtWidgets import QComboBox, QFrame, QGridLayout, QHBoxLayout, QLineEdit, QSlider, QVBoxLayout, QWidget
+from PySide6.QtGui import QColor, QFont, QLinearGradient, QPainter, QPainterPath, QPen
+from PySide6.QtWidgets import (QAbstractButton, QComboBox, QFrame, QGridLayout, QHBoxLayout, QLineEdit,
+                               QSizePolicy, QSlider, QVBoxLayout, QWidget)
 
 from .. import elevation
 from ..fans import DEFAULT_FAILSAFE, PRESET_NAMES, PRESETS, FanChannel, fan_settings
 from .pages import page_base, section
-from .widgets import ChipGroup, Stepper, ThemedWidget, ToggleSwitch, button, clear_layout, label
+from .games_page import Expander, GridHost
+from .widgets import ChipGroup, Stepper, ThemedWidget, ToggleSwitch, button, clear_layout, icon_pixmap, label
 
 if TYPE_CHECKING:
     from .app import MainWindow
 
 T_MIN, T_MAX = 20.0, 100.0
 MODES = [("auto", "Do dispositivo"), ("fixed", "Fixo"), ("curve", "Curva")]
+CARD_W, CARD_H, GAP = 230, 124, 14
+HISTORY = 90  # pontos do gráfico de cada sensor (1 por segundo)
 
 
 class CurveEditor(QWidget, ThemedWidget):
@@ -302,16 +307,153 @@ class FanRow(QFrame):
             self.curve.update()
 
 
+class SensorTile(QWidget):
+    """Um sensor: nome, valor grande, mínimo/máximo e um gráfico pequeno dos últimos minutos."""
+
+    def __init__(self, page: "FansPage", sid: str, name: str, kind: str) -> None:
+        super().__init__()
+        self.page, self.sid, self.name, self.kind = page, sid, name, kind  # kind: "temp" | "rpm"
+        self.setMinimumSize(150, 92)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+
+    def paintEvent(self, _ev) -> None:  # noqa: N802
+        p = self.page.win.palette
+        hist = self.page.hist.get(self.sid) or []
+        g = QPainter(self)
+        g.setRenderHint(QPainter.Antialiasing)
+        r = QRectF(self.rect()).adjusted(1, 1, -1, -1)
+        g.setPen(QPen(QColor(p.line), 1))
+        g.setBrush(QColor(p.raised))
+        g.drawRoundedRect(r, 10, 10)
+        color = QColor("#FF9A3C") if self.kind == "temp" else QColor("#4DA8FF")
+        f = QFont(self.font())
+        f.setPixelSize(12)
+        f.setWeight(QFont.DemiBold)
+        g.setFont(f)
+        g.setPen(QColor(p.text))
+        g.drawText(QRectF(r.left() + 10, r.top() + 6, r.width() - 34, 18), Qt.AlignLeft | Qt.AlignVCenter,
+                   g.fontMetrics().elidedText(self.name, Qt.ElideRight, int(r.width() - 34)))
+        g.drawPixmap(int(r.right() - 22), int(r.top() + 7), icon_pixmap("fan" if self.kind == "rpm" else "light",
+                                                                        color.name(), 14))
+        val = hist[-1] if hist else None
+        unit = "°C" if self.kind == "temp" else "RPM"
+        f.setPixelSize(19)
+        f.setWeight(QFont.Bold)
+        g.setFont(f)
+        g.setPen(color)
+        txt = "—" if val is None else (f"{val:.1f}" if self.kind == "temp" else f"{val:.0f}")
+        g.drawText(QRectF(r.left() + 10, r.top() + 24, r.width() - 20, 24), Qt.AlignLeft | Qt.AlignVCenter,
+                   f"{txt} {unit}")
+        if hist:
+            f.setPixelSize(10)
+            f.setWeight(QFont.Normal)
+            g.setFont(f)
+            g.setPen(QColor(p.muted))
+            g.drawText(QRectF(r.left() + 10, r.top() + 48, r.width() - 20, 14), Qt.AlignLeft | Qt.AlignVCenter,
+                       f"↓ {min(hist):.0f}   ↑ {max(hist):.0f}")
+        if len(hist) > 1:  # gráfico: linha + área em degradê
+            top, bottom = r.top() + 64, r.bottom() - 4
+            lo, hi = min(hist), max(hist)
+            span = (hi - lo) or 1.0
+            n = HISTORY
+            pts = [QPointF(r.left() + 6 + (r.width() - 12) * (n - len(hist) + i) / (n - 1),
+                           bottom - (v - lo) / span * (bottom - top)) for i, v in enumerate(hist)]
+            area = QPainterPath(QPointF(pts[0].x(), bottom))
+            for pt in pts:
+                area.lineTo(pt)
+            area.lineTo(QPointF(pts[-1].x(), bottom))
+            fill = QLinearGradient(0, top, 0, bottom)
+            c1 = QColor(color)
+            c1.setAlpha(90)
+            c2 = QColor(color)
+            c2.setAlpha(0)
+            fill.setColorAt(0, c1)
+            fill.setColorAt(1, c2)
+            g.setPen(Qt.NoPen)
+            g.setBrush(fill)
+            g.drawPath(area)
+            line = QPainterPath(pts[0])
+            for pt in pts[1:]:
+                line.lineTo(pt)
+            g.setPen(QPen(color, 1.6))
+            g.setBrush(Qt.NoBrush)
+            g.drawPath(line)
+        g.end()
+
+
+class FanCard(QAbstractButton):
+    """Card de uma fan: nome, RPM grande e o modo; clicar abre as opções abaixo."""
+
+    def __init__(self, page: "FansPage", fan: FanChannel) -> None:
+        super().__init__()
+        self.page, self.fan = page, fan
+        self.setCheckable(True)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setFixedSize(CARD_W, CARD_H)
+
+    def title(self) -> str:
+        return fan_settings(self.page.win.manager.config.fans, self.fan).get("name") or self.fan.name
+
+    def paintEvent(self, _ev) -> None:  # noqa: N802
+        p = self.page.win.palette
+        g = QPainter(self)
+        g.setRenderHint(QPainter.Antialiasing)
+        r = QRectF(self.rect()).adjusted(1.5, 1.5, -1.5, -1.5)
+        on, hover = self.isChecked(), self.underMouse()
+        g.setBrush(QColor(p.raised) if (on or hover) else QColor(p.surface))
+        g.setPen(QPen(QColor(p.accent), 2) if on else QPen(QColor(p.accent if hover else p.line), 1))
+        g.drawRoundedRect(r, 14, 14)
+        blue = QColor("#4DA8FF")
+        g.drawPixmap(int(r.left() + 14), int(r.top() + 14), icon_pixmap("fan", blue.name(), 22))
+        f = QFont(self.font())
+        f.setPixelSize(14)
+        f.setWeight(QFont.DemiBold)
+        g.setFont(f)
+        g.setPen(QColor(p.text))
+        g.drawText(QRectF(r.left() + 44, r.top() + 10, r.width() - 54, 30), Qt.AlignLeft | Qt.AlignVCenter,
+                   g.fontMetrics().elidedText(self.title(), Qt.ElideRight, int(r.width() - 54)))
+        f.setPixelSize(26)
+        f.setWeight(QFont.Bold)
+        g.setFont(f)
+        g.setPen(blue)
+        rpm = "—" if self.fan.rpm is None else f"{self.fan.rpm:.0f}"
+        g.drawText(QRectF(r.left() + 14, r.top() + 44, r.width() - 28, 34), Qt.AlignLeft | Qt.AlignVCenter,
+                   f"{rpm} RPM")
+        f.setPixelSize(11)
+        f.setWeight(QFont.Normal)
+        g.setFont(f)
+        g.setPen(QColor(p.muted))
+        mode = dict(MODES).get(fan_settings(self.page.win.manager.config.fans, self.fan)["mode"], "")
+        pct = "" if self.fan.percent is None else f"{self.fan.percent:.0f}%  ·  "
+        g.drawText(QRectF(r.left() + 14, r.bottom() - 30, r.width() - 28, 20), Qt.AlignLeft | Qt.AlignVCenter,
+                   f"{pct}{mode}")
+        g.end()
+
+    def enterEvent(self, ev) -> None:  # noqa: N802
+        self.update()
+        super().enterEvent(ev)
+
+    def leaveEvent(self, ev) -> None:  # noqa: N802
+        self.update()
+        super().leaveEvent(ev)
+
+
 class FansPage(QWidget):
     def __init__(self, win: "MainWindow") -> None:
         super().__init__()
         self.win = win
         self.temps = []
-        self.rows: dict[str, FanRow] = {}
+        self.rows: dict[str, FanRow] = {}  # só a fan aberta
+        self.cards: dict[str, FanCard] = {}
+        self.tiles: list[SensorTile] = []
+        self.hist: dict[str, deque] = {}
+        self.selected: str | None = None
         self._ids: tuple = ()
+        self._sensor_ids: tuple = ()
+        self._cols = 0
         self._last = 0.0
-        page, lay = page_base(label("Fans", "h1"), "Velocidade e temperatura ao vivo. Cada fan pode ficar com o próprio "
-                                                     "dispositivo, numa velocidade fixa ou seguir uma curva.")
+        page, lay = page_base(label("Fans", "h1"), "Velocidade e temperatura ao vivo. Clique numa fan para deixá-la com o "
+                                                     "próprio dispositivo, numa velocidade fixa ou seguindo uma curva.")
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.addWidget(page)
@@ -331,23 +473,29 @@ class FansPage(QWidget):
         el.addWidget(self.error_text)
         lay.addWidget(self.error)
 
-        self.temps_box, tl = section("Temperaturas")
-        self.temp_grid = QGridLayout()
-        self.temp_grid.setHorizontalSpacing(12)
-        self.temp_grid.setVerticalSpacing(12)
-        tl.addLayout(self.temp_grid)
-        lay.addWidget(self.temps_box)
-
         self.fans_box, fl = section("Fans", "Do dispositivo: a placa-mãe ou a placa de vídeo controlam sozinhas, como sem o "
                                             "Syntra Studio. Ao fechar o app, todas voltam para esse modo.")
-        self.rows_lay = QVBoxLayout()
-        self.rows_lay.setSpacing(0)
-        fl.addLayout(self.rows_lay)
+        self.host = GridHost()
+        self.host.setObjectName("clear")
+        self.grid = QGridLayout(self.host)
+        self.grid.setContentsMargins(0, 4, 0, 4)
+        self.grid.setHorizontalSpacing(GAP)
+        self.grid.setVerticalSpacing(GAP)
+        self.host.resized.connect(self._relayout)
+        self.expander = Expander()
+        fl.addWidget(self.host)
         self.empty_toggle = ToggleSwitch("Mostrar saídas sem fan ligada (0 RPM)", False)
         self.empty_toggle.toggled.connect(lambda *_: self._rebuild(force=True))
         win.theme_widget(self.empty_toggle)
         fl.addWidget(self.empty_toggle)
         lay.addWidget(self.fans_box)
+
+        self.temps_box, tl = section("Sensores")
+        self.sensor_grid = QGridLayout()
+        self.sensor_grid.setHorizontalSpacing(14)
+        self.sensor_grid.setVerticalSpacing(14)
+        tl.addLayout(self.sensor_grid)
+        lay.addWidget(self.temps_box)
 
         self.safety, sl = section("Segurança", "Se uma temperatura seguida por alguma curva passar deste limite, ou um "
                                                "sensor parar de responder, todas as fans controladas vão a 100%.")
@@ -385,37 +533,125 @@ class FansPage(QWidget):
         return [f for f in fans if show_empty or "gpu" in f.id.lower() or (f.rpm or 0) > 0
                 or fan_settings(self.win.manager.config.fans, f)["mode"] != "auto"]
 
+    # -- fans em cards ----------------------------------------------------------
+    def _row_of(self, fid: str | None) -> int | None:
+        ids = list(self.cards)
+        if fid not in ids or not self._cols:
+            return None
+        return ids.index(fid) // self._cols
+
+    def _relayout(self, force: bool = False) -> None:
+        cols = max(1, (self.host.width() + GAP) // (CARD_W + GAP)) if self.host.width() > 0 else 4
+        if cols == self._cols and not force:
+            return
+        self._cols = cols
+        sel = self._row_of(self.selected if self.expander.content is not None else None)
+        while self.grid.count():
+            self.grid.takeAt(0)
+        cards = list(self.cards.values())
+        for i, card in enumerate(cards):
+            r = i // cols
+            self.grid.addWidget(card, r + (1 if sel is not None and r > sel else 0), i % cols, Qt.AlignLeft | Qt.AlignTop)
+        for c in range(cols + 1):
+            self.grid.setColumnStretch(c, 1 if c == cols else 0)
+        last = (len(cards) - 1) // cols if cards else 0
+        self.grid.addWidget(self.expander, sel + 1 if sel is not None else last + 1, 0, 1, cols + 1)
+        self.expander.setVisible(sel is not None)
+
+    def select(self, fid: str) -> None:
+        if fid == self.selected and self.expander.content is not None:
+            self._close()
+            return
+        if self.expander.content is not None and self._row_of(fid) != self._row_of(self.selected):
+            self.expander.h.setDuration(170)
+            self.expander.close(after=lambda: self._open(fid))
+            return
+        self._open(fid, keep=self.expander.content is not None)
+
+    def _open(self, fid: str, keep: bool = False) -> None:
+        card = self.cards.get(fid)
+        if card is None:
+            return
+        self.expander.h.setDuration(300)
+        self.selected = fid
+        for k, c in self.cards.items():
+            c.setChecked(k == fid)
+        row = FanRow(self, card.fan, first=True)
+        self.win.theme_widget(row)
+        self.rows = {fid: row}
+        self.expander.setMaximumHeight(self.expander.height() if keep else 0)
+        self.expander.set_content(row)
+        self._relayout(force=True)
+        self.expander.open()
+
+    def _close(self) -> None:
+        for c in self.cards.values():
+            c.setChecked(False)
+        self.expander.close(after=self._closed)
+
+    def _closed(self) -> None:
+        self.expander.set_content(None)
+        self.selected = None
+        self.rows = {}
+        self._relayout(force=True)
+
+    # -- sensores por componente -------------------------------------------------
+    def _sensors(self, snap) -> dict[str, list[tuple[str, str, str]]]:
+        groups: dict[str, list[tuple[str, str, str]]] = {}
+        for t in self.temps:
+            groups.setdefault(t.hardware or "Outros", []).append((t.id, t.name, "temp"))
+        for f in snap.fans:
+            if (f.rpm or 0) > 0:
+                groups.setdefault(f.hardware or "Outros", []).append((f.id + "#rpm", f.name, "rpm"))
+        return groups
+
+    def _rebuild_sensors(self, snap) -> None:
+        groups = self._sensors(snap)
+        ids = tuple(sid for items in groups.values() for sid, _n, _k in items)
+        if ids == self._sensor_ids:
+            return
+        self._sensor_ids = ids
+        clear_layout(self.sensor_grid)
+        self.tiles = []
+        for gi, (hw, items) in enumerate(groups.items()):
+            box = QFrame()
+            box.setObjectName("zoneEditor")
+            bl = QVBoxLayout(box)
+            bl.setContentsMargins(16, 14, 16, 16)
+            bl.setSpacing(10)
+            bl.addWidget(label(hw, "field"))
+            grid = QGridLayout()
+            grid.setSpacing(10)
+            for i, (sid, name, kind) in enumerate(items):
+                tile = SensorTile(self, sid, name, kind)
+                self.tiles.append(tile)
+                grid.addWidget(tile, i // 2, i % 2)
+            bl.addLayout(grid)
+            bl.addStretch()
+            self.sensor_grid.addWidget(box, gi // 3, gi % 3, Qt.AlignTop)
+
+    # -- atualização ----------------------------------------------------------
     def _rebuild(self, force: bool = False) -> None:
         snap = self.win.fans.snapshot()
         fans = self._visible_fans(snap.fans)
         ids = tuple(f.id for f in fans)
-        if ids == self._ids and not force:
-            return
-        self._ids = ids
-        clear_layout(self.rows_lay)
-        self.rows = {}
-        for i, f in enumerate(fans):
-            r = FanRow(self, f, first=i == 0)
-            self.win.theme_widget(r)
-            self.rows[f.id] = r
-            self.rows_lay.addWidget(r)
-        clear_layout(self.temp_grid)
-        self.temp_values = {}
-        cols = 4
-        for i, tmp in enumerate(self.temps):
-            card = QFrame()
-            card.setObjectName("zoneEditor")
-            cl = QVBoxLayout(card)
-            cl.setContentsMargins(14, 10, 14, 12)
-            cl.setSpacing(2)
-            name = label(tmp.name, "field")
-            name.setToolTip(f"{tmp.name} ({tmp.hardware})")
-            cl.addWidget(name)
-            cl.addWidget(label(tmp.hardware, "small"))
-            v = label("—", "tempValue")
-            cl.addWidget(v)
-            self.temp_values[tmp.id] = v
-            self.temp_grid.addWidget(card, i // cols, i % cols)
+        if ids != self._ids or force:
+            self._ids = ids
+            if self.expander.content is not None and self.selected not in ids:
+                self.expander.set_content(None)
+                self.selected = None
+                self.rows = {}
+            for c in self.cards.values():
+                c.setParent(None)
+                c.deleteLater()
+            self.cards = {}
+            for f in fans:
+                card = FanCard(self, f)
+                card.clicked.connect(lambda _=False, fid=f.id: self.select(fid))
+                card.setChecked(f.id == self.selected)
+                self.cards[f.id] = card
+            self._relayout(force=True)
+        self._rebuild_sensors(snap)
 
     def refresh(self, source=None) -> None:
         snap = self.win.fans.snapshot()
@@ -423,7 +659,7 @@ class FansPage(QWidget):
         self.error.setVisible(not snap.available and bool(snap.error))
         self.error_text.setText(f"Não foi possível ler os sensores: {snap.error}." if snap.error else "")
         self.temps = [t for t in snap.temps if t.value is not None and t.value > 0]
-        self.temps_box.setVisible(bool(self.temps))
+        self.temps_box.setVisible(bool(self.temps) or any((f.rpm or 0) > 0 for f in snap.fans))
         self.fans_box.setVisible(bool(snap.fans))
         self.safety.setVisible(bool(snap.fans))
         self._rebuild()
@@ -434,12 +670,21 @@ class FansPage(QWidget):
         self._last = time.monotonic()
         snap = self.win.fans.snapshot()
         temps = {t.id: t.value for t in snap.temps}
-        if len([t for t in snap.temps if t.value]) != len(self.temps) or not self.rows:
-            self.refresh()
-        for tid, v in getattr(self, "temp_values", {}).items():
-            val = temps.get(tid)
-            v.setText("—" if val is None else f"{val:.0f} °C")
+        for t in snap.temps:
+            if t.value is not None and t.value > 0:
+                self.hist.setdefault(t.id, deque(maxlen=HISTORY)).append(float(t.value))
         for f in snap.fans:
+            if f.rpm is not None:
+                self.hist.setdefault(f.id + "#rpm", deque(maxlen=HISTORY)).append(float(f.rpm))
+        if len([t for t in snap.temps if t.value]) != len(self.temps) or not self.cards:
+            self.refresh()
+        for tile in self.tiles:
+            tile.update()
+        for f in snap.fans:
+            card = self.cards.get(f.id)
+            if card is not None:
+                card.fan = f
+                card.update()
             r = self.rows.get(f.id)
             if r:
                 r.update_live(f, snap.targets.get(f.id), temps)

@@ -1,7 +1,7 @@
 # -*- mode: python ; coding: utf-8 -*-
-# Gera dist/PrismaRGB/PrismaRGB.exe (modo pasta: abre mais rápido que onefile
+# Gera dist/SyntraStudio/SyntraStudio.exe (modo pasta: abre mais rápido que onefile
 # e não dispara tantos falsos positivos de antivírus).
-# Uso: pyinstaller --noconfirm packaging/windows/prisma-rgb.spec
+# Uso: pyinstaller --noconfirm packaging/windows/syntra-studio.spec
 from pathlib import Path
 
 ROOT = Path(SPECPATH).resolve().parent.parent
@@ -17,7 +17,7 @@ a = Analysis(
     pathex=[str(ROOT)],
     # Sensores/fans: LibreHardwareMonitorLib (.NET) em _internal/lhm
     binaries=native_bins + [(str(p), "lhm") for p in sorted((ROOT / "native" / "third_party" / "lhm").glob("*.dll"))],
-    datas=[(str(ROOT / "prisma_rgb" / "assets"), "prisma_rgb/assets")],
+    datas=[(str(ROOT / "syntra_studio" / "assets"), "syntra_studio/assets")],
     hiddenimports=["clr", "pythonnet", "clr_loader"],
     excludes=["tkinter", "PySide6.QtWebEngineCore", "PySide6.QtWebEngineWidgets", "PySide6.Qt3DCore",
               "PySide6.QtQuick", "PySide6.QtQml", "PySide6.QtPdf"],

@@ -7,11 +7,11 @@ import textwrap
 
 import pytest
 
-from prisma_rgb.color import RGB
-from prisma_rgb.config import Config
-from prisma_rgb.devices import openrgb as o
-from prisma_rgb.devices.openrgb_fake import FakeBackend, mode, serialize_controller
-from prisma_rgb.manager import Manager
+from syntra_studio.color import RGB
+from syntra_studio.config import Config
+from syntra_studio.devices import openrgb as o
+from syntra_studio.devices.openrgb_fake import FakeBackend, mode, serialize_controller
+from syntra_studio.manager import Manager
 
 
 def manager(backend=None, **cfg):
@@ -144,8 +144,8 @@ INTEGRATION = textwrap.dedent("""
     T0 = time.time()
     def stage(name):
         print(f"[{time.time() - T0:6.1f}s] {name}", file=sys.stderr, flush=True)
-    from prisma_rgb.color import RGB
-    from prisma_rgb.devices import openrgb as o
+    from syntra_studio.color import RGB
+    from syntra_studio.devices import openrgb as o
 
     cfg = Path(sys.argv[1])
     o.write_openrgb_settings(cfg, [], {"DebugDevices": {"devices": [
@@ -219,7 +219,7 @@ def test_real_embedded_core_with_debug_devices(tmp_path):
 def test_display_name_falls_back_when_driver_has_no_name():
     from types import SimpleNamespace
 
-    from prisma_rgb.devices.openrgb import display_name
+    from syntra_studio.devices.openrgb import display_name
 
     c = SimpleNamespace(name="", description="", vendor="Gigabyte", type=0)
     assert display_name(c).startswith("Gigabyte ") and display_name(c) != "Gigabyte "

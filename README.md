@@ -11,7 +11,7 @@ Baixe o instalador **SyntraStudio-Setup-x.y.z.exe** na página de [Releases](htt
 * Cria atalhos no Menu Iniciar e, se você quiser, na área de trabalho.
 * Opção de **iniciar com o Windows**.
 * **Atualização automática:** ao abrir, o app consulta o GitHub. Se houver versão nova, mostra as novidades e, com um clique, baixa, instala e reabre sozinho.
-* O log fica em `%APPDATA%\prisma-rgb\prisma-rgb.log`.
+* O log fica em `%APPDATA%\syntra-studio\syntra-studio.log`.
 
 > O instalador não tem assinatura digital, então o Windows SmartScreen pode avisar "o Windows protegeu o computador". Clique em **Mais informações → Executar assim mesmo**.
 

@@ -1,4 +1,4 @@
-from prisma_rgb import updater
+from syntra_studio import updater
 
 
 def test_parse_version():

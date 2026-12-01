@@ -1,7 +1,7 @@
 import time
 
-from prisma_rgb.config import Config
-from prisma_rgb.fans import FanChannel, FanService, Temp, compute_targets, curve_value
+from syntra_studio.config import Config
+from syntra_studio.fans import FanChannel, FanService, Temp, compute_targets, curve_value
 
 
 def fan(cid, name, lo=0, hi=100):
@@ -102,7 +102,7 @@ def test_service_reports_missing_library():
 
 
 def test_presets_are_valid_and_ordered():
-    from prisma_rgb.fans import PRESETS
+    from syntra_studio.fans import PRESETS
 
     for key, pts in PRESETS.items():
         temps = [t for t, _ in pts]
