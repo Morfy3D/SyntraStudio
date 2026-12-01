@@ -142,8 +142,8 @@ class ICueSession:
         if self.dll.CorsairGetDevices(ctypes.byref(flt), 64, arr, ctypes.byref(n)) != 0:
             return []
         out = []
-        log.info("iCUE SDK informou: %s", [(i.model.decode("utf-8", "ignore"), hex(i.type), i.ledCount)
-                                            for i in arr[: n.value]])
+        log.info("iCUE SDK informou: %s", [(i.model.decode("utf-8", "ignore"), hex(i.type), i.ledCount,
+                                             f"{i.channelCount} canais") for i in arr[: n.value]])
         for info in arr[: n.value]:
             # placa-mãe e placa de vídeo ficam com o OpenRGB (no iCUE são plugins de terceiros: viraria duplicata)
             if info.ledCount <= 0 or info.type in (0x200, 0x400):  # placa-mãe e GPU
@@ -262,7 +262,9 @@ def split_zones(device_type: int, leds: list[tuple[int, float, float]],
         base = f"Canal {gi}" if multi else ""
         ch = g - CLG_DIY1
         info = channels[ch] if channels and 0 <= ch < len(channels) else []
-        if info and sum(n for n, _t in info) == len(items):  # do jeito que o iCUE mostra
+        # do jeito que o iCUE mostra; o canal costuma ter mais LEDs reservados do que os ligados (ex.: 284 para
+        # 6 fans LL de 16): os que sobram não pertencem a nenhuma fan e ficam de fora
+        if info and sum(n for n, _t in info) <= len(items):
             count: dict[str, int] = {}
             pos = 0
             for n, t in info:
@@ -296,9 +298,28 @@ class ICueDevice(Device):
         parts = split_zones(info.type, leds, channels) or [("LEDs", [p[0] for p in leds])]
         if channels:
             log.info("%s: canais do iCUE %s", name, channels)
-        self.zone_ids = [ids for _n, ids in parts]
-        self._zones = [Zone(n, len(ids)) for n, ids in parts]
+        self._names = [n for n, _ids in parts]
+        self._base = [ids for _n, ids in parts]  # na ordem em que o iCUE entrega
+        self.order = list(range(len(parts)))
+        self._apply()
         log.info("%s: %s", name, ", ".join(f"{n}={len(ids)}" for n, ids in parts))
+
+    def _apply(self) -> None:
+        # o nome fica na posição ("Pente 1"), os LEDs vêm da peça escolhida para ela
+        self.zone_ids = [self._base[k] for k in self.order]
+        self._zones = [Zone(self._names[i], len(ids)) for i, ids in enumerate(self.zone_ids)]
+
+    def set_order(self, order: list[int] | None) -> None:
+        """Ordem salva das peças (ex.: [2, 1, 0, 3] = a peça do slot 3 vira o Pente 1)."""
+        if order and sorted(order) == list(range(len(self._base))):
+            self.order = list(order)
+            self._apply()
+
+    def move_zone(self, i: int, j: int) -> list[int]:
+        if 0 <= i < len(self.order) and 0 <= j < len(self.order):
+            self.order[i], self.order[j] = self.order[j], self.order[i]
+            self._apply()
+        return list(self.order)
 
     @property
     def id(self) -> str:

@@ -577,8 +577,7 @@ class GamesPage(QWidget):
         gl.addWidget(self.host)
         lay.addWidget(gsec)
 
-        how, hl = section("Como fica no jogo")
-        hl.addWidget(label("• Todos os dispositivos: cor do seu time (azul CT, laranja TR); pulsa em vermelho com a "
+        how_text = (label("• Todos os dispositivos: cor do seu time (azul CT, laranja TR); pulsa em vermelho com a "
                            "vida baixa.\n"
                            "• Bomba plantada: vermelho no ritmo do bipe; a partir de 10 s alterna com rosa, nos "
                            "últimos 5 s com amarelo.\n"
@@ -586,7 +585,15 @@ class GamesPage(QWidget):
                            "• Flashbang: tudo fica branco e volta junto com a sua visão no jogo.\n"
                            "• Fogo e fumaça aparecem por cima (na fumaça a bomba continua piscando).\n"
                            "• As teclas destacadas de cada jogo ficam sempre na cor escolhida.", "muted", wrap=True))
-        lay.addWidget(how)
+        # fica ANTES da grade e recolhido: um bloco de texto embaixo do painel deixava a animação da última
+        # linha de jogos engasgando (o texto era recalculado e redesenhado a cada quadro)
+        how_btn = button("Como a luz reage no jogo  ▸", "quiet")
+        how_text.setVisible(False)
+        how_btn.clicked.connect(lambda: (how_text.setVisible(not how_text.isVisible()), how_btn.setText(
+            "Como a luz reage no jogo  ▾" if how_text.isVisible() else "Como a luz reage no jogo  ▸")))
+        i = lay.indexOf(gsec)
+        lay.insertWidget(i, how_btn, 0, Qt.AlignLeft)
+        lay.insertWidget(i + 1, how_text)
         lay.addStretch()
         QShortcut(QKeySequence(Qt.Key_Escape), self, activated=self.close_detail)
         self._relayout(force=True)

@@ -228,6 +228,12 @@ class AllPage(QWidget):
                      else mode_info(d, s.mode)["name"])
             col.addWidget(label(state, "small"))
             top.addLayout(col, 1)
+            off = norm_mode(s.mode) == "sw:off"
+            pw = button("", "icon", tip="Ligar este dispositivo" if off else "Desligar só este dispositivo", size=30,
+                        icon=make_icon("power", win.palette.error if off else win.palette.text, 16))
+            pw.setAccessibleName(f"Ligar ou desligar {win.device_name(d)}")
+            pw.clicked.connect(lambda _=False, d=d: win.toggle_device_power(d))
+            top.addWidget(pw, 0, Qt.AlignTop)
             sw = ToggleSwitch("", d.id not in win.prefs.all_excluded)
             sw.setAccessibleName(f"Incluir {win.device_name(d)} no efeito de todos")
             sw.setToolTip("Segue o efeito de todos")
@@ -319,10 +325,23 @@ class ZoneRow(QFrame):
             top.addWidget(self.spin)
         else:
             top.addWidget(label(f"{zone.led_count} LEDs", "value"))
+        if hasattr(d, "move_zone") and len(d.zones) > 1:  # trocar a ordem: a saída 1 passa a ser a peça certa
+            for text, delta, tip in (("↑", -1, "Subir esta saída"), ("↓", 1, "Descer esta saída")):
+                mv = button(text, "square", tip=tip)
+                mv.setFixedSize(30, 30)
+                to = zi + delta
+                mv.setEnabled(0 <= to < len(d.zones))
+                mv.clicked.connect(lambda _=False, to=to: win.move_zone(d, zi, to))
+                top.addWidget(mv)
         blink = button("", "icon", tip="Piscar só esta saída", size=34, icon=make_icon("light", win.palette.text, 18))
         blink.setAccessibleName(f"Piscar a saída {zi + 1}")
         blink.clicked.connect(lambda: win.identify(d, zi))
         top.addWidget(blink)
+        self.power = button("", "icon", tip="Desligar só esta saída", size=34)
+        self.power.setCheckable(True)
+        self.power.setAccessibleName(f"Desligar a saída {zi + 1}")
+        self.power.clicked.connect(self._toggle_power)
+        top.addWidget(self.power)
         self.own = ToggleSwitch("Efeito próprio", str(zi) in (win.manager.settings(d).zones or {}))
         self.own.toggled.connect(self._toggle_own)
         win.theme_widget(self.own)
@@ -337,6 +356,7 @@ class ZoneRow(QFrame):
         self.editor_box = None
         self._update_kind()
         self._build_editor()
+        self._sync_power()
 
     def _update_kind(self) -> None:
         kind = self.win.prefs.zone_meta(self.device.id, self.zi).get("kind", "strip")
@@ -351,6 +371,7 @@ class ZoneRow(QFrame):
     def _rename(self) -> None:
         self.win.prefs.set_zone(self.device.id, self.zi, name=self.name.text().strip())
         self.win.save_prefs()
+        self.win.canvas_page.refresh()
 
     def _resize(self) -> None:
         if self.spin.value() != self.device.zones[self.zi].led_count:
@@ -361,6 +382,32 @@ class ZoneRow(QFrame):
         if s.zones is None:
             s.zones = {}
         return s.zones
+
+    def _is_off(self) -> bool:
+        z = (self.win.manager.settings(self.device).zones or {}).get(str(self.zi))
+        return bool(z) and norm_mode(z.get("mode")) == "sw:off"
+
+    def _sync_power(self) -> None:
+        off = self._is_off()
+        self.power.setChecked(off)
+        self.power.setIcon(make_icon("power", self.win.palette.error if off else self.win.palette.text, 18))
+        self.power.setToolTip("Ligar esta saída de novo" if off else "Desligar só esta saída")
+
+    def _toggle_power(self) -> None:
+        """Apaga só esta saída (um pente, uma fan); clicar de novo volta a seguir o dispositivo."""
+        zones = self._zones()
+        if self._is_off():
+            zones.pop(str(self.zi), None)
+        else:
+            s = self.win.manager.settings(self.device)
+            zones[str(self.zi)] = {"mode": "sw:off", "colors": list(s.colors[:2]), "speed": s.speed,
+                                   "brightness": s.brightness}
+        self.own.blockSignals(True)
+        self.own.setChecked(str(self.zi) in zones)
+        self.own.blockSignals(False)
+        self._sync_power()
+        self._build_editor()
+        self.win.request_apply([self.device], f"zone:{self.device.id}", final=True, quiet=True)
 
     def _toggle_own(self, on: bool) -> None:
         s = self.win.manager.settings(self.device)
@@ -522,6 +569,12 @@ class DevicePage(QWidget):
             lay.addWidget(zs)
             self._controlled.append(zs)
         del zones
+        self.ucal = None
+        if getattr(d, "kind", "") == "ucal":  # Redragon Ucal Pro direto por USB: calibração tecla -> LED
+            from .ucal_page import UcalCalibration
+
+            self.ucal = UcalCalibration(win, d)
+            lay.addWidget(self.ucal.box)
         lay.addStretch()
         self._hw = mode_info(d, win.manager.settings(d).mode)["hw"]
         self.refresh()
@@ -824,6 +877,14 @@ class SettingsPage(QWidget):
         self._icue_bridge = _Bridge()
         self._icue_bridge.done.connect(self._icue_downloaded)
         self._icue_note()
+
+        sl.addWidget(label("Redragon Ucal Pro (experimental): controla o teclado direto por USB com os comandos "
+                           "capturados do software da Redragon, sem o OpenRGB. Feche o software da Redragon antes. "
+                           "Depois de ligar, calibre as teclas na página do teclado.", "small", wrap=True))
+        ucal = ToggleSwitch("Controlar o Redragon Ucal Pro (experimental)", cfg.ucal_enabled)
+        ucal.toggled.connect(lambda on: (setattr(win.manager.config, "ucal_enabled", on), win._save_timer.start(),
+                                         win.scan(rescan=True)))
+        sl.addWidget(ucal)
         lay.addWidget(s)
 
         s, sl = section("Atualizações")

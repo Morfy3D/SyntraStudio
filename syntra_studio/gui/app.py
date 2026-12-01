@@ -407,6 +407,7 @@ class MainWindow(QMainWindow):
                 it.icon_name = self.device_icon(d)
                 it.set_theme(self.palette)
         self.all_page.rebuild()
+        self.canvas_page.refresh()
 
     def remember_color(self, color: str) -> None:
         self.prefs.add_recent(color)
@@ -420,6 +421,8 @@ class MainWindow(QMainWindow):
                 key = "all"
             else:
                 if self.device_page is not None:
+                    if getattr(self.device_page, "ucal", None) is not None:
+                        self.device_page.ucal.finish()
                     self.stack.removeWidget(self.device_page)
                     self.device_page.hide()
                     self.device_page.deleteLater()
@@ -726,6 +729,30 @@ class MainWindow(QMainWindow):
             self.toast(f"LEDs atualizados em {self.device_name(d)}")
 
         self.worker.submit(job, done)
+
+    def toggle_device_power(self, device: Device) -> None:
+        """Apaga só este dispositivo (sai do "Todos" para não religar sozinho); de novo, volta como estava."""
+        s = self.manager.settings(device)
+        if norm_mode(s.mode) == "sw:off":
+            s.mode = self.last_mode.pop(device.id, "sw:static")
+            self.set_included(device.id, True)
+            self.toast(f"{self.device_name(device)} ligado")
+        else:
+            self.last_mode[device.id] = s.mode
+            s.mode = "sw:off"
+            self.set_included(device.id, False)
+            self.toast(f"{self.device_name(device)} desligado")
+        self.request_apply([device], f"power:{device.id}", final=True, quiet=True)
+        self._save_timer.start()
+        self.all_page.rebuild()
+
+    def move_zone(self, device: Device, i: int, j: int) -> None:
+        """Troca a ordem de duas saídas; pisca a que mudou de lugar para conferir na hora."""
+        self.manager.move_zone(device, i, j)
+        self._save_timer.start()
+        self.canvas_page.rebuild()
+        self.go(f"dev:{device.id}")
+        self.identify(device, j)
 
     def identify(self, device: Device, zone: int | None = None) -> None:
         """Pisca o dispositivo (ou uma saída) para identificar; depois volta ao efeito de antes."""

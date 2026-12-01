@@ -164,3 +164,33 @@ def test_icue_split_memory_channels_and_fans():
     # com o que o iCUE informa por canal, a divisão segue o iCUE (sem depender de posição)
     zs = split_zones(0x20, fans + strip, [[(8, 5), (16, 3)], [(10, 7)]])
     assert [(n, len(i)) for n, i in zs] == [("Canal 1 · Fan QL 1", 8), ("Canal 1 · Fan LL 1", 16), ("Canal 2 · Fita 1", 10)]
+    # canal com LEDs reservados sobrando (Commander Core XT: 284 LEDs para 6 fans LL de 16)
+    big = [((11 << 16) | i, float(i), 0.0) for i in range(284)]
+    zs = split_zones(0x20, big, [[(16, 3)] * 6])
+    assert [(n, len(i)) for n, i in zs] == [(f"Fan LL {k}", 16) for k in range(1, 7)]
+
+
+def test_icue_zone_order_moves_leds_and_persists(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from syntra_studio.canvas import Canvas
+    from syntra_studio.config import Config as _Config
+    from syntra_studio.devices import icue
+
+    info = SimpleNamespace(model=b"DOMINATOR", serial=b"x", id=b"d1", type=0x80)
+    leds = [((8 << 16) | i, float(i), 0.0) for i in range(48)]
+    d = icue.ICueDevice(SimpleNamespace(), info, leds)
+    first = d.zone_ids[0]
+    assert d.move_zone(0, 2) == [2, 1, 0, 3]
+    assert d.zones[0].name == "Pente 1" and d.zone_ids[0] != first and d.zone_ids[2] == first
+    d2 = icue.ICueDevice(SimpleNamespace(), info, leds)
+    d2.set_order([2, 1, 0, 3])
+    assert d2.zone_ids == d.zone_ids
+    cfg = _Config(zone_order={"icue:x": [2, 1, 0, 3]})
+    cfg.save(tmp_path / "c.json")
+    assert _Config.load(tmp_path / "c.json").zone_order == {"icue:x": [2, 1, 0, 3]}
+    # canvas: cada pente ganha um lugar próprio, sem cair em cima de quem já estava lá
+    cv = Canvas({"layout": {"outro": {"0": {"shape": "line", "x": .06, "y": .08, "w": .12, "h": .06}}}})
+    cv.auto_layout([d])
+    spots = [(r["x"], r["y"]) for zones in cv.layout().values() for r in zones.values()]
+    assert len(spots) == 5 and len(set(spots)) == 5

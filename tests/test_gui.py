@@ -368,3 +368,53 @@ def test_card_panel_animation_has_no_jumps(qapp, window):
             assert not (abs(b[0] - a[0]) > 1 and a[2] == b[2]), f"card clicado pulou: {a} -> {b}"
             if j >= 2:
                 assert (b[1] - a[1]) * (a[1] - part[j - 2][1]) >= -4, f"card de baixo foi e voltou: {part[j-2:j+1]}"
+
+
+def test_power_off_device_and_single_output(qapp, window):
+    win = window
+    mouse, mb = win.devices[0], win.devices[1]
+    win.manager.settings(mouse).mode = "sw:breathing"
+    win.toggle_device_power(mouse)
+    idle(qapp, win)
+    assert win.manager.settings(mouse).mode == "sw:off" and mouse.id in win.prefs.all_excluded
+    win.toggle_device_power(mouse)
+    idle(qapp, win)
+    assert win.manager.settings(mouse).mode == "sw:breathing" and mouse.id not in win.prefs.all_excluded
+    win.go(f"dev:{mb.id}")
+    row = win.device_page.zone_rows[0]
+    row._toggle_power()
+    idle(qapp, win)
+    assert win.manager.settings(mb).zones[str(row.zi)]["mode"] == "sw:off" and row.power.isChecked()
+    row._toggle_power()
+    assert str(row.zi) not in (win.manager.settings(mb).zones or {})
+
+
+def test_ucal_calibration_page_maps_clicked_key(qapp, window):
+    from syntra_studio.devices import ucal
+
+    class IO:
+        def __init__(self):
+            self.sent = []
+
+        def send(self, reports):
+            self.sent.append(reports[2])
+
+        def close(self):
+            pass
+
+    win = window
+    io = IO()
+    kb = ucal.UcalProDevice(io, win.manager.config.ucal_map)
+    win.devices.append(kb)
+    win._rebuild_device_nav()
+    win.go(f"dev:{kb.id}")
+    cal = win.device_page.ucal
+    assert cal is not None and not win.grab().isNull()
+    cal._light()  # acende o slot 0 sozinho
+    idle(qapp, win)
+    assert io.sent and io.sent[-1][8] == 255 and sum(io.sent[-1][8:134]) == 255
+    cal._clicked(kb.zones[0].keys.index("Escape"))  # a pessoa diz que foi o Esc
+    idle(qapp, win)
+    assert win.manager.config.ucal_map == {"Escape": 0} and cal.slot == 1
+    cal._undo()
+    assert win.manager.config.ucal_map == {}

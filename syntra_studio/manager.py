@@ -118,10 +118,20 @@ class Manager:
             if ctrls:
                 log.info("OpenRGB: %s", [c.name for c in ctrls])
         self.devices = self.build_devices(ctrls)
+        if getattr(self.config, "ucal_enabled", False):
+            from .devices import ucal
+
+            kb = ucal.detect(self.config.ucal_map)  # mesmo objeto de mapa: a calibração salva direto
+            if kb is not None:
+                kb.mapping = self.config.ucal_map
+                self.devices.append(kb)
         if getattr(self.config, "icue_enabled", False):
             from .devices import icue
 
             corsair = icue.scan()
+            for d in corsair:
+                if hasattr(d, "set_order"):
+                    d.set_order(self.config.zone_order.get(d.id))
             if corsair:
                 # o iCUE é quem fala com os aparelhos Corsair: tira as cópias que o OpenRGB achou
                 self.devices = [d for d in self.devices if "corsair" not in d.name.lower()] + corsair
@@ -228,6 +238,12 @@ class Manager:
             self.config.zone_sizes[device.id] = [z.leds_count for z in device.ctrl.zones]
         else:
             self.config.zone_sizes[device.id] = [z.led_count for z in device.zones]
+        self.apply(device)
+
+    def move_zone(self, device: Device, i: int, j: int) -> None:
+        """Troca a ordem de duas saídas (pentes, fans) e salva."""
+        self.engine.set_job(device, None)
+        self.config.zone_order[device.id] = device.move_zone(i, j)
         self.apply(device)
 
     def save(self) -> None:

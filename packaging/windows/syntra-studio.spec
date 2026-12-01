@@ -17,7 +17,8 @@ a = Analysis(
     pathex=[str(ROOT)],
     # Sensores/fans: LibreHardwareMonitorLib (.NET) em _internal/lhm
     binaries=native_bins + [(str(p), "lhm") for p in sorted((ROOT / "native" / "third_party" / "lhm").glob("*.dll"))],
-    datas=[(str(ROOT / "syntra_studio" / "assets"), "syntra_studio/assets")],
+    datas=[(str(ROOT / "syntra_studio" / "assets"), "syntra_studio/assets"),
+           (str(ROOT / "syntra_studio" / "devices" / "ucal_pro.json"), "syntra_studio/devices")],
     hiddenimports=["clr", "pythonnet", "clr_loader"],
     excludes=["tkinter", "PySide6.QtWebEngineCore", "PySide6.QtWebEngineWidgets", "PySide6.Qt3DCore",
               "PySide6.QtQuick", "PySide6.QtQml", "PySide6.QtPdf"],

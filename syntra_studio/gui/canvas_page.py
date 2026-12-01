@@ -329,6 +329,9 @@ class CanvasPage(QWidget):
 
     def refresh(self, source=None) -> None:
         self._update_source_ui()
+        self.view.update()  # nomes de dispositivos e saídas renomeados aparecem na hora
+        if self._sel is not None:
+            self.sel_name.setText(self.zone_name(*self._sel))
 
     def tick(self) -> None:
         self.view.update()

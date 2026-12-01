@@ -61,6 +61,11 @@ class Config:
     games: dict = field(default_factory=dict)
     # Aparelhos Corsair pelo iCUE SDK (o iCUE fica aberto e é quem fala com eles)
     icue_enabled: bool = False
+    # Ordem das saídas trocada pela pessoa (ex.: pentes de memória): {dispositivo: [índices originais]}
+    zone_order: dict[str, list[int]] = field(default_factory=dict)
+    # Redragon Ucal Pro direto por USB (experimental) e o mapa tecla -> slot HID calibrado pela pessoa
+    ucal_enabled: bool = False
+    ucal_map: dict[str, int] = field(default_factory=dict)
 
     @classmethod
     def load(cls, path: Path | None = None) -> "Config":
@@ -85,6 +90,10 @@ class Config:
             canvas=raw.get("canvas") if isinstance(raw.get("canvas"), dict) else {},
             games=raw.get("games") if isinstance(raw.get("games"), dict) else {},
             icue_enabled=bool(raw.get("icue_enabled", False)),
+            zone_order={k: [int(x) for x in v] for k, v in (raw.get("zone_order") or {}).items()
+                        if isinstance(v, list)},
+            ucal_enabled=bool(raw.get("ucal_enabled", False)),
+            ucal_map={str(k): int(v) for k, v in (raw.get("ucal_map") or {}).items() if isinstance(v, int)},
         )
 
     def save(self, path: Path | None = None) -> None:

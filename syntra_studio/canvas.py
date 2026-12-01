@@ -89,8 +89,11 @@ class Canvas:
         self._cache.clear()
 
     def auto_layout(self, devices) -> None:
-        """Coloca no canvas quem ainda não tem lugar: teclado embaixo, o resto em colunas."""
-        col = 0
+        """Coloca no canvas quem ainda não tem lugar: teclado embaixo, o resto em colunas.
+
+        Começa depois das peças que já têm lugar: antes as novas (ex.: Pente 2, 3, 4) caíam em cima delas.
+        """
+        col = sum(1 for zones in self.layout().values() for r in zones.values() if r.get("shape") != "grid")
         for d in devices:
             for zi, z in enumerate(d.zones):
                 if self.rect(d.id, zi) is not None or not z.led_count:

@@ -27,4 +27,4 @@ include = ["syntra_studio*"]
 testpaths = ["tests"]
 
 [tool.setuptools.package-data]
-syntra_studio = ["assets/*.png"]
+syntra_studio = ["assets/*.png", "devices/*.json"]
