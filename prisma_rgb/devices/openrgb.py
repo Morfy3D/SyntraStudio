@@ -1,4 +1,4 @@
-"""OpenRGB embutido: o núcleo do OpenRGB roda dentro do Prisma RGB.
+"""OpenRGB embutido: o núcleo do OpenRGB roda dentro do Syntra Studio.
 
 O núcleo (detecção e drivers de ~200 famílias de dispositivos) é compilado
 como biblioteca (``prisma_openrgb.dll`` / ``.so``, ver ``native/``) e
@@ -416,7 +416,8 @@ class OpenRGBDevice(Device):
                 h, w, cells = z.matrix
                 grid = [start + c if c != NO_LED and c < z.leds_count else -1 for c in cells]
                 labels = [_short(names[c - start]) if c >= 0 else "" for c in grid]
-                self._zones.append(Zone(z.name, h * w, (h, w), labels))
+                full = [_full(names[c - start]) if c >= 0 else "" for c in grid]
+                self._zones.append(Zone(z.name, h * w, (h, w), labels, full))
                 self._maps.append(grid)
             else:
                 self._zones.append(Zone(z.name, z.leds_count))
@@ -546,6 +547,14 @@ _KEY_ABBREV = {
     "Media Next": "⏭", "Media Stop": "⏹", "Media Mute": "Mute", "Media Volume -": "Vol-",
     "Media Volume +": "Vol+", "Brightness": "Brilho",
 }
+
+
+def _full(name: str) -> str:
+    """Nome completo e único da tecla, sem o prefixo ("Key: Left Control" -> "Left Control")."""
+    for prefix in ("Key: ", "Keyboard "):
+        if name.startswith(prefix):
+            return name[len(prefix):]
+    return name
 
 
 def _short(name: str) -> str:

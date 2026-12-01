@@ -17,7 +17,7 @@ import threading
 from .color import BLACK, RGB
 
 SOURCES = [("wave", "Onda"), ("plasma", "Plasma"), ("spin", "Giro"), ("ripple", "Ondulação"),
-           ("media", "Vídeo ou GIF"), ("screen", "Espelhar a tela"), ("game", "Jogo")]
+           ("media", "Vídeo ou GIF"), ("screen", "Espelhar a tela")]
 SHAPES = [("line", "Linha"), ("ring", "Anel"), ("grid", "Grade")]
 
 
@@ -75,7 +75,8 @@ class Canvas:
     # -- configuração -------------------------------------------------------
     @property
     def source(self) -> str:
-        return self.config.get("source", "wave")
+        src = self.config.get("source", "wave")
+        return src if src in dict(SOURCES) else "wave"  # "game" saiu do canvas na 0.5
 
     def layout(self) -> dict:
         return self.config.setdefault("layout", {})
@@ -133,7 +134,7 @@ class Canvas:
         if not pos:
             return [BLACK] * zone.led_count
         src = self.source
-        if src in ("media", "screen", "game"):
+        if src in ("media", "screen"):
             out = [self._pixel(x, y) for x, y in pos]
         else:
             out = [effect_color(src, x, y, t, c1, c2, speed) for x, y in pos]

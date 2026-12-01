@@ -1,4 +1,4 @@
-"""Armazenamento da interface: preferências visuais e perfis do PRISMA.
+"""Armazenamento da interface: preferências visuais e perfis do Syntra Studio.
 
 Fica separado da tela (testável sem Qt) e da configuração dos dispositivos
 (``config.json``, que continua sendo do ``Manager``). Arquivos em

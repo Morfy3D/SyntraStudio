@@ -35,7 +35,6 @@ log = logging.getLogger(__name__)
 GSI_PORT = 3301
 CHROMA_PORT = 54235
 RIOT_URL = "https://127.0.0.1:2999/liveclientdata/allgamedata"
-GRID_W, GRID_H = 32, 18
 STALE_AFTER = 15.0  # sem notícia do jogo por tanto tempo: estado descartado
 
 
@@ -59,11 +58,31 @@ GAMES: list[GameInfo] = [
     GameInfo("lol", "League of Legends", "riot", ("League of Legends.exe",),
              "Vida e mana do seu campeão, pela API oficial da Riot.",
              "Não instala nada: o jogo já publica esses dados enquanto a partida roda."),
-    GameInfo("chroma", "Jogos com Razer Chroma", "chroma", (),
-             "Centenas de jogos (Overwatch, Diablo IV, CoD, Apex e outros) já mandam a "
-             "iluminação deles para o Chroma. Aqui ela vale para todos os seus dispositivos.",
-             "Não instala nada, mas o Razer Synapse precisa estar fechado (ele disputa a mesma porta)."),
 ]
+
+CHROMA_NOTE = "Usa a iluminação que o jogo manda para o Razer Chroma, quando ele manda pela rede local."
+CHROMA_HINT = ("Não instala nada. Mesmo sem receber luz do jogo, as teclas destacadas funcionam "
+               "quando o jogo abre.")
+for _id, _name, _procs in (
+    ("overwatch", "Overwatch 2", ("overwatch.exe",)),
+    ("diablo4", "Diablo IV", ("diablo iv.exe",)),
+    ("apex", "Apex Legends", ("r5apex.exe", "r5apex_dx12.exe")),
+    ("fortnite", "Fortnite", ("fortniteclient-win64-shipping.exe",)),
+    ("cod", "Call of Duty", ("cod.exe", "cod24-cod.exe")),
+    ("r6", "Rainbow Six Siege", ("rainbowsix.exe", "rainbowsix_vulkan.exe")),
+    ("cyberpunk", "Cyberpunk 2077", ("cyberpunk2077.exe",)),
+):
+    GAMES.append(GameInfo(_id, _name, "chroma", _procs, CHROMA_NOTE, CHROMA_HINT))
+# Jogos sem dados de partida nem Chroma: o app só reconhece que estão abertos
+PROCESS_NOTE = "Reconhece o jogo aberto: as teclas destacadas e o perfil vinculado valem enquanto ele roda."
+PROCESS_HINT = "Não instala nada. O jogo não publica dados da partida, então a luz não reage ao que acontece nele."
+GAMES.append(GameInfo("tlou1", "The Last of Us Part I", "process", ("tlou-i.exe", "tlou-i-l.exe"),
+                      PROCESS_NOTE, PROCESS_HINT))
+GAMES.append(GameInfo("tlou2", "The Last of Us Part II", "process", ("tlou-ii.exe", "tlou-ii-l.exe"),
+                      PROCESS_NOTE, PROCESS_HINT))
+GAMES.append(GameInfo("chroma", "Outros jogos com Razer Chroma", "chroma", (),
+                      "Qualquer outro jogo que mande luz para o Chroma pela rede local.",
+                      "Não instala nada. O Razer Synapse precisa estar fechado (ele usa a mesma porta)."))
 GAMES_BY_ID = {g.id: g for g in GAMES}
 
 
@@ -151,8 +170,8 @@ def gsi_cfg_text() -> str:
         "{\n"
         f'  "uri"       "http://127.0.0.1:{GSI_PORT}"\n'
         '  "timeout"   "5.0"\n'
-        '  "buffer"    "0.1"\n'
-        '  "throttle"  "0.1"\n'
+        '  "buffer"    "0.0"\n'
+        '  "throttle"  "0.05"\n'
         '  "heartbeat" "30.0"\n'
         '  "data"\n'
         "  {\n"
@@ -185,6 +204,18 @@ def install_gsi(game_id: str) -> tuple[bool, str]:
     return True, "Pronto. Reinicie o jogo para ele começar a enviar os dados."
 
 
+def refresh_gsi_cfgs() -> None:
+    """Reescreve os .cfg já instalados quando o conteúdo muda numa versão nova do app."""
+    for gid in GSI_DIRS:
+        p = gsi_cfg_path(gid)
+        try:
+            if p is not None and p.exists() and p.read_text(encoding="utf-8") != gsi_cfg_text():
+                p.write_text(gsi_cfg_text(), encoding="utf-8")
+                log.info("%s: configuração da integração atualizada", gid)
+        except OSError as exc:
+            log.warning("não foi possível atualizar o cfg de %s: %s", gid, exc)
+
+
 def uninstall_gsi(game_id: str) -> tuple[bool, str]:
     p = gsi_cfg_path(game_id)
     if p is None or not p.exists():
@@ -211,6 +242,8 @@ class GameState:
     burning: float = 0.0              # 0..1
     smoked: float = 0.0               # 0..1
     bomb: str = ""                    # planted | defused | exploded | ""
+    round_phase: str = ""             # freezetime | live | over
+    win_team: str = ""                # CT | T quando o round acaba
     alive: bool = True
     grid: list[list[RGB]] | None = None  # quadro pronto (Chroma)
 
@@ -248,7 +281,10 @@ def parse_gsi(data: dict) -> GameState | None:
     st.smoked = (_f(state.get("smoked"), 255) or 0.0)
     st.alive = (st.health or 0) > 0
     st.team = str(player.get("team") or "")
-    st.bomb = str((data.get("round") or {}).get("bomb") or "")
+    rnd = data.get("round") or {}
+    st.bomb = str(rnd.get("bomb") or "")
+    st.round_phase = str(rnd.get("phase") or "")
+    st.win_team = str(rnd.get("win_team") or "")
     if "Dota" in provider:
         st.game = "dota2"
     return st
@@ -271,49 +307,172 @@ def parse_riot(data: dict) -> GameState | None:
 
 
 # ------------------------------------------------------------------ desenho
-TEAM_COLORS = {"CT": RGB(70, 150, 255), "T": RGB(255, 170, 60),
-               "radiant": RGB(90, 220, 110), "dire": RGB(230, 70, 70)}
+# Cores bem saturadas: os LEDs desbotam qualquer coisa que não seja cor pura.
+TEAM_COLORS = {"CT": RGB(0, 110, 255), "T": RGB(255, 140, 0),
+               "radiant": RGB(0, 255, 70), "dire": RGB(255, 20, 20)}
+NEUTRAL = RGB(150, 0, 255)  # time desconhecido
+
+BOMB_TIME = 40.0          # segundos do C4 no CS2
+BOMB_LATENCY = 0.05       # o aviso de "plantada" chega um pouco depois do plant
+# bomba: vermelho o tempo todo; a partir de 10 s alterna com rosa, nos últimos 5 s com amarelo
+BOMB_RED = RGB(255, 0, 0)
+BOMB_PINK = RGB(255, 40, 150)
+BOMB_YELLOW = RGB(255, 210, 0)
+EXPLODED = RGB(255, 130, 0)
+
+WIN_GREEN, WIN_LIGHT = RGB(0, 255, 60), RGB(150, 255, 170)
+LOSE_RED, LOSE_LIGHT = RGB(255, 0, 0), RGB(255, 140, 140)
+RESULT_PERIOD = 1.2  # onda suave entre a cor forte e a clara, até o próximo round começar
+
+HEALTH_LOW = RGB(255, 0, 0)
+WHITE = RGB(255, 255, 255)
+KEY_ALIASES = {"espaco": "space", "espaço": "space", "cima": "↑", "baixo": "↓", "esquerda": "←", "direita": "→",
+               "up": "↑", "down": "↓", "left": "←", "right": "→", "esc": "esc", "shift": "shift", "ctrl": "ctrl"}
 
 
-def state_to_grid(st: GameState, t: float) -> list[list[RGB]]:
-    """Pinta o canvas a partir do estado: barra de vida, flash, fogo, bomba."""
-    if st.grid is not None:
-        return st.grid
-    base = TEAM_COLORS.get(st.team, RGB(90, 120, 180))
-    hp = 1.0 if st.health is None else st.health
-    if not st.alive:
-        out = [[RGB(40, 40, 45) for _ in range(GRID_W)] for _ in range(GRID_H)]
+def _bomb_beeps() -> list[float]:
+    """Instantes dos bipes do C4 (s após o plant): o intervalo encurta de ~1 s até 0,15 s, como no jogo."""
+    out, t = [], 0.0
+    while t < BOMB_TIME:
+        out.append(t)
+        t += max(0.15, 0.1 + 0.9 * (BOMB_TIME - t) / BOMB_TIME)
+    return out
+
+
+BOMB_BEEPS = _bomb_beeps()
+
+
+def bomb_color(elapsed: float) -> RGB:
+    """Vermelho que acende a cada bipe; dos 10 aos 5 s alterna com rosa, nos últimos 5 s com amarelo."""
+    import bisect
+
+    i = max(0, bisect.bisect_right(BOMB_BEEPS, elapsed) - 1)
+    k = math.exp(-max(0.0, elapsed - BOMB_BEEPS[i]) * 10)  # 1 no bipe, cai rápido
+    left = BOMB_TIME - elapsed
+    if left <= 5:
+        color = BOMB_YELLOW if i % 2 else BOMB_RED
+    elif left <= 10:
+        color = BOMB_PINK if i % 2 else BOMB_RED
+    else:
+        color = BOMB_RED
+    return color.scaled(0.35 + 0.65 * k)
+
+
+def result_color(pair: tuple[RGB, RGB], since: float) -> RGB:
+    """Fim de round: vai e volta suave entre a cor forte e a clara, sem apagar."""
+    strong, light = pair
+    return strong.lerp(light, (1 - math.cos(2 * math.pi * since / RESULT_PERIOD)) / 2)
+
+
+def key_id(zone, i: int) -> str:
+    """Identidade única da tecla: o nome completo (Ctrl esquerdo ≠ direito); sem ele, o rótulo."""
+    if i < len(zone.keys) and zone.keys[i]:
+        return zone.keys[i]
+    return zone.labels[i] if i < len(zone.labels) else ""
+
+
+def key_selected(zone, i: int, keys: set[str]) -> bool:
+    full = zone.keys[i] if i < len(zone.keys) else ""
+    short = zone.labels[i] if i < len(zone.labels) else ""
+    # nome completo (escolha nova) ou rótulo curto (configuração antiga, que não separava os lados)
+    return bool((full and full.lower() in keys) or (short and short.lower() in keys))
+
+
+def key_set(raw) -> set[str]:
+    """Teclas salvas: lista de nomes (clicadas no teclado) ou texto antigo ("W A S D")."""
+    if isinstance(raw, list):
+        return {str(k).lower() for k in raw if k}
+    return parse_keys(raw or "")
+
+
+def parse_keys(text: str) -> set[str]:
+    """ "W A S D, espaço" -> {"w", "a", "s", "d", "space"} (comparado com o nome de cada tecla)."""
+    out = set()
+    for part in text.replace(",", " ").replace(";", " ").split():
+        k = part.strip().lower()
+        out.add(KEY_ALIASES.get(k, k))
+    return out
+
+
+@dataclass
+class Scene:
+    """O que o jogo quer mostrar agora; aplicado por cima do quadro normal de cada dispositivo."""
+
+    state: GameState | None = None
+    t: float = 0.0
+    bomb: float | None = None                      # segundos desde o plant
+    result: tuple[tuple[RGB, RGB], float] | None = None
+    keys: set[str] = field(default_factory=set)
+    key_color: RGB = RGB(255, 255, 255)
+
+    def result_now(self) -> RGB | None:
+        return result_color(*self.result) if self.result is not None else None
+
+    def background(self) -> RGB | None:
+        """Cor de fundo de todos os dispositivos, ou ``None`` para manter o efeito normal."""
+        st = self.state
+        if st is None or st.grid is not None:
+            return None
+        res = self.result_now()
+        if res is not None:
+            return self._flash(res)
+        planted = st.bomb == "planted" and self.bomb is not None
+        if planted:
+            c = bomb_color(self.bomb)
+        elif st.bomb == "exploded":
+            c = EXPLODED
+        else:
+            c = TEAM_COLORS.get(st.team, NEUTRAL)
+            if not st.alive:
+                c = c.scaled(0.25)
+            elif st.health is not None and st.health < 0.3:  # vida baixa: o fundo pulsa em vermelho
+                c = c.lerp(HEALTH_LOW, 0.5 + 0.5 * math.sin(self.t * 8))
+        if st.burning > 0:
+            c = c.lerp(RGB(255, 80, 0), st.burning * (0.7 + 0.3 * math.sin(self.t * 20)))
+        if st.smoked > 0:
+            if planted:  # na fumaça a bomba continua piscando: o cinza só tinge, sem tirar o brilho do bipe
+                k = st.smoked * 0.4
+                c = RGB(round(c.r * (1 - k) + 170 * k * c.r / 255), round(c.g * (1 - k) + 170 * k * c.r / 255),
+                        round(c.b * (1 - k) + 170 * k * c.r / 255))
+            else:
+                c = c.lerp(RGB(170, 170, 170), st.smoked * 0.7)
+        return self._flash(c)
+
+    def _flash(self, c: RGB) -> RGB:
+        """Flashbang: branco por cima de tudo, até da animação de fim de round; some junto com a cegueira no jogo."""
+        f = self.state.flashed if self.state is not None else 0.0
+        return c.lerp(WHITE, min(1.0, f * 1.4)) if f > 0 else c
+
+    def _chroma(self, zone) -> list[RGB]:
+        grid = self.state.grid
+        gr, gc = len(grid), len(grid[0])
+        if zone.matrix:
+            rows, cols = zone.matrix
+            return [grid[min(gr - 1, (i // cols) * gr // rows)][min(gc - 1, (i % cols) * gc // cols)]
+                    for i in range(zone.led_count)]
+        mid = grid[gr // 2]
+        n = max(1, zone.led_count)
+        return [mid[min(gc - 1, i * gc // n)] for i in range(zone.led_count)]
+
+    def apply(self, device, frame: dict[int, list[RGB]]) -> dict[int, list[RGB]]:
+        st = self.state
+        bg = self.background()
+        blinded = st is not None and st.flashed > 0.3  # cegado: nem as teclas destacadas escapam do branco
+        out: dict[int, list[RGB]] = {}
+        for zi, z in enumerate(device.zones):
+            if st is not None and st.grid is not None:
+                leds = self._chroma(z)
+            elif bg is not None:
+                leds = [bg] * z.led_count
+            else:
+                leds = list(frame.get(zi) or [BLACK] * z.led_count)
+            if z.matrix and not blinded:
+                if self.keys and (z.keys or z.labels):
+                    for i in range(len(leds)):
+                        if key_selected(z, i, self.keys):
+                            leds[i] = self.key_color
+            out[zi] = leds
         return out
-    # fundo: cor do time esmaecida; a vida tinge de verde para vermelho
-    life = RGB(230, 40, 40).lerp(RGB(60, 230, 90), hp)
-    if hp < 0.3:  # vida baixa: pulsa
-        life = life.scaled(0.55 + 0.45 * (math.sin(t * 7) + 1) / 2)
-    grid: list[list[RGB]] = []
-    for row in range(GRID_H):
-        line = []
-        for col in range(GRID_W):
-            x = (col + 0.5) / GRID_W
-            c = life if x <= hp else base.scaled(0.18)
-            line.append(c)
-        grid.append(line)
-    if st.mana is not None:  # mana: faixa azul nas duas linhas de baixo
-        mana_c = RGB(60, 120, 255)
-        for row in range(GRID_H - 2, GRID_H):
-            for col in range(GRID_W):
-                grid[row][col] = mana_c if (col + 0.5) / GRID_W <= st.mana else RGB(15, 20, 45)
-    if st.bomb == "planted":  # bomba plantada: vermelho pulsando por cima
-        k = 0.35 + 0.65 * (math.sin(t * 9) + 1) / 2
-        grid = [[c.lerp(RGB(255, 20, 20), k * 0.75) for c in line] for line in grid]
-    elif st.bomb == "exploded":
-        grid = [[RGB(255, 140, 20) for _ in line] for line in grid]
-    if st.burning > 0:
-        k = st.burning * (0.6 + 0.4 * (math.sin(t * 18) + 1) / 2)
-        grid = [[c.lerp(RGB(255, 110, 20), k) for c in line] for line in grid]
-    if st.smoked > 0:
-        grid = [[c.lerp(RGB(140, 140, 140), st.smoked * 0.7) for c in line] for line in grid]
-    if st.flashed > 0:  # flashbang: branco por cima de tudo
-        grid = [[c.lerp(RGB(255, 255, 255), st.flashed) for c in line] for line in grid]
-    return grid
 
 
 # ------------------------------------------------------------- servidor GSI
@@ -420,6 +579,12 @@ class _ChromaHandler(BaseHTTPRequestHandler):
         pass
 
 
+class _Server(ThreadingHTTPServer):
+    # No Windows, SO_REUSEADDR deixa dois processos na mesma porta e os dados vão para o outro
+    allow_reuse_address = False
+    daemon_threads = True
+
+
 def port_busy(port: int) -> bool:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         s.settimeout(0.3)
@@ -438,12 +603,13 @@ class GameSnapshot:
 
 
 class GameService:
-    """Sobe os servidores, acompanha os processos e alimenta o canvas."""
+    """Sobe os servidores, acompanha os processos e monta a cena do RGB ON GAME."""
 
-    def __init__(self, config: dict, canvas=None, interval: float = 1 / 30) -> None:
+    def __init__(self, config: dict) -> None:
         self.config = config
-        self.canvas = canvas
-        self.interval = interval
+        self._planted_at: float | None = None
+        self._last_win = ""
+        self._result: tuple[tuple[RGB, RGB], float] | None = None  # (cores, quando o round acabou)
         self._lock = threading.Lock()
         self._state: GameState | None = None
         self._snap = GameSnapshot()
@@ -475,6 +641,7 @@ class GameService:
         if self._thread is not None:
             return
         self._stop.clear()
+        refresh_gsi_cfgs()
         self.sync()
         self._thread = threading.Thread(target=self._run, name="games", daemon=True)
         self._thread.start()
@@ -490,12 +657,12 @@ class GameService:
     def sync(self) -> None:
         """Liga ou desliga os servidores conforme o que está marcado."""
         want_gsi = any(self.enabled(g.id) for g in GAMES if g.kind == "gsi")
-        want_chroma = self.enabled("chroma")
+        want_chroma = any(self.enabled(g.id) for g in GAMES if g.kind == "chroma")
         err = ""
         if want_gsi and self._gsi is None:
             try:
                 handler = type("H", (_GsiHandler,), {"service": self})
-                self._gsi = ThreadingHTTPServer(("127.0.0.1", GSI_PORT), handler)
+                self._gsi = _Server(("127.0.0.1", GSI_PORT), handler)
                 threading.Thread(target=self._gsi.serve_forever, name="gsi", daemon=True).start()
             except OSError as exc:
                 err = f"Não foi possível abrir a porta {GSI_PORT}: {exc}"
@@ -505,7 +672,7 @@ class GameService:
         if want_chroma and self._chroma is None:
             try:
                 handler = type("H", (_ChromaHandler,), {"service": self})
-                self._chroma = ThreadingHTTPServer(("127.0.0.1", CHROMA_PORT), handler)
+                self._chroma = _Server(("127.0.0.1", CHROMA_PORT), handler)
                 threading.Thread(target=self._chroma.serve_forever, name="chroma", daemon=True).start()
             except OSError:
                 err = ("A porta do Chroma já está ocupada. Feche o Razer Synapse para o Syntra "
@@ -536,7 +703,23 @@ class GameService:
     def push(self, st: GameState) -> None:
         if not self.enabled(st.game):
             return
+        now = time.monotonic()
         with self._lock:
+            if st.game == "cs2":
+                if st.bomb == "planted":
+                    if self._planted_at is None:
+                        self._planted_at = now - BOMB_LATENCY
+                else:
+                    self._planted_at = None
+                if st.win_team and st.win_team != self._last_win and st.team:
+                    won = st.win_team == st.team
+                    self._result = ((WIN_GREEN, WIN_LIGHT) if won else (LOSE_RED, LOSE_LIGHT), now)
+                elif st.round_phase and st.round_phase != "over":
+                    self._result = None  # o próximo round começou
+                prev = self._state.flashed if self._state is not None else 0.0
+                if st.flashed > 0 and prev == 0:
+                    log.info("cs2: flashbang (%.0f%%)", st.flashed * 100)
+                self._last_win = st.win_team
             self._state = st
 
     def chroma_session(self, title: str) -> int:
@@ -549,17 +732,24 @@ class GameService:
         with self._lock:
             self._chroma_app = ""
             self._chroma_grids.clear()
-            if self._state is not None and self._state.game == "chroma":
+            if self._state is not None and self._state.grid is not None:
                 self._state = None
 
+    def chroma_target(self) -> str:
+        """Qual jogo com Chroma está mandando a luz: o que estiver aberto, senão o genérico."""
+        running = self._snap.running
+        gid = next((g.id for g in GAMES if g.kind == "chroma" and g.id in running and self.enabled(g.id)), "")
+        return gid or ("chroma" if self.enabled("chroma") else "")
+
     def push_chroma(self, device: str, grid: list[list[RGB]]) -> None:
-        if not self.enabled("chroma"):
+        gid = self.chroma_target()
+        if not gid:
             return
         with self._lock:
             self._chroma_grids[device] = grid
             best = self._chroma_grids.get("keyboard") or next(iter(self._chroma_grids.values()), None)
             if best is not None:
-                self._state = GameState(game="chroma", at=time.monotonic(), grid=best)
+                self._state = GameState(game=gid, at=time.monotonic(), grid=best)
 
     # -- leitura ------------------------------------------------------------
     def snapshot(self) -> GameSnapshot:
@@ -570,31 +760,62 @@ class GameService:
                                 chroma_app=self._chroma_app, error=s.error,
                                 active=(st.game if st is not None and not st.stale(time.monotonic()) else ""))
 
-    def frame(self) -> list[list[RGB]] | None:
-        """Quadro atual para o canvas, ou ``None`` quando nenhum jogo está mandando dados."""
+    # -- RGB ON GAME --------------------------------------------------------
+    @property
+    def rgb_on_game(self) -> bool:
+        return bool(self.config.get("rgb_on_game"))
+
+    def set_rgb_on_game(self, on: bool) -> None:
+        self.config["rgb_on_game"] = bool(on)
+
+    def keys_for(self, game_id: str) -> dict:
+        return dict((self.config.get("keys") or {}).get(game_id) or {})
+
+    def set_keys(self, game_id: str, keys: list[str] | None = None, color: str | None = None) -> None:
+        k = self.config.setdefault("keys", {}).setdefault(game_id, {})
+        if keys is not None:
+            k["keys"] = sorted({str(x) for x in keys if x})
+        if color is not None:
+            k["color"] = color
+
+    def current_game(self) -> str:
+        """Jogo vinculado que está aberto agora (o que manda dados tem prioridade)."""
+        snap = self.snapshot()
+        if snap.active and self.enabled(snap.active):
+            return snap.active
+        return next((g.id for g in GAMES if g.id in snap.running and self.enabled(g.id)), "")
+
+    def scene(self) -> Scene | None:
+        """O que mostrar agora, ou ``None`` quando o RGB ON GAME está desligado ou nenhum jogo está aberto."""
+        if not self.rgb_on_game:
+            return None
+        gid = self.current_game()
+        if not gid:
+            return None
         now = time.monotonic()
         with self._lock:
             st = self._state
             if st is not None and st.stale(now):
                 self._state = st = None
-        if st is None:
-            return None
-        return state_to_grid(st, now - self._t0)
+            planted, res = self._planted_at, self._result
+        if st is not None and st.game != gid:
+            st = None
+        kc = self.keys_for(gid)
+        try:
+            key_color = RGB.from_hex(kc.get("color") or "#ffffff")
+        except ValueError:
+            key_color = WHITE
+        return Scene(state=st, t=now - self._t0,
+                     bomb=now - planted if (planted is not None and st is not None) else None,
+                     result=(res[0], now - res[1]) if (res is not None and st is not None) else None,
+                     keys=key_set(kc.get("keys")), key_color=key_color)
 
     # -- laço ---------------------------------------------------------------
     def _run(self) -> None:
-        last_scan = 0.0
         while not self._stop.is_set():
-            now = time.monotonic()
-            if now - last_scan >= 2.0:
-                last_scan = now
-                self._scan_processes()
-                self._poll_riot()
-            if self.canvas is not None and self.canvas.source == "game":
-                frame = self.frame()
-                if frame is not None:
-                    self.canvas.set_image(frame)
-            self._stop.wait(self.interval)
+            self._scan_processes()
+            self._poll_riot()
+            self._stop.wait(1.0)
 
     def _scan_processes(self) -> None:
         try:

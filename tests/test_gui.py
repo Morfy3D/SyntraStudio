@@ -242,7 +242,7 @@ def test_bell_shows_update_and_themes(qapp, window):
     assert not win.titlebar.bell.has_news
     for choice in ("light", "dark", "system"):
         win.set_theme_choice(choice)
-    for key in ["all", "fans", "profiles", "settings"] + [f"dev:{d.id}" for d in win.devices]:
+    for key in ["all", "canvas", "games", "fans", "profiles", "settings"] + [f"dev:{d.id}" for d in win.devices]:
         win.go(key)
         qapp.processEvents()
         assert not win.grab().isNull()  # desenha tudo: pega erros dentro de paintEvent
@@ -297,6 +297,26 @@ def test_profile_keeps_fan_curves(tmp_path):
     ProfileStore.apply(ProfileStore(tmp_path / "profiles.json").profiles[0], m)
     assert m.config.fans["controls"]["c/2"]["mode"] == "curve" and m.config.fans["failsafe_temp"] == 80
     assert store.duplicate(p.id).fans == p.fans
+
+
+def test_games_cards_open_and_close_detail(qapp, window):
+    win = window
+    win.go("games")
+    page = win.games_page
+    page.select("cs2")
+    from PySide6.QtCore import QAbstractAnimation
+
+    done = lambda: page.expander.h.state() != QAbstractAnimation.Running  # noqa: E731
+    assert _wait(qapp, lambda: done() and page.expander.height() > 100)  # abriu animando
+    opened = page.expander.height()
+    qapp.processEvents()
+    assert page.expander.height() == opened  # sem pulo depois de terminar
+    assert page.expander.content.info.id == "cs2"
+    page.select("dota2")  # mesma fileira: só troca o conteúdo
+    assert _wait(qapp, lambda: page.selected == "dota2" and done() and page.expander.height() > 100)
+    page.select("dota2")  # clicar de novo fecha
+    assert _wait(qapp, lambda: page.expander.content is None)
+    assert not win.grab().isNull()
 
 
 def test_canvas_page_layout_and_use_all(qapp, window):

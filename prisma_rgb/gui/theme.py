@@ -1,4 +1,4 @@
-"""Temas do PRISMA ("mesa de luz"): superfícies calmas, foco nas faixas de luz.
+"""Temas do Syntra Studio ("mesa de luz"): superfícies calmas, foco nas faixas de luz.
 
 Escuro: grafite azulado, sem preto puro. Claro: cinza-papel frio com
 superfícies brancas. Um único destaque (lilás/roxo) para seleção e ações.
@@ -117,13 +117,13 @@ QWidget#titleBar {{ background: #05080D; }}
 QWidget#titleBar QLabel#brand {{ color: #E3EEF5; }}
 QWidget#titleBar QLabel#brandSub {{ color: #B14DFF; font-size: 10px; letter-spacing: 5px; }}
 QFrame#sidebar {{ background: {p.bg}; border: none; }}
-QFrame#sidebar QPushButton#nav {{ font-size: 15px; padding: 10px 14px; }}
+QFrame#sidebar QPushButton#nav, QFrame#sidebar QPushButton#navHero {{ font-size: 15px; padding: 10px 14px; }}
 QLabel#diamond {{ color: {p.amber}; font-size: 11px; }}
-QFrame#section {{ background: {p.surface}; border: 1px solid {p.line}; border-radius: 10px; }}
+QFrame#section {{ background: {p.surface}; border: 1px solid {p.tint(.65, p.line)}; border-radius: 16px; }}
 QFrame#row {{ background: transparent; border: none; border-top: 1px solid {p.line}; }}
 QFrame#row[first="true"] {{ border-top: none; }}
-QFrame#zoneEditor {{ background: {p.raised}; border: 1px solid {p.line}; border-radius: 10px; }}
-QFrame#popup {{ background: {p.surface}; border: 1px solid {p.line}; border-radius: 10px; }}
+QFrame#zoneEditor {{ background: {p.raised}; border: 1px solid {p.tint(.65, p.line)}; border-radius: 14px; }}
+QFrame#popup {{ background: {p.surface}; border: 1px solid {p.line}; border-radius: 14px; }}
 QFrame#line {{ background: {p.line}; min-height: 1px; max-height: 1px; border: none; }}
 
 QLabel {{ background: transparent; }}
@@ -141,7 +141,7 @@ QLabel#error {{ color: {p.error}; font-size: 12px; }}
 QLabel#toast {{ background: {p.text}; color: {p.bg}; border-radius: 10px; padding: 10px 18px; font-size: 13px; }}
 QLabel#toast[kind="error"] {{ background: {p.error}; color: {"#1B0B0D" if p.dark else "#FFFFFF"}; }}
 
-QPushButton {{ background: {p.surface}; border: 1px solid {p.line}; border-radius: 8px; padding: 8px 15px; font-size: 13px; }}
+QPushButton {{ background: {p.surface}; border: 1px solid {p.tint(.65, p.line)}; border-radius: 10px; padding: 8px 15px; font-size: 13px; }}
 QPushButton:hover {{ border: 1px solid {t(.55)}; }}
 QPushButton:pressed {{ background: {t(.12)}; }}
 QPushButton:focus {{ border: 2px solid {p.accent}; padding: 6px 13px; }}
@@ -159,19 +159,26 @@ QPushButton#titleBtn {{ background: transparent; border: none; border-radius: 0;
 QPushButton#titleBtn:hover {{ background: #0F1823; }}
 QPushButton#closeBtn {{ background: transparent; border: none; border-radius: 0; padding: 0; }}
 QPushButton#closeBtn:hover {{ background: #C42B1C; }}
-QPushButton#chip {{ background: {p.surface}; border: 1px solid {p.line}; border-radius: 8px; padding: 5px 12px; font-size: 13px; }}
+QPushButton#chip {{ background: {p.surface}; border: 1px solid {p.tint(.65, p.line)}; border-radius: 10px; padding: 5px 12px; font-size: 13px; }}
 QPushButton#chip:hover {{ border: 1px solid {t(.55)}; }}
 QPushButton#chip:checked {{ background: {p.tint(.20, p.amber)}; border: 1px solid {p.amber}; color: {p.text}; }}
 QPushButton#chip:focus {{ border: 2px solid {p.accent}; padding: 4px 11px; }}
-QPushButton#square {{ background: {p.surface}; border: 1px solid {p.line}; border-radius: 8px; padding: 0; font-size: 18px; color: {p.text}; }}
+QPushButton#square {{ background: {p.surface}; border: 1px solid {p.tint(.65, p.line)}; border-radius: 10px; padding: 0; font-size: 18px; color: {p.text}; }}
 QPushButton#square:hover {{ border: 1px solid {p.accent}; }}
 QPushButton#square:disabled {{ color: {p.faint}; }}
-QPushButton#nav {{ background: transparent; border: 1px solid transparent; border-radius: 10px; padding: 0; text-align: left; }}
-QPushButton#nav:hover {{ background: {p.surface}; }}
-QPushButton#nav:checked {{ background: {p.surface}; border: 1px solid {p.line}; }}
-QPushButton#nav:focus {{ border: 2px solid {p.accent}; }}
+QPushButton#nav, QPushButton#navHero {{ border-radius: 12px; padding: 0; text-align: left; }}
+QPushButton#nav {{ background: {p.surface}; border: 1px solid {p.line}; }}
+QPushButton#nav:hover {{ background: {p.raised}; border: 1px solid {p.tint(.6)}; }}
+QPushButton#nav:checked {{ background: {p.tint(.14)}; border: 1px solid {p.accent}; }}
+QPushButton#navHero {{ background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 {p.tint(.24)}, stop:1 {p.tint(.24, p.amber)});
+    border: 1px solid {p.tint(.7)}; }}
+QPushButton#navHero:hover {{ background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 {p.tint(.36)}, stop:1 {p.tint(.36, p.amber)});
+    border: 1px solid {p.accent}; }}
+QPushButton#navHero:checked {{ background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 {p.tint(.5)}, stop:1 {p.tint(.5, p.amber)});
+    border: 2px solid {p.accent}; }}
+QPushButton#nav:focus, QPushButton#navHero:focus {{ border: 2px solid {p.accent}; }}
 
-QComboBox, QLineEdit, QSpinBox {{ background: {p.raised}; border: 1px solid {p.line}; border-radius: 8px; padding: 6px 10px; font-size: 13px; min-height: 18px; }}
+QComboBox, QLineEdit, QSpinBox {{ background: {p.raised}; border: 1px solid {p.tint(.65, p.line)}; border-radius: 10px; padding: 6px 10px; font-size: 13px; min-height: 18px; }}
 QComboBox:hover, QLineEdit:hover, QSpinBox:hover {{ border: 1px solid {t(.55)}; }}
 QComboBox:focus, QLineEdit:focus, QSpinBox:focus {{ border: 2px solid {p.accent}; padding: 5px 9px; }}
 QComboBox:disabled, QLineEdit:disabled, QSpinBox:disabled {{ color: {p.faint}; }}
@@ -199,8 +206,8 @@ QScrollBar:vertical {{ background: transparent; width: 10px; margin: 2px; }}
 QScrollBar::handle:vertical {{ background: {p.line}; border-radius: 3px; min-height: 32px; }}
 QScrollBar:horizontal {{ height: 0; }}
 QScrollBar::add-line, QScrollBar::sub-line, QScrollBar::add-page, QScrollBar::sub-page {{ background: none; border: none; width: 0; height: 0; }}
-QToolTip {{ background: {p.surface}; color: {p.text}; border: 1px solid {p.line}; border-radius: 6px; padding: 5px 8px; font-size: 12px; }}
-QMenu {{ background: {p.surface}; border: 1px solid {p.line}; border-radius: 8px; padding: 5px; }}
+QToolTip {{ background: {p.surface}; color: {p.text}; border: 1px solid {p.line}; border-radius: 8px; padding: 5px 8px; font-size: 12px; }}
+QMenu {{ background: {p.surface}; border: 1px solid {p.line}; border-radius: 12px; padding: 5px; }}
 QMenu::item {{ padding: 7px 22px 7px 12px; border-radius: 6px; font-size: 13px; }}
 QMenu::item:selected {{ background: {t(.14)}; }}
 QMenu::icon {{ padding-left: 8px; }}

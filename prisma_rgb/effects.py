@@ -147,6 +147,8 @@ class EffectEngine:
         self._t0 = time.monotonic()
         # Identificar: dispositivo -> (aparelho, zona ou None, fim, ao terminar)
         self.canvas = None  # Canvas compartilhado (efeito "canvas")
+        self.game = None  # GameService: com um jogo aberto, a cena dele vai por cima do efeito
+        self._gamed: set[str] = set()
         self._blinks: dict[str, tuple[Device, int | None, float, Callable[[], None] | None]] = {}
 
     def blink(self, device: Device, zone: int | None = None, seconds: float = 3.0,
@@ -214,11 +216,17 @@ class EffectEngine:
                 device.set_frame(frame)
             except Exception as exc:
                 log.warning("falha ao piscar %s: %s", device.name, exc)
+        scene = None
+        if self.game is not None:
+            try:
+                scene = self.game.scene()
+            except Exception as exc:
+                log.warning("falha na cena do jogo: %s", exc)
         for dev_id, (device, job) in jobs:
             if dev_id in blinks and blinks[dev_id][2] > now:
                 continue
-            # efeitos estáticos só precisam ser enviados quando mudam
-            if not job.animated and dev_id not in dirty:
+            # efeitos estáticos só precisam ser enviados quando mudam (ou quando o jogo entra/sai)
+            if not job.animated and dev_id not in dirty and scene is None and dev_id not in self._gamed:
                 continue
             frame = {}
             for zi, z in enumerate(device.zones):
@@ -229,6 +237,11 @@ class EffectEngine:
                     frame[zi] = self.canvas.sample(dev_id, zi, z, t, c1, c2, j.speed, j.brightness)
                     continue
                 frame[zi] = render(j.effect, zi, z, t, j.colors, j.speed, j.brightness, j.custom, self._states[dev_id])
+            if scene is not None:
+                frame = scene.apply(device, frame)
+                self._gamed.add(dev_id)
+            else:
+                self._gamed.discard(dev_id)
             try:
                 device.set_frame(frame)
             except Exception as exc:

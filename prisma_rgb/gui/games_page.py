@@ -1,0 +1,587 @@
+"""Tela RGB ON GAME: grade de jogos com capa; clicar num card abre as opções dele logo abaixo, animado."""
+
+from __future__ import annotations
+
+import zlib
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from PySide6.QtCore import QEasingCurve, QPropertyAnimation, QRectF, QSize, Qt, QVariantAnimation, Signal
+from PySide6.QtGui import (QColor, QFont, QKeySequence, QLinearGradient, QPainter, QPainterPath, QPen,
+                           QPixmap, QShortcut)
+from PySide6.QtWidgets import (QAbstractButton, QFileDialog, QGridLayout, QHBoxLayout, QSizePolicy,
+                               QVBoxLayout, QWidget)
+
+from ..color import RGB
+from ..games import GAMES, gsi_installed, install_gsi, key_id, key_selected, key_set, uninstall_gsi
+from .covers import Covers
+from .pages import page_base, section
+from .widgets import ColorButton, KeyMap, ToggleSwitch, button, label
+
+if TYPE_CHECKING:
+    from .app import MainWindow
+
+PRESETS = [("WASD", ["W", "A", "S", "D"]),
+           ("Setas", ["Up Arrow", "Down Arrow", "Left Arrow", "Right Arrow"]), ("Limpar", [])]
+CARD_W, CARD_H, GAP = 168, 228, 14
+MAX_H = 16777215
+OVERSCAN = 1.08  # a capa guardada é um pouco maior que o card, para o zoom ao passar o mouse
+
+
+def is_on(win: "MainWindow", info) -> bool:
+    if not win.games.enabled(info.id):
+        return False
+    return gsi_installed(info.id) if info.kind == "gsi" else True
+
+
+def keyboard_zone(win: "MainWindow"):
+    for d in win.devices:
+        for z in d.zones:
+            if z.matrix and z.labels:
+                return z
+    return None
+
+
+# ======================================================================= card
+class GameCard(QAbstractButton):
+    """Capa do jogo com o nome embaixo; cresce de leve ao passar o mouse."""
+
+    def __init__(self, page: "GamesPage", info) -> None:
+        super().__init__()
+        self.page = page
+        self.info = info
+        self.setFixedSize(CARD_W, CARD_H)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setCheckable(True)
+        self.setAccessibleName(info.name)
+        self.setToolTip(info.name)
+        self._h = 0.0
+        self._pix: QPixmap | None = None
+        self._pix_key = None
+        self._hover = QVariantAnimation(self, duration=160, easingCurve=QEasingCurve.OutCubic)
+        self._hover.valueChanged.connect(self._set_h)
+
+    def _cover_pix(self, r: QRectF) -> QPixmap | None:
+        """Capa já reduzida ao tamanho do card (com folga para o zoom): reescalar a imagem grande a cada quadro travava."""
+        img = self.page.covers.image(self.info.id)
+        if img is None:
+            return None
+        dpr = self.devicePixelRatioF()
+        w, h = round(r.width() * OVERSCAN * dpr), round(r.height() * OVERSCAN * dpr)
+        key = (img.cacheKey(), w, h)
+        if key != self._pix_key:
+            scaled = img.scaled(w, h, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
+            self._pix = QPixmap.fromImage(scaled.copy((scaled.width() - w) // 2, (scaled.height() - h) // 2, w, h))
+            self._pix_key = key
+        return self._pix
+
+    def _set_h(self, v) -> None:
+        self._h = float(v)
+        self.update()
+
+    def _animate(self, to: float) -> None:
+        self._hover.stop()
+        self._hover.setStartValue(self._h)
+        self._hover.setEndValue(to)
+        self._hover.start()
+
+    def enterEvent(self, ev) -> None:  # noqa: N802
+        self._animate(1.0)
+        super().enterEvent(ev)
+
+    def leaveEvent(self, ev) -> None:  # noqa: N802
+        self._animate(0.0)
+        super().leaveEvent(ev)
+
+    def paintEvent(self, _ev) -> None:  # noqa: N802
+        p = self.page.win.palette
+        g = QPainter(self)
+        g.setRenderHint(QPainter.Antialiasing)
+        g.setRenderHint(QPainter.SmoothPixmapTransform)
+        r = QRectF(self.rect()).adjusted(2, 2, -2, -2)
+        clip = QPainterPath()
+        clip.addRoundedRect(r, 14, 14)
+        g.save()
+        g.setClipPath(clip)
+        pix = self._cover_pix(r)
+        zoom = 1.0 + 0.06 * self._h
+        if pix is not None:
+            dpr = self.devicePixelRatioF()
+            sw, sh = r.width() * OVERSCAN / zoom * dpr, r.height() * OVERSCAN / zoom * dpr
+            g.drawPixmap(r, pix, QRectF((pix.width() - sw) / 2, (pix.height() - sh) / 2, sw, sh))
+        else:  # sem capa: degradê com a inicial do jogo
+            hue = (zlib.crc32(self.info.id.encode()) % 360) / 360
+            grad = QLinearGradient(r.topLeft(), r.bottomRight())
+            grad.setColorAt(0, QColor.fromHsvF(hue, .85, .85))
+            grad.setColorAt(1, QColor.fromHsvF((hue + .18) % 1, .9, .35))
+            g.fillRect(r, grad)
+            f = QFont(self.font())
+            f.setPixelSize(int(64 * zoom))
+            f.setWeight(QFont.Black)
+            g.setFont(f)
+            g.setPen(QColor(255, 255, 255, 70))
+            g.drawText(r.adjusted(0, -30, 0, -30), Qt.AlignCenter, self.info.name[:1])
+        shade = QLinearGradient(r.left(), r.bottom() - 110, r.left(), r.bottom())
+        shade.setColorAt(0, QColor(0, 0, 0, 0))
+        shade.setColorAt(1, QColor(0, 0, 0, 215))
+        g.fillRect(r, shade)
+        g.fillRect(r, QColor(255, 255, 255, int(18 * self._h)))
+        g.restore()
+
+        f = QFont(self.font())
+        f.setPixelSize(14)
+        f.setWeight(QFont.DemiBold)
+        g.setFont(f)
+        g.setPen(QColor(255, 255, 255))
+        g.drawText(r.adjusted(12, 0, -12, -12), Qt.AlignBottom | Qt.AlignLeft | Qt.TextWordWrap, self.info.name)
+
+        snap = self.page.snap
+        live = snap.active == self.info.id or self.info.id in snap.running
+        on = self.page.on.get(self.info.id, False)
+        if live or on:
+            text = "RODANDO" if live else "ATIVO"
+            f.setPixelSize(10)
+            f.setWeight(QFont.Bold)
+            g.setFont(f)
+            w = g.fontMetrics().horizontalAdvance(text) + 24
+            pill = QRectF(r.left() + 10, r.top() + 10, w, 20)
+            g.setPen(Qt.NoPen)
+            g.setBrush(QColor(0, 0, 0, 160))
+            g.drawRoundedRect(pill, 10, 10)
+            g.setBrush(QColor(p.ok if live else p.accent))
+            g.drawEllipse(QRectF(pill.left() + 8, pill.center().y() - 3.5, 7, 7))
+            g.setPen(QColor(255, 255, 255))
+            g.drawText(pill.adjusted(18, 0, 0, 0), Qt.AlignVCenter | Qt.AlignLeft, text)
+
+        if self.isChecked():
+            edge = QLinearGradient(r.topLeft(), r.bottomRight())
+            edge.setColorAt(0, QColor(p.accent))
+            edge.setColorAt(1, QColor(p.amber))
+            g.setPen(QPen(edge, 2.5))
+        else:
+            c = QColor(p.accent if self._h > 0 else p.line)
+            c.setAlphaF(0.35 + 0.65 * self._h if self._h > 0 else 1)
+            g.setPen(QPen(c, 1.2))
+        g.setBrush(Qt.NoBrush)
+        g.drawRoundedRect(r, 14, 14)
+        g.end()
+
+
+# ==================================================================== detalhe
+class KeyPicker(KeyMap):
+    """O teclado da pessoa: cada clique liga ou desliga a tecla."""
+
+    def __init__(self, zone) -> None:
+        super().__init__(zone)
+        self.drag_paint = False
+        self.paint_enabled = True
+
+
+class GameDetail(QWidget):
+    """Opções de um jogo: estado, instalar/ativar, capa e as teclas destacadas no teclado da pessoa."""
+
+    closed = Signal()
+
+    def __init__(self, page: "GamesPage", info) -> None:
+        super().__init__()
+        self.setObjectName("clear")
+        self.page = page
+        self.win = page.win
+        self.info = info
+        self._zone = None
+        self.picker: KeyPicker | None = None
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(6, 14, 6, 18)
+        lay.setSpacing(12)
+
+        head = QHBoxLayout()
+        head.addWidget(label(info.name, "h2"), 1)
+        close = button("✕", "square", tip="Fechar (Esc)")
+        close.setFixedSize(34, 34)
+        close.clicked.connect(self.closed.emit)
+        head.addWidget(close, 0, Qt.AlignTop)
+        lay.addLayout(head)
+        lay.addWidget(label(info.note, "muted", wrap=True))
+        self.status = label("", "small", wrap=True)
+        lay.addWidget(self.status)
+        actions = QHBoxLayout()
+        actions.setSpacing(10)
+        self.action = button("", "primary")
+        self.action.setMinimumWidth(130)
+        self.action.clicked.connect(self._toggle)
+        actions.addWidget(self.action)
+        self.cover_btn = button("Trocar capa")
+        self.cover_btn.clicked.connect(self._cover)
+        actions.addWidget(self.cover_btn)
+        actions.addStretch()
+        lay.addLayout(actions)
+
+        sep = QWidget()
+        sep.setFixedHeight(1)
+        sep.setObjectName("line")
+        lay.addSpacing(6)
+        lay.addWidget(sep)
+        lay.addSpacing(6)
+
+        lay.addWidget(label("Teclas destacadas", "h2"))
+        lay.addWidget(label("Clique nas teclas que ficam na cor escolhida enquanto o jogo está aberto. Ctrl, Shift, "
+                            "Alt e os números do teclado numérico contam separados de cada lado.", "small", wrap=True))
+        bar = QHBoxLayout()
+        bar.setSpacing(8)
+        cfg = self.win.games.keys_for(info.id)
+        self.color = ColorButton(cfg.get("color", "#ffffff"), "Cor das teclas destacadas",
+                                 lambda: self.win.prefs.recent_colors, lambda: self.win.palette)
+        self.color.committed.connect(self._color_changed)
+        bar.addWidget(self.color)
+        bar.addStretch()
+        for name, keys in PRESETS:
+            b = button(name, "quiet")
+            b.clicked.connect(lambda _=False, k=keys: self._set(k))
+            bar.addWidget(b)
+        lay.addLayout(bar)
+        self.picker_host = QVBoxLayout()
+        lay.addLayout(self.picker_host)
+        self.no_kb = label("Nenhum teclado encontrado. Conecte o teclado e procure os dispositivos de novo.", "muted",
+                           wrap=True)
+        lay.addWidget(self.no_kb)
+        lay.addStretch()
+        self.refresh()
+
+    # -- teclas ---------------------------------------------------------------
+    def _raw_keys(self) -> list[str]:
+        raw = self.win.games.keys_for(self.info.id).get("keys")
+        return [str(k) for k in raw] if isinstance(raw, list) else sorted(key_set(raw))
+
+    def _sync_picker(self) -> None:
+        zone = keyboard_zone(self.win)
+        if zone is not self._zone:
+            self._zone = zone
+            if self.picker is not None:
+                self.picker.setParent(None)
+                self.picker.deleteLater()
+                self.picker = None
+            if zone is not None:
+                self.picker = KeyPicker(zone)
+                self.picker.painted.connect(self._clicked)
+                self.win.theme_widget(self.picker)
+                self.picker_host.addWidget(self.picker)
+        self.no_kb.setVisible(zone is None)
+        if self.picker is not None:
+            sel = {k.lower() for k in self._raw_keys()}
+            try:
+                c = RGB.from_hex(self.win.games.keys_for(self.info.id).get("color") or "#ffffff")
+            except ValueError:
+                c = RGB(255, 255, 255)
+            self.picker.colors = [c if key_selected(zone, i, sel) else None for i in range(zone.led_count)]
+            self.picker.update()
+
+    def _clicked(self, i: int) -> None:
+        if self._zone is None:
+            return
+        kid = key_id(self._zone, i)
+        if not kid:
+            return
+        short = self._zone.labels[i].lower() if i < len(self._zone.labels) else ""
+        keys = self._raw_keys()
+        low = {k.lower() for k in keys}
+        if kid.lower() in low or (short and short in low):
+            # desliga só esta tecla; um rótulo antigo ("Ctrl") é trocado pelos nomes completos dos outros lados
+            keys = [k for k in keys if k.lower() not in (kid.lower(), short)]
+            if short and short in low:
+                keys += [key_id(self._zone, j) for j in range(self._zone.led_count)
+                         if j != i and j < len(self._zone.labels) and self._zone.labels[j].lower() == short]
+        else:
+            keys.append(kid)
+        self._set(keys)
+
+    def _set(self, keys: list[str]) -> None:
+        self.win.games.set_keys(self.info.id, keys=keys)
+        self.win._save_timer.start()
+        self._sync_picker()
+
+    def _color_changed(self, color: str) -> None:
+        self.win.games.set_keys(self.info.id, color=color)
+        self.win.remember_color(color)
+        self.win._save_timer.start()
+        self._sync_picker()
+
+    # -- capa -----------------------------------------------------------------
+    def _cover(self) -> None:
+        covers = self.page.covers
+        if self.info.id in covers.custom:
+            covers.set_custom(self.info.id, None)
+        else:
+            path, _ = QFileDialog.getOpenFileName(self, f"Capa de {self.info.name}", str(Path.home()),
+                                                  "Imagens (*.png *.jpg *.jpeg *.webp *.bmp)")
+            if not path:
+                return
+            covers.set_custom(self.info.id, path)
+        self.win._save_timer.start()
+        self.refresh()
+
+    # -- estado ---------------------------------------------------------------
+    def refresh(self) -> None:
+        on = is_on(self.win, self.info)
+        snap = self.page.snap
+        self._sync_picker()
+        self.cover_btn.setText("Capa original" if self.info.id in self.page.covers.custom else "Trocar capa")
+        self.action.setText(("Remover" if self.info.kind == "gsi" else "Desativar") if on
+                            else ("Instalar" if self.info.kind == "gsi" else "Ativar"))
+        if not on:
+            self.status.setText(self.info.install_hint)
+        elif snap.active == self.info.id:
+            extra = f" ({snap.chroma_app})" if self.info.kind == "chroma" and snap.chroma_app else ""
+            self.status.setText("Recebendo dados do jogo agora" + extra)
+        elif self.info.id in snap.running:
+            self.status.setText("Jogo aberto, esperando a partida começar." if self.info.kind in ("gsi", "riot")
+                                else "Jogo aberto. As teclas destacadas já valem.")
+        elif self.info.kind == "chroma" and not snap.chroma_ok:
+            self.status.setText(snap.error or "A porta do Chroma está ocupada.")
+        else:
+            self.status.setText("Ativo. Abra o jogo para a luz reagir.")
+
+    def _toggle(self) -> None:
+        svc = self.win.games
+        gid = self.info.id
+        on = is_on(self.win, self.info)
+        if self.info.kind != "gsi":
+            svc.set_enabled(gid, not on)
+            self.win.toast(f"{self.info.name}: {'desativado' if on else 'ativado'}")
+        elif on:
+            ok, msg = uninstall_gsi(gid)
+            svc.set_enabled(gid, False)
+            self.win.toast(msg if ok else f"Não deu para remover: {msg}")
+        else:
+            ok, msg = install_gsi(gid)
+            svc.set_enabled(gid, ok)
+            self.win.toast(f"{self.info.name}: {msg}")
+        self.win._save_timer.start()
+        self.page.refresh()
+
+
+# ================================================================== expansão
+class Expander(QWidget):
+    """Caixa abaixo da fileira do card que abre e fecha animando só a altura.
+
+    Sem efeito de transparência (forçava redesenhar tudo fora da tela a cada quadro) e com a altura final
+    calculada pela largura real, para a animação não dar um pulo no fim.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setObjectName("clear")
+        self.lay = QVBoxLayout(self)
+        self.lay.setContentsMargins(0, 0, 0, 0)
+        self.lay.setAlignment(Qt.AlignTop)
+        self.content: QWidget | None = None
+        self.setMaximumHeight(0)
+        self.h = QPropertyAnimation(self, b"maximumHeight", self)
+        self.h.setDuration(300)
+        self.h.setEasingCurve(QEasingCurve.OutCubic)
+        self._after = None
+        self.h.finished.connect(self._done)
+
+    def set_content(self, w: QWidget | None) -> None:
+        if self.content is not None:
+            self.content.setParent(None)
+            self.content.deleteLater()
+        self.content = w
+        if w is not None:
+            w.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)  # cabe na largura da grade
+            self.lay.addWidget(w)
+
+    def _target(self) -> int:
+        if self.content is None:
+            return 0
+        w = self.width() or (self.parentWidget().width() if self.parentWidget() else 900)
+        lay = self.content.layout()
+        if lay is not None and lay.hasHeightForWidth():
+            h = lay.totalHeightForWidth(w)
+            if h > 0:
+                return h
+        return max(self.content.sizeHint().height(), self.content.minimumSizeHint().height())
+
+    # a grade perguntava a altura pela largura e recebia 0; a altura vem direto do conteúdo
+    def hasHeightForWidth(self) -> bool:  # noqa: N802
+        return False
+
+    def sizeHint(self) -> QSize:  # noqa: N802
+        return QSize(0, min(self.maximumHeight(), self._target()))
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802
+        return QSize(0, min(self.maximumHeight(), self._target()))
+
+    def open(self) -> None:
+        self.h.stop()
+        self.h.setStartValue(self.maximumHeight() if self.maximumHeight() < MAX_H else self.height())
+        self.h.setEndValue(self._target())
+        self._after = "open"
+        self.h.start()
+
+    def close(self, after=None) -> None:
+        self.h.stop()
+        self.h.setStartValue(self.height())
+        self.h.setEndValue(0)
+        self._after = after or "closed"
+        self.h.start()
+
+    def _done(self) -> None:
+        if self._after == "open":
+            self.setMaximumHeight(MAX_H)  # depois de aberto, acompanha o tamanho do conteúdo
+        elif callable(self._after):
+            self._after()
+
+
+# ====================================================================== página
+class GridHost(QWidget):
+    resized = Signal()
+
+    def resizeEvent(self, ev) -> None:  # noqa: N802
+        super().resizeEvent(ev)
+        self.resized.emit()
+
+
+class GamesPage(QWidget):
+    def __init__(self, win: "MainWindow") -> None:
+        super().__init__()
+        self.win = win
+        self.covers = Covers(win.manager.config.games.setdefault("covers", {}))
+        self.covers.loaded.connect(lambda _gid: [c.update() for c in self.cards])
+        self.snap = win.games.snapshot()
+        self.on: dict[str, bool] = {}
+        self.selected: str | None = None
+        self._cols = 0
+
+        self.master = ToggleSwitch("Ativar RGB ON GAME", win.games.rgb_on_game)
+        self.master.toggled.connect(self._master)
+        page, lay = page_base(label("RGB ON GAME", "h1"),
+                              "Com o modo ativado, a luz só muda enquanto um jogo vinculado está aberto. "
+                              "Fora do jogo, cada dispositivo volta ao efeito de sempre.", [self.master])
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.addWidget(page)
+        self.state = label("", "small", wrap=True)
+        lay.addWidget(self.state)
+
+        gsec, gl = section("Jogos", "Clique num jogo para ver as opções dele. Nada aqui lê a memória do jogo nem "
+                                    "injeta código: só APIs oficiais.")
+        self.host = GridHost()
+        self.host.setObjectName("clear")
+        self.grid = QGridLayout(self.host)
+        self.grid.setContentsMargins(0, 4, 0, 4)
+        self.grid.setHorizontalSpacing(GAP)
+        self.grid.setVerticalSpacing(GAP)
+        self.cards = [GameCard(self, info) for info in GAMES]
+        for c in self.cards:
+            c.clicked.connect(lambda _=False, c=c: self.select(c.info.id))
+        self.expander = Expander()
+        self.host.resized.connect(self._relayout)
+        gl.addWidget(self.host)
+        lay.addWidget(gsec)
+
+        how, hl = section("Como fica no jogo")
+        hl.addWidget(label("• Todos os dispositivos: cor do seu time (azul CT, laranja TR); pulsa em vermelho com a "
+                           "vida baixa.\n"
+                           "• Bomba plantada: vermelho no ritmo do bipe; a partir de 10 s alterna com rosa, nos "
+                           "últimos 5 s com amarelo.\n"
+                           "• Fim de round: verde se você ganhou, vermelho se perdeu, até o próximo round começar.\n"
+                           "• Flashbang: tudo fica branco e volta junto com a sua visão no jogo.\n"
+                           "• Fogo e fumaça aparecem por cima (na fumaça a bomba continua piscando).\n"
+                           "• As teclas destacadas de cada jogo ficam sempre na cor escolhida.", "muted", wrap=True))
+        lay.addWidget(how)
+        lay.addStretch()
+        QShortcut(QKeySequence(Qt.Key_Escape), self, activated=self.close_detail)
+        self._relayout(force=True)
+        self.refresh()
+
+    # -- grade ----------------------------------------------------------------
+    def _row_of(self, gid: str | None) -> int | None:
+        if gid is None or not self._cols:
+            return None
+        i = next((n for n, c in enumerate(self.cards) if c.info.id == gid), None)
+        return None if i is None else i // self._cols
+
+    def _relayout(self, force: bool = False) -> None:
+        cols = max(1, (self.host.width() + GAP) // (CARD_W + GAP)) if self.host.width() > 0 else 5
+        if cols == self._cols and not force:
+            return
+        self._cols = cols
+        sel_row = self._row_of(self.selected if self.expander.content is not None else None)
+        while self.grid.count():
+            self.grid.takeAt(0)
+        for i, card in enumerate(self.cards):
+            r = i // cols
+            grid_row = r + (1 if sel_row is not None and r > sel_row else 0)  # abre espaço abaixo da fileira
+            self.grid.addWidget(card, grid_row, i % cols, Qt.AlignLeft | Qt.AlignTop)
+        for c in range(cols + 1):  # sobra de largura vai para uma coluna vazia no fim
+            self.grid.setColumnStretch(c, 1 if c == cols else 0)
+        last = (len(self.cards) - 1) // cols
+        exp_row = sel_row + 1 if sel_row is not None else last + 1 + (1 if sel_row is not None else 0)
+        self.grid.addWidget(self.expander, exp_row, 0, 1, cols + 1)
+        self.expander.setVisible(sel_row is not None)
+
+    def select(self, gid: str) -> None:
+        if gid == self.selected and self.expander.content is not None:  # clicar de novo fecha
+            self.close_detail()
+            return
+        same_row = self.expander.content is not None and self._row_of(gid) == self._row_of(self.selected)
+        if self.expander.content is not None and not same_row:  # outra fileira: fecha rápido e abre lá
+            self.expander.h.setDuration(170)
+            self.expander.close(after=lambda: self._open(gid))
+            return
+        self._open(gid, keep_height=same_row)
+
+    def _open(self, gid: str, keep_height: bool = False) -> None:
+        self.expander.h.setDuration(300)
+        self.selected = gid
+        for c in self.cards:
+            c.setChecked(c.info.id == gid)
+        info = next(g for g in GAMES if g.id == gid)
+        detail = GameDetail(self, info)
+        self.win.theme_widget(detail)
+        detail.closed.connect(self.close_detail)
+        start = self.expander.height() if keep_height else 0
+        self.expander.setMaximumHeight(start)
+        self.expander.set_content(detail)
+        self._relayout(force=True)
+        self.expander.open()
+
+    def close_detail(self) -> None:
+        if self.expander.content is None:
+            return
+        for c in self.cards:
+            c.setChecked(False)
+        self.expander.h.setDuration(240)
+        self.expander.close(after=self._closed)
+
+    def _closed(self) -> None:
+        self.expander.set_content(None)
+        self.selected = None
+        self._relayout(force=True)
+
+    # -- estado ---------------------------------------------------------------
+    def tick(self) -> None:
+        pass  # nada animado por quadro aqui; o estado atualiza em refresh()
+
+    def _master(self, on: bool) -> None:
+        self.win.games.set_rgb_on_game(on)
+        self.win._save_timer.start()
+        self.win.toast("RGB ON GAME " + ("ativado" if on else "desativado"))
+        self.refresh()
+
+    def refresh(self, source=None) -> None:
+        svc = self.win.games
+        self.snap = svc.snapshot()
+        self.on = {g.id: is_on(self.win, g) for g in GAMES}
+        for c in self.cards:
+            c.update()
+        if isinstance(self.expander.content, GameDetail):
+            self.expander.content.refresh()
+        gid = svc.current_game()
+        name = next((g.name for g in GAMES if g.id == gid), "")
+        if not svc.rgb_on_game:
+            self.state.setText("Desativado: os jogos não mudam a luz.")
+        elif name:
+            self.state.setText(f"{name} aberto: a luz está seguindo o jogo.")
+        else:
+            self.state.setText("Ativado. Esperando um jogo vinculado abrir.")

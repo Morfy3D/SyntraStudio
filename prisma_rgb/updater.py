@@ -1,7 +1,7 @@
 """Atualização automática via GitHub Releases.
 
 Fluxo: consulta a última release publicada, compara com a versão instalada,
-baixa o instalador (PrismaRGB-Setup-x.y.z.exe) e o executa em modo silencioso.
+baixa o instalador (SyntraStudio-Setup-x.y.z.exe) e o executa em modo silencioso.
 O instalador fecha o app, substitui os arquivos e o abre de novo.
 """
 

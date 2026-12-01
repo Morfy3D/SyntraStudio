@@ -20,6 +20,8 @@ class Zone:
     matrix: tuple[int, int] | None = None
     # Rótulo opcional de cada LED (ex.: nome da tecla).
     labels: list[str] = field(default_factory=list)
+    # Nome completo de cada LED, único por tecla ("Left Control" e "Right Control" são diferentes).
+    keys: list[str] = field(default_factory=list)
 
 
 @dataclass(frozen=True)

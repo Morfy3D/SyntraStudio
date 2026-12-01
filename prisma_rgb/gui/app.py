@@ -33,6 +33,7 @@ from ..fans import FanService
 from ..games import GameService
 from .canvas_page import CanvasFeed, CanvasPage
 from .fans_page import FansPage
+from .games_page import GamesPage
 from .pages import AllPage, DevicePage, NameDialog, ProfilesPage, SettingsPage
 from .store import ProfileStore, UiPrefs
 from .update_ui import UpdateController
@@ -78,8 +79,8 @@ class NavItem(QPushButton):
         self.setFocusPolicy(Qt.TabFocus)
         self.setAccessibleName(text)
         lay = QHBoxLayout(self)
-        lay.setContentsMargins(10, 8, 10, 8)
-        lay.setSpacing(11)
+        lay.setContentsMargins(14, 8, 14, 8)
+        lay.setSpacing(12)
         self.icon_lbl = label()
         self.icon_lbl.setFixedSize(20, 20)
         self.icon_lbl.setAttribute(Qt.WA_TransparentForMouseEvents)
@@ -103,10 +104,19 @@ class NavItem(QPushButton):
         self.err = label("", "error")
         self.err.setAttribute(Qt.WA_TransparentForMouseEvents)
         lay.addWidget(self.err)
-        self.setMinimumHeight(52 if with_bar else 40)
+        self.setMinimumHeight(52 if with_bar else 46)
+        if key == "games":  # o RGB ON GAME se destaca dos outros
+            self.setObjectName("navHero")
+            self.text.setStyleSheet("font-weight: 700; letter-spacing: 0.5px;")
+            self.text.setMinimumWidth(0)
+            self.text.setMaximumWidth(16777215)
+            self.text.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+            self.setMinimumWidth(0)  # cabe na largura da barra, sem passar da borda
+            self.setMinimumHeight(54)
 
     def set_theme(self, p) -> None:
-        self.icon_lbl.setPixmap(icon_pixmap(self.icon_name, p.accent if self.isChecked() else p.text, 20))
+        hero = self.key == "games"
+        self.icon_lbl.setPixmap(icon_pixmap(self.icon_name, p.accent if (self.isChecked() or hero) else p.text, 20))
         if self.bar is not None:
             self.bar.set_theme(p)
 
@@ -209,17 +219,19 @@ class MainWindow(QMainWindow):
         self.toast_box = Toast(self.root)
 
         self.fans = FanService(manager.config)
-        self.games = GameService(manager.config.games, manager.canvas)
+        self.games = GameService(manager.config.games)
+        manager.engine.game = self.games
         self.games.start()
         self._games_seen: set[str] = set()
         self.canvas_feed = CanvasFeed(self)
         self.all_page = AllPage(self)
         self.canvas_page = CanvasPage(self)
+        self.games_page = GamesPage(self)
         self.fans_page = FansPage(self)
         self.profiles_page = ProfilesPage(self)
         self.settings_page = SettingsPage(self)
         self.device_page: DevicePage | None = None
-        for p in (self.all_page, self.canvas_page, self.fans_page, self.profiles_page, self.settings_page):
+        for p in (self.all_page, self.canvas_page, self.games_page, self.fans_page, self.profiles_page, self.settings_page):
             self.stack.addWidget(p)
 
         self.updates = UpdateController(self, manager.config, manager.save, self.quit)
@@ -248,19 +260,25 @@ class MainWindow(QMainWindow):
         """Barra lateral esquerda: Todos, dispositivos (rola verticalmente), Canvas, Fans, Perfis e Ajustes."""
         side = QFrame()
         side.setObjectName("sidebar")
-        side.setFixedWidth(220)
+        side.setFixedWidth(250)
         lay = QVBoxLayout(side)
-        lay.setContentsMargins(10, 12, 10, 12)
-        lay.setSpacing(6)
+        lay.setContentsMargins(16, 16, 16, 16)
+        lay.setSpacing(8)
         self.nav_group = QButtonGroup(self)
         self.nav_items: dict = {}
+        lay.addWidget(self._nav("games", "RGB ON GAME", "game", False))
         self.all_item = self._nav("all", "Todos os dispositivos", "all", True)
         lay.addWidget(self.all_item)
-        lay.addWidget(self._hline())
-        self.up_btn = button("▲", "square", tip="Dispositivos anteriores")
-        self.down_btn = button("▼", "square", tip="Próximos dispositivos")
-        for b in (self.up_btn, self.down_btn):
-            b.setFixedSize(38, 28)
+        lay.addSpacing(6)
+        head = QHBoxLayout()
+        head.setContentsMargins(4, 0, 0, 0)
+        head.addWidget(label("DISPOSITIVOS", "small"))
+        head.addStretch()
+        self.scan_btn = button("", "square", tip="Procurar dispositivos de novo (F5)")
+        self.scan_btn.setFixedSize(30, 30)
+        self.scan_btn.clicked.connect(lambda: self.scan(rescan=True))
+        head.addWidget(self.scan_btn)
+        lay.addLayout(head)
         self.track = QScrollArea()
         self.track.setFrameShape(QFrame.NoFrame)
         self.track.setWidgetResizable(True)
@@ -275,19 +293,7 @@ class MainWindow(QMainWindow):
         self.dev_list.addWidget(self.dev_empty)
         self.dev_list.addStretch()
         self.track.setWidget(inner)
-        self.track.viewport().installEventFilter(self)
-        bar = self.track.verticalScrollBar()
-        self.up_btn.clicked.connect(lambda: bar.setValue(bar.value() - max(100, self.track.height() * 4 // 5)))
-        self.down_btn.clicked.connect(lambda: bar.setValue(bar.value() + max(100, self.track.height() * 4 // 5)))
-        bar.valueChanged.connect(lambda *_: self._sync_arrows())
-        bar.rangeChanged.connect(lambda *_: self._sync_arrows())
-        lay.addWidget(self.up_btn)
         lay.addWidget(self.track, 1)
-        lay.addWidget(self.down_btn)
-        self.scan_btn = button("", "square", tip="Procurar dispositivos de novo (F5)")
-        self.scan_btn.setFixedSize(38, 28)
-        self.scan_btn.clicked.connect(lambda: self.scan(rescan=True))
-        lay.addWidget(self.scan_btn)
         lay.addWidget(self._hline())
         lay.addWidget(self._nav("canvas", "Canvas", "light", False))
         lay.addWidget(self._nav("fans", "Fans", "fan", False))
@@ -302,14 +308,6 @@ class MainWindow(QMainWindow):
         f.setFixedHeight(1)
         f.setObjectName("line")
         return f
-
-    def _sync_arrows(self) -> None:
-        bar = self.track.verticalScrollBar()
-        over = bar.maximum() > 0
-        self.up_btn.setVisible(over)
-        self.down_btn.setVisible(over)
-        self.up_btn.setEnabled(bar.value() > 0)
-        self.down_btn.setEnabled(bar.value() < bar.maximum())
 
     def _nav(self, key: str, text: str, icon: str, bar: bool):
         it = DeviceTile(key, text, icon) if bar else NavItem(key, text, icon, False)
@@ -368,7 +366,8 @@ class MainWindow(QMainWindow):
                 self.stack.addWidget(self.device_page)
                 self.stack.setCurrentWidget(self.device_page)
         if not key.startswith("dev:"):
-            self.stack.setCurrentWidget({"all": self.all_page, "canvas": self.canvas_page, "fans": self.fans_page, "profiles": self.profiles_page,
+            self.stack.setCurrentWidget({"all": self.all_page, "canvas": self.canvas_page, "games": self.games_page,
+                                         "fans": self.fans_page, "profiles": self.profiles_page,
                                          "settings": self.settings_page}[key])
         self.current = key
         self._mark_nav()
@@ -414,10 +413,6 @@ class MainWindow(QMainWindow):
         return e
 
     def eventFilter(self, obj, ev) -> bool:
-        if hasattr(self, "track") and obj is self.track.viewport() and ev.type() == QEvent.Wheel:
-            bar = self.track.horizontalScrollBar()
-            bar.setValue(bar.value() - ev.angleDelta().y())
-            return True
         if obj is self.root:
             if ev.type() == QEvent.MouseMove and not ev.buttons():
                 e = self._edges_at(ev.position().toPoint())
@@ -842,8 +837,8 @@ class MainWindow(QMainWindow):
         self._watch_games()
         if self.stack.currentWidget() is self.settings_page:
             self.settings_page.refresh()
-        elif self.stack.currentWidget() is self.canvas_page:
-            self.canvas_page.refresh_games()
+        elif self.stack.currentWidget() is self.games_page:
+            self.games_page.refresh()
 
     def _watch_games(self) -> None:
         """Jogo que acabou de abrir e tem um perfil vinculado: aplica o perfil."""
@@ -950,10 +945,10 @@ def main(argv: list[str] | None = None) -> int:
         time.sleep(2)
     _setup_logging(args.verbose)
 
-    log.info("Prisma RGB %s iniciando", __version__)
+    log.info("Syntra Studio %s iniciando", __version__)
     QApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
     app = QApplication(sys.argv[:1])
-    app.setApplicationName("Prisma RGB")
+    app.setApplicationName("Syntra Studio")
     app.setApplicationDisplayName("Syntra Studio")
     app.setStyle("Fusion")
     app.setQuitOnLastWindowClosed(False)
@@ -980,7 +975,7 @@ def main(argv: list[str] | None = None) -> int:
             server.close()
         return rc
     except Exception as exc:  # pragma: no cover
-        QMessageBox.critical(None, "Prisma RGB", str(exc))
+        QMessageBox.critical(None, "Syntra Studio", str(exc))
         return 1
 
 

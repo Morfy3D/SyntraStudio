@@ -1,4 +1,4 @@
-"""Componentes visuais do PRISMA ("mesa de luz")."""
+"""Componentes visuais do Syntra Studio ("mesa de luz")."""
 
 from __future__ import annotations
 
@@ -140,6 +140,13 @@ def _(p):
 @_icon("mouse")
 def _(p):
     p.addRoundedRect(QRectF(7, 3, 10, 18), 5, 5); p.moveTo(12, 3.5); p.lineTo(12, 8.5)
+
+
+@_icon("game")
+def _(p):
+    p.addRoundedRect(QRectF(2.5, 7, 19, 11), 5.5, 5.5)
+    p.moveTo(7, 10); p.lineTo(7, 15); p.moveTo(4.5, 12.5); p.lineTo(9.5, 12.5)
+    p.addEllipse(QRectF(15, 10, 2, 2)); p.addEllipse(QRectF(17, 13, 2, 2))
 
 
 @_icon("motherboard")
@@ -989,58 +996,115 @@ def readable_on(c: QColor) -> QColor:
 
 
 class KeyMap(QWidget, ThemedWidget):
-    """Teclas na grade que o OpenRGB informa; no modo Personalizado dá para pintar."""
+    """Teclas na grade que o OpenRGB informa, sempre quadradas; no modo Personalizado dá para pintar."""
 
     painted = Signal(int)
+    MAX_CELL = 40.0
+    MIN_CELL = 14.0
 
     def __init__(self, zone: Zone) -> None:
         super().__init__()
         self.zone = zone
-        self.colors: list[RGB] = []
+        self.colors: list[RGB | None] = []
         self.paint_enabled = False
-        rows = zone.matrix[0] if zone.matrix else 1
-        self.setMinimumHeight(rows * 26 + 4)
-        self.setMaximumHeight(rows * 36 + 4)
-        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.drag_paint = True  # arrastar pinta várias teclas (o seletor de teclas desliga isso)
+        self._hover = -1
+        self.setMouseTracking(True)
+        sp = QSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        sp.setHeightForWidth(True)
+        self.setSizePolicy(sp)
+
+    def _dims(self) -> tuple[int, int]:
+        return self.zone.matrix if self.zone.matrix else (1, max(1, self.zone.led_count))
+
+    def _cell(self, w: float | None = None) -> float:
+        _rows, cols = self._dims()
+        w = self.width() if w is None else w
+        return max(self.MIN_CELL, min(self.MAX_CELL, (w - 2) / cols))
+
+    def hasHeightForWidth(self) -> bool:  # noqa: N802
+        return True
+
+    def heightForWidth(self, w: int) -> int:  # noqa: N802
+        rows, _cols = self._dims()
+        return int(rows * self._cell(w)) + 4
+
+    def sizeHint(self) -> QSize:  # noqa: N802
+        rows, cols = self._dims()
+        return QSize(int(cols * self.MAX_CELL) + 2, int(rows * self.MAX_CELL) + 4)
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802
+        rows, cols = self._dims()
+        return QSize(int(cols * self.MIN_CELL) + 2, int(rows * self.MIN_CELL) + 4)
 
     def _cells(self):
-        rows, cols = self.zone.matrix
-        w = (self.width() - 2) / cols
-        h = (self.height() - 2) / rows
+        rows, cols = self._dims()
+        s = self._cell()
+        x0 = (self.width() - cols * s) / 2  # centralizado: o teclado não estica
         for i in range(self.zone.led_count):
             r, c = divmod(i, cols)
-            yield i, QRectF(1 + c * w + 1.5, 1 + r * h + 1.5, max(1.0, w - 3), max(1.0, h - 3))
+            yield i, QRectF(x0 + c * s + 2, 2 + r * s + 2, s - 4, s - 4)
 
-    def paintEvent(self, _ev) -> None:
+    def paintEvent(self, _ev) -> None:  # noqa: N802
         p = self.palette_
         g = QPainter(self)
         g.setRenderHint(QPainter.Antialiasing)
-        f = QFont(self.font())
-        f.setPixelSize(9)
-        g.setFont(f)
         labels = self.zone.labels
+        s = self._cell()
+        f = QFont(self.font())
+        f.setPixelSize(max(7, int(s * 0.25)))
+        g.setFont(f)
+        radius = max(3.0, s * 0.16)
         for i, rect in self._cells():
             if labels and i < len(labels) and not labels[i]:
                 continue
             c = self.colors[i] if i < len(self.colors) else None
-            col = QColor(c.r, c.g, c.b) if c and c.r + c.g + c.b > 12 else QColor(p.raised)
-            g.setPen(QPen(QColor(p.line), 1))
-            g.setBrush(col)
-            g.drawRoundedRect(rect, 4, 4)
-            if labels and i < len(labels) and rect.width() > 18:
-                g.setPen(readable_on(col))
+            lit = c is not None and c.r + c.g + c.b > 12
+            base = QColor(c.r, c.g, c.b) if lit else QColor(p.raised)
+            if lit:  # halo suave em volta da tecla acesa
+                halo = QColor(base)
+                halo.setAlpha(70)
+                g.setPen(Qt.NoPen)
+                g.setBrush(halo)
+                g.drawRoundedRect(rect.adjusted(-2.5, -2.5, 2.5, 2.5), radius + 2, radius + 2)
+            grad = QLinearGradient(rect.topLeft(), rect.bottomLeft())
+            grad.setColorAt(0, base.lighter(118))
+            grad.setColorAt(1, base.darker(106))
+            edge = QColor(p.accent) if i == self._hover and self.paint_enabled else (
+                base.lighter(135) if lit else QColor(p.line))
+            if not lit and i != self._hover:
+                edge.setAlphaF(0.6)
+            g.setPen(QPen(edge, 1))
+            g.setBrush(grad)
+            g.drawRoundedRect(rect, radius, radius)
+            if labels and i < len(labels) and rect.width() > 16:
+                g.setPen(readable_on(base) if lit else QColor(p.muted))
                 g.drawText(rect, Qt.AlignCenter, labels[i])
         g.end()
 
     def _hit(self, pos) -> int | None:
         return next((i for i, r in self._cells() if r.contains(pos)), None)
 
-    def mousePressEvent(self, ev) -> None:
+    def _tip(self, i: int | None) -> None:
+        keys = self.zone.keys
+        self.setToolTip(keys[i] if i is not None and i < len(keys) and keys[i] else "")
+
+    def mousePressEvent(self, ev) -> None:  # noqa: N802
         self._paint(ev.position())
 
-    def mouseMoveEvent(self, ev) -> None:
-        if ev.buttons() & Qt.LeftButton:
+    def mouseMoveEvent(self, ev) -> None:  # noqa: N802
+        i = self._hit(ev.position())
+        if i != self._hover:
+            self._hover = -1 if i is None else i
+            self._tip(i)
+            self.update()
+        if ev.buttons() & Qt.LeftButton and self.drag_paint:
             self._paint(ev.position())
+
+    def leaveEvent(self, ev) -> None:  # noqa: N802
+        self._hover = -1
+        self.update()
+        super().leaveEvent(ev)
 
     def _paint(self, pos) -> None:
         if self.paint_enabled:
@@ -1292,9 +1356,15 @@ class Section(QFrame, ThemedWidget):
         g = QPainter(self)
         g.setRenderHint(QPainter.Antialiasing)
         r = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
-        g.setPen(QPen(QColor(p.line), 1))
-        g.setBrush(QColor(p.surface))
-        g.drawRoundedRect(r, 12, 12)
+        edge = QColor(p.line)
+        edge.setAlphaF(0.65)  # borda mais suave
+        g.setPen(QPen(edge, 1))
+        fill = QLinearGradient(r.topLeft(), r.bottomLeft())  # leve luz de cima
+        top = QColor(p.surface)
+        fill.setColorAt(0, top.lighter(106) if p.dark else top)
+        fill.setColorAt(1, top)
+        g.setBrush(fill)
+        g.drawRoundedRect(r, 16, 16)
         g.end()
 
 

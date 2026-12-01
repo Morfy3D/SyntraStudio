@@ -87,7 +87,7 @@ class UpdateController(QObject):
     def _start_download(self, release) -> None:
         self._busy = True
         dlg = QProgressDialog("Baixando atualização…", "Cancelar", 0, 100, self.parent_widget)
-        dlg.setWindowTitle("Prisma RGB")
+        dlg.setWindowTitle("Syntra Studio")
         dlg.setWindowModality(Qt.WindowModal)
         dlg.setAutoClose(False)
         dlg.setCancelButton(None)  # o download é curto; cancelar no meio deixaria lixo
@@ -116,7 +116,7 @@ class UpdateController(QObject):
 
     def _on_downloaded(self, path) -> None:
         if self._dialog:
-            self._dialog.setLabelText("Instalando… o Prisma RGB vai reabrir sozinho.")
+            self._dialog.setLabelText("Instalando… o Syntra Studio vai reabrir sozinho.")
             self._dialog.setValue(100)
         try:
             updater.launch_installer(path)

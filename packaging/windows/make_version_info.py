@@ -14,11 +14,11 @@ out.write_text(f"""VSVersionInfo(
   kids=[
     StringFileInfo([StringTable('041604B0', [
       StringStruct('CompanyName', 'VelaSmart'),
-      StringStruct('FileDescription', 'Prisma RGB'),
+      StringStruct('FileDescription', 'Syntra Studio'),
       StringStruct('FileVersion', '{version}'),
-      StringStruct('InternalName', 'PrismaRGB'),
-      StringStruct('OriginalFilename', 'PrismaRGB.exe'),
-      StringStruct('ProductName', 'Prisma RGB'),
+      StringStruct('InternalName', 'SyntraStudio'),
+      StringStruct('OriginalFilename', 'SyntraStudio.exe'),
+      StringStruct('ProductName', 'Syntra Studio'),
       StringStruct('ProductVersion', '{version}')])]),
     VarFileInfo([VarStruct('Translation', [0x0416, 1200])])
   ]

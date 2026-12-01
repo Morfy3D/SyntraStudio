@@ -1,4 +1,4 @@
-"""Telas do PRISMA: Todos os dispositivos, um dispositivo, Perfis e Ajustes."""
+"""Telas do Syntra Studio: Todos os dispositivos, um dispositivo, Perfis e Ajustes."""
 
 from __future__ import annotations
 
@@ -63,10 +63,10 @@ def page_base(title_widget: QWidget, subtitle: str | QWidget = "", actions: list
     content = QWidget()
     outer.addWidget(page_scroll(content))
     wrap = QHBoxLayout(content)
-    wrap.setContentsMargins(36, 26, 36, 36)
+    wrap.setContentsMargins(40, 30, 40, 40)
     col = QWidget()
     col.setObjectName("clear")
-    col.setMaximumWidth(980)
+    col.setMaximumWidth(1560)
     wrap.addWidget(col, 1)
     lay = QVBoxLayout(col)
     lay.setContentsMargins(0, 0, 0, 0)
@@ -707,7 +707,7 @@ class SettingsPage(QWidget):
         sl.addLayout(g)
         lay.addWidget(s)
 
-        s, sl = section("Inicialização e atualizações")
+        s, sl = section("Inicialização")
         if autostart.supported():
             sl.addWidget(label("Ao ligar o computador", "field"))
             self.autostart = ChipGroup([("off", "Não abrir"), ("normal", "Abrir na bandeja"),
@@ -716,12 +716,27 @@ class SettingsPage(QWidget):
                                       "O Windows pede confirmação só na hora de ativar.")
             self.autostart.changed.connect(win.set_autostart_mode)
             sl.addWidget(self.autostart)
-        upd = ToggleSwitch("Procurar atualizações ao abrir", cfg.check_updates)
-        upd.toggled.connect(win.set_check_updates)
-        sl.addWidget(upd)
+        lay.addWidget(s)
+
+        s, sl = section("Atualizações")
+        sl.addWidget(label(f"Versão instalada: {__version__}", "field"))
+        self.upd_state = label("", "muted", wrap=True)
+        sl.addWidget(self.upd_state)
+        self.upd_notes = label("", "small", wrap=True)
+        self.upd_notes.setTextFormat(Qt.PlainText)
+        sl.addWidget(self.upd_notes)
+        row = QHBoxLayout()
+        self.upd_install = button("Instalar e reabrir", "primary")
+        self.upd_install.clicked.connect(lambda: win.updates.release and win.updates.install(win.updates.release))
+        row.addWidget(self.upd_install)
         chk = button("Procurar atualizações agora")
         chk.clicked.connect(lambda: win.updates.check(silent=False))
-        sl.addWidget(chk, 0, Qt.AlignLeft)
+        row.addWidget(chk)
+        row.addStretch()
+        sl.addLayout(row)
+        upd = ToggleSwitch("Procurar atualizações sozinho ao abrir", cfg.check_updates)
+        upd.toggled.connect(win.set_check_updates)
+        sl.addWidget(upd)
         lay.addWidget(s)
 
         s, sl = section("Detecção de dispositivos",
@@ -750,6 +765,23 @@ class SettingsPage(QWidget):
         lay.addStretch()
 
     def refresh(self, source=None) -> None:
+        import time
+
+        rel = self.win.updates.release
+        self.upd_install.setVisible(rel is not None)
+        if rel is not None:
+            self.upd_state.setText(f"Versão {rel.version} disponível.")
+            notes = (rel.notes or "").strip()
+            self.upd_notes.setText(notes[:600] + ("…" if len(notes) > 600 else ""))
+            self.upd_install.setText("Instalar e reabrir" if self.win.updates.can_install(rel)
+                                     else "Abrir página de download")
+        else:
+            when = self.win.last_update_check
+            self.upd_state.setText("Você está na versão mais recente."
+                                   + (f" Última verificação às {time.strftime('%H:%M', time.localtime(when))}."
+                                      if when else ""))
+            self.upd_notes.setText("")
+        self.upd_notes.setVisible(bool(self.upd_notes.text()))
         _kind, text = self.win.openrgb_state()
         self.status.setText(text)
         self.rescan.setEnabled(not self.win.scanning)

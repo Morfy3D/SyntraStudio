@@ -101,6 +101,13 @@ Copy-Item "$dep/hidapi-hotplug-win/x64/hidapi-hotplug.dll" native/out/ -Force
 Copy-Item "$dep/PawnIO/PawnIOLib.dll" native/out/ -Force
 Copy-Item "$dep/PawnIO/modules/*.bin" native/out/modules/ -Force
 Copy-Item native/third_party/OpenRGB/LICENSE native/out/OpenRGB-LICENSE.txt -Force
+# Runtime do Visual C++ ao lado do núcleo: PCs sem o "VC++ Redistributable" não carregariam o OpenRGB
+$vswhereCrt = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+$vsCrt = if (Test-Path $vswhereCrt) { & $vswhereCrt -latest -products * -property installationPath }
+$crt = if ($vsCrt) { Get-ChildItem "$vsCrt\VC\Redist\MSVC\*\x64\Microsoft.VC14*.CRT" -Directory -ErrorAction SilentlyContinue |
+                     Sort-Object FullName -Descending | Select-Object -First 1 }
+if (!$crt) { throw "Runtime do Visual C++ não encontrado no Build Tools (VC\Redist\MSVC)" }
+Copy-Item "$($crt.FullName)\msvcp140*.dll", "$($crt.FullName)\vcruntime140*.dll" native/out/ -Force
 
 if (!$SkipTests) {
     Step "Teste do núcleo (dispositivos de depuração do OpenRGB)"
@@ -110,13 +117,13 @@ if (!$SkipTests) {
 }
 
 # ---- Executável -----------------------------------------------------------
-Step "PrismaRGB.exe (PyInstaller)"
+Step "SyntraStudio.exe (PyInstaller)"
 & $py packaging/windows/make_version_info.py $version; Check "version_info"
 & $py -m PyInstaller --noconfirm --log-level WARN packaging/windows/prisma-rgb.spec; Check "PyInstaller"
 Copy-Item native/out/modules/*.bin dist/SyntraStudio/ -Force          # o OpenRGB procura ao lado do .exe
 Copy-Item native/out/OpenRGB-LICENSE.txt dist/SyntraStudio/ -Force
 Copy-Item LICENSE dist/SyntraStudio/LICENSE.txt -Force
-Write-Host "Pronto: dist\SyntraStudio\PrismaRGB.exe" -ForegroundColor Green
+Write-Host "Pronto: dist\SyntraStudio\SyntraStudio.exe" -ForegroundColor Green
 
 # ---- Instalador -----------------------------------------------------------
 if ($Installer) {
@@ -131,5 +138,5 @@ if ($Installer) {
 
 if ($Run) {
     Step "Abrindo o app"
-    Start-Process dist/SyntraStudio/PrismaRGB.exe
+    Start-Process dist/SyntraStudio/SyntraStudio.exe
 }
