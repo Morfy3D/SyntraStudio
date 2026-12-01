@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 from PySide6.QtCore import QEasingCurve, QPropertyAnimation, QRectF, QSize, Qt, QVariantAnimation, Signal
 from PySide6.QtGui import (QColor, QFont, QKeySequence, QLinearGradient, QPainter, QPainterPath, QPen,
                            QPixmap, QShortcut)
-from PySide6.QtWidgets import (QAbstractButton, QFileDialog, QGridLayout, QHBoxLayout, QSizePolicy,
+from PySide6.QtWidgets import (QAbstractButton, QFileDialog, QGridLayout, QHBoxLayout, QScrollArea, QSizePolicy,
                                QVBoxLayout, QWidget)
 
 from ..color import RGB
@@ -50,7 +50,7 @@ class GameCard(QAbstractButton):
         super().__init__()
         self.page = page
         self.info = info
-        self.setFixedSize(CARD_W, CARD_H)
+        self.setFixedSize(CARD_W, CARD_H + GAP)  # o espaço até a fileira de baixo fica dentro do card: nada salta
         self.setCursor(Qt.PointingHandCursor)
         self.setCheckable(True)
         self.setAccessibleName(info.name)
@@ -98,7 +98,7 @@ class GameCard(QAbstractButton):
         g = QPainter(self)
         g.setRenderHint(QPainter.Antialiasing)
         g.setRenderHint(QPainter.SmoothPixmapTransform)
-        r = QRectF(self.rect()).adjusted(2, 2, -2, -2)
+        r = QRectF(0, 0, self.width(), CARD_H).adjusted(2, 2, -2, -2)
         clip = QPainterPath()
         clip.addRoundedRect(r, 14, 14)
         g.save()
@@ -379,6 +379,9 @@ class Expander(QWidget):
         self.h.setDuration(300)
         self.h.setEasingCurve(QEasingCurve.OutCubic)
         self._after = None
+        self._lock = None  # (área de rolagem, página, altura mínima original) enquanto fecha
+        self._scroll = None  # (barra, valor inicial, valor final, altura inicial) enquanto fecha
+        self.h.valueChanged.connect(self._follow)
         self.h.finished.connect(self._done)
 
     def set_content(self, w: QWidget | None) -> None:
@@ -411,25 +414,120 @@ class Expander(QWidget):
     def minimumSizeHint(self) -> QSize:  # noqa: N802
         return QSize(0, min(self.maximumHeight(), self._target()))
 
+    def _freeze(self) -> int:
+        """Durante a animação o conteúdo fica no tamanho cheio e a caixa só corta a parte de baixo.
+
+        Sem isso o Qt reorganiza o conteúdo a cada quadro num espaço menor e os itens pulam (glitch ao fechar).
+        """
+        h = self._target()
+        if self.content is not None:
+            self.content.setFixedHeight(h)
+        return h
+
+    def _unfreeze(self) -> None:
+        if self.content is not None:
+            self.content.setMinimumHeight(0)
+            self.content.setMaximumHeight(MAX_H)
+
     def open(self) -> None:
         self.h.stop()
-        self.h.setStartValue(self.maximumHeight() if self.maximumHeight() < MAX_H else self.height())
-        self.h.setEndValue(self._target())
+        start = self.maximumHeight() if self.maximumHeight() < MAX_H else self.height()
+        end = self._freeze()
+        sa = self._scroll_area()
+        if sa is not None and sa.widget() is not None and self._lock is None and end > start:
+            c = sa.widget()  # a página já cresce até o tamanho final: a área de rolagem não muda a cada quadro
+            self._lock = (sa, c, c.minimumHeight())
+            c.setMinimumHeight(max(c.height(), c.sizeHint().height()) + end - start)
+        self.h.setStartValue(start)
+        self.h.setEndValue(end)
         self._after = "open"
+        self._scroll = None
         self.h.start()
+
+    def _scroll_area(self) -> QScrollArea | None:
+        w = self.parentWidget()
+        while w is not None and not isinstance(w, QScrollArea):
+            w = w.parentWidget()
+        return w
 
     def close(self, after=None) -> None:
         self.h.stop()
-        self.h.setStartValue(self.height())
+        start = self.height()
+        self._freeze()
+        # a página não encolhe durante a animação: senão a rolagem é corrigida a cada quadro e tudo treme
+        sa = self._scroll_area()
+        if sa is not None and sa.widget() is not None and self._lock is None:
+            c = sa.widget()
+            self._lock = (sa, c, c.minimumHeight())
+            c.setMinimumHeight(c.height())
+            # rolagem que vai sobrar quando o painel sumir: ela acompanha o painel no mesmo movimento
+            vp = sa.viewport().height()
+            natural_after = max(vp, c.sizeHint().height() - start)
+            bar = sa.verticalScrollBar()
+            follow = (bar, bar.value(), min(bar.value(), max(0, natural_after - vp)), start)
+        else:
+            follow = None
+        self.setMaximumHeight(start)
+        self.h.setStartValue(start)
         self.h.setEndValue(0)
         self._after = after or "closed"
+        self._scroll = None  # o start() emite um valor antigo: só segue a partir do primeiro quadro de verdade
         self.h.start()
+        self._scroll = follow
+
+    def _follow(self, v) -> None:
+        """Fechando perto do fim da página: a rolagem anda junto com o painel (um movimento só, sem pulo)."""
+        # aplica a altura nova em todos os níveis (grade -> seção -> página) no mesmo quadro: sem um nível
+        # atrasado em relação ao outro (era isso que fazia os cards tremerem ao abrir e fechar)
+        sa = self._scroll_area()
+        top = sa.widget() if sa is not None else None
+        w = self.parentWidget()
+        while w is not None:
+            if w.layout() is not None:
+                w.layout().activate()
+            if w is top:
+                break
+            w = w.parentWidget()
+        if self._scroll is None:
+            return
+        bar, s0, s1, h0 = self._scroll
+        if s0 != s1 and h0 > 0:
+            k = 1 - max(0, min(h0, int(v))) / h0
+            bar.setValue(round(s0 + (s1 - s0) * k))
+
+    def _release(self) -> None:
+        self._scroll = None
+        """Solta a altura da página; se a rolagem passaria do fim, desliza até lá em vez de pular."""
+        if self._lock is None:
+            return
+        sa, c, old = self._lock
+        self._lock = None
+        if c.layout() is not None:
+            c.layout().activate()
+        natural = max(sa.viewport().height(), c.sizeHint().height())
+        bar = sa.verticalScrollBar()
+        target = max(0, natural - sa.viewport().height())
+        if bar.value() <= target:
+            c.setMinimumHeight(old)
+            return
+        self._scroll_anim = QPropertyAnimation(bar, b"value", self)
+        self._scroll_anim.setDuration(220)
+        self._scroll_anim.setEasingCurve(QEasingCurve.OutCubic)
+        self._scroll_anim.setStartValue(bar.value())
+        self._scroll_anim.setEndValue(target)
+        self._scroll_anim.finished.connect(lambda: c.setMinimumHeight(old))
+        self._scroll_anim.start()
 
     def _done(self) -> None:
         if self._after == "open":
+            self._unfreeze()
             self.setMaximumHeight(MAX_H)  # depois de aberto, acompanha o tamanho do conteúdo
+            if self._lock is not None:
+                self._lock[1].setMinimumHeight(self._lock[2])
+                self._lock = None
         elif callable(self._after):
             self._after()
+            self._release()
 
 
 # ====================================================================== página
@@ -470,7 +568,7 @@ class GamesPage(QWidget):
         self.grid = QGridLayout(self.host)
         self.grid.setContentsMargins(0, 4, 0, 4)
         self.grid.setHorizontalSpacing(GAP)
-        self.grid.setVerticalSpacing(GAP)
+        self.grid.setVerticalSpacing(0)
         self.cards = [GameCard(self, info) for info in GAMES]
         for c in self.cards:
             c.clicked.connect(lambda _=False, c=c: self.select(c.info.id))

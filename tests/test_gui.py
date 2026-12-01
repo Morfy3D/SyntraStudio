@@ -337,3 +337,34 @@ def test_canvas_page_layout_and_use_all(qapp, window):
     idle(qapp, win)
     assert all(win.manager.settings(x).mode == "sw:canvas" for x in win.included_devices())
     assert not win.grab().isNull()
+
+
+def test_card_panel_animation_has_no_jumps(qapp, window):
+    """Abre e fecha um card da 2ª linha com a página rolada até o fim: nada pode pular entre os quadros."""
+    from PySide6.QtCore import QPoint
+    from PySide6.QtWidgets import QScrollArea
+
+    win = window
+    win.resize(1500, 760)
+    win.go("games")
+    page = win.games_page
+    _wait(qapp, lambda: False, 200)
+    cols = page._cols
+    sel, below = page.cards[cols], page.cards[min(len(page.cards) - 1, 2 * cols)]
+    sa = next(w for w in page.findChildren(QScrollArea))
+    bar, vp = sa.verticalScrollBar(), sa.viewport()
+    pts = []
+    page.expander.h.valueChanged.connect(lambda *_: pts.append(
+        (sel.mapTo(vp, QPoint(0, 0)).y(), below.mapTo(vp, QPoint(0, 0)).y(), bar.value())))
+    page.select(sel.info.id)
+    _wait(qapp, lambda: False, 600)
+    bar.setValue(bar.maximum())
+    opened = len(pts)
+    page.select(sel.info.id)
+    _wait(qapp, lambda: False, 800)
+    for part in (pts[:opened], pts[opened:]):
+        for j in range(1, len(part)):
+            a, b = part[j - 1], part[j]
+            assert not (abs(b[0] - a[0]) > 1 and a[2] == b[2]), f"card clicado pulou: {a} -> {b}"
+            if j >= 2:
+                assert (b[1] - a[1]) * (a[1] - part[j - 2][1]) >= -4, f"card de baixo foi e voltou: {part[j-2:j+1]}"

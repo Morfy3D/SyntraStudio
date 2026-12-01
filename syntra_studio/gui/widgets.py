@@ -1139,7 +1139,7 @@ class BellButton(QPushButton, ThemedWidget):
     def __init__(self) -> None:
         super().__init__()
         self.setObjectName("titleBtn")
-        self.setFixedSize(44, 40)
+        self.setFixedSize(46, 54)
         self.setCursor(Qt.PointingHandCursor)
         self.setFocusPolicy(Qt.TabFocus)
         self.has_news = False
@@ -1156,12 +1156,17 @@ class BellButton(QPushButton, ThemedWidget):
         p = self.palette_
         g = QPainter(self)
         g.setRenderHint(QPainter.Antialiasing)
-        g.drawPixmap(12, 10, icon_pixmap("bell", "#E3EEF5", 20))
+        s = 18  # centralizado na barra, no mesmo tamanho visual dos outros ícones
+        x, y = (self.width() - s) // 2, (self.height() - s) // 2
+        g.drawPixmap(x, y, icon_pixmap("bell", "#E3EEF5", s))
         if self.has_news:
             g.setPen(QPen(QColor(p.bg), 2))
             g.setBrush(QColor(p.amber))
-            g.drawEllipse(QPointF(28, 12), 4.5, 4.5)
+            g.drawEllipse(QPointF(x + s - 2, y + 3), 4.5, 4.5)
         g.end()
+
+
+TITLE_H = 54  # altura da barra de título (logo maior e botões mais confortáveis)
 
 
 class TitleBar(QWidget, ThemedWidget):
@@ -1172,14 +1177,14 @@ class TitleBar(QWidget, ThemedWidget):
         self.setObjectName("titleBar")
         self.setAttribute(Qt.WA_StyledBackground, True)
         self.win = window
-        self.setFixedHeight(40)
+        self.setFixedHeight(TITLE_H)
         lay = QHBoxLayout(self)
-        lay.setContentsMargins(16, 0, 0, 0)
+        lay.setContentsMargins(22, 0, 0, 0)
         lay.setSpacing(0)
         logo = Path(__file__).resolve().parent.parent / "assets" / "logo.png"
         if logo.exists():  # logo oficial (letras claras: a barra de título é sempre escura)
             pm = QPixmap(str(logo))
-            pm.setDevicePixelRatio(pm.height() / 26)
+            pm.setDevicePixelRatio(pm.height() / 38)
             mark = QLabel()
             mark.setPixmap(pm)
             mark.setAccessibleName("Syntra Studio")
@@ -1199,7 +1204,7 @@ class TitleBar(QWidget, ThemedWidget):
         for b, tip in ((self.theme_btn, "Tema"), (self.min_btn, "Minimizar"), (self.max_btn, "Maximizar"),
                        (self.close_btn, "Fechar para a bandeja")):
             b.setObjectName("closeBtn" if b is self.close_btn else "titleBtn")
-            b.setFixedSize(46 if b in (self.min_btn, self.max_btn, self.close_btn) else 44, 40)
+            b.setFixedSize(50 if b in (self.min_btn, self.max_btn, self.close_btn) else 46, TITLE_H)
             b.setCursor(Qt.PointingHandCursor)
             b.setFocusPolicy(Qt.TabFocus)
             b.setToolTip(tip)
@@ -1209,7 +1214,7 @@ class TitleBar(QWidget, ThemedWidget):
         lay.addWidget(self.bell)
         lay.addSpacing(8)
         sep = QFrame()
-        sep.setFixedSize(1, 22)
+        sep.setFixedSize(1, 26)
         sep.setStyleSheet("background: #1E2C38;")
         lay.addWidget(sep)
         lay.addSpacing(8)

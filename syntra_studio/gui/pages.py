@@ -32,6 +32,8 @@ def page_scroll(content: QWidget) -> QScrollArea:
     sc.setWidgetResizable(True)
     sc.setFrameShape(QFrame.NoFrame)
     sc.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+    # sempre presente: se aparecesse/sumisse ao abrir um painel, a largura mudaria e o texto/cards pulariam
+    sc.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOn)
     content.setObjectName("clear")
     sc.setWidget(content)
     return sc
@@ -146,6 +148,19 @@ def led_count(d: Device) -> int:
 
 
 # ======================================================== Todos os dispositivos
+class _ClickCard(QFrame):
+    """Card inteiro clicável (a chave e outros controles dentro dele continuam funcionando)."""
+
+    def __init__(self, on_click) -> None:
+        super().__init__()
+        self._on_click = on_click
+
+    def mouseReleaseEvent(self, ev) -> None:  # noqa: N802
+        if ev.button() == Qt.LeftButton and self.rect().contains(ev.position().toPoint()):
+            self._on_click()
+        super().mouseReleaseEvent(ev)
+
+
 class AllPage(QWidget):
     """Um efeito para todos os dispositivos marcados, de uma vez."""
 
@@ -168,18 +183,20 @@ class AllPage(QWidget):
         el.addWidget(retry, 0, Qt.AlignLeft)
         lay.addWidget(self.empty)
 
-        self.lighting, ll = section("Iluminação")
+        self.devs, self.devs_lay = section("Seus dispositivos",
+                                           "Clique num dispositivo para ajustar só ele. A chave diz se ele segue o efeito "
+                                           "de todos, logo abaixo.")
+        self.rows = QGridLayout()
+        self.rows.setHorizontalSpacing(12)
+        self.rows.setVerticalSpacing(12)
+        self.devs_lay.addLayout(self.rows)
+        lay.addWidget(self.devs)
+
+        self.lighting, ll = section("Efeito de todos")
         g = win.manager.config.global_settings
         self.editor = LightingEditor(win, settings_target(g), self._changed)
         ll.addWidget(self.editor)
         lay.addWidget(self.lighting)
-
-        self.devs, self.devs_lay = section("Dispositivos incluídos",
-                                           "Desmarque o que não deve seguir este efeito. Saídas com efeito próprio continuam com o delas.")
-        self.rows = QVBoxLayout()
-        self.rows.setSpacing(0)
-        self.devs_lay.addLayout(self.rows)
-        lay.addWidget(self.devs)
         lay.addStretch()
         self.bars: dict[str, LightBar] = {}
 
@@ -187,29 +204,44 @@ class AllPage(QWidget):
         win = self.win
         clear_layout(self.rows)
         self.bars = {}
+        cols = 3
         for i, d in enumerate(win.devices):
-            row = QFrame()
-            row.setObjectName("row")
-            row.setProperty("first", i == 0)
-            rl = QHBoxLayout(row)
-            rl.setContentsMargins(0, 10, 0, 10)
-            rl.setSpacing(12)
+            card = _ClickCard(lambda d=d: win.go(f"dev:{d.id}"))
+            card.setObjectName("zoneEditor")
+            card.setCursor(Qt.PointingHandCursor)
+            card.setToolTip(f"Abrir {win.device_name(d)}")
+            cl = QVBoxLayout(card)
+            cl.setContentsMargins(14, 12, 14, 14)
+            cl.setSpacing(8)
+            top = QHBoxLayout()
+            top.setSpacing(10)
             badge = IconBadge(win.device_icon(d), 32)
             win.theme_widget(badge)
-            rl.addWidget(badge)
+            top.addWidget(badge)
+            col = QVBoxLayout()
+            col.setSpacing(1)
             name = ElidedLabel(win.device_name(d))
-            name.setMinimumWidth(140)
-            rl.addWidget(name, 2)
+            name.setObjectName("field")
+            col.addWidget(name)
+            s = win.manager.settings(d)
+            state = ("Com o software do fabricante" if getattr(s, "released", False)
+                     else mode_info(d, s.mode)["name"])
+            col.addWidget(label(state, "small"))
+            top.addLayout(col, 1)
+            sw = ToggleSwitch("", d.id not in win.prefs.all_excluded)
+            sw.setAccessibleName(f"Incluir {win.device_name(d)} no efeito de todos")
+            sw.setToolTip("Segue o efeito de todos")
+            sw.toggled.connect(lambda on, d=d: win.set_included(d.id, on))
+            win.theme_widget(sw)
+            top.addWidget(sw, 0, Qt.AlignTop)
+            cl.addLayout(top)
             bar = LightBar(6)
             win.theme_widget(bar)
             self.bars[d.id] = bar
-            rl.addWidget(bar, 3)
-            sw = ToggleSwitch("", d.id not in win.prefs.all_excluded)
-            sw.setAccessibleName(f"Incluir {win.device_name(d)} no controle de todos")
-            sw.toggled.connect(lambda on, d=d: win.set_included(d.id, on))
-            win.theme_widget(sw)
-            rl.addWidget(sw)
-            self.rows.addWidget(row)
+            cl.addWidget(bar)
+            self.rows.addWidget(card, i // cols, i % cols)
+        for c in range(cols):
+            self.rows.setColumnStretch(c, 1)
         self.refresh()
 
     def refresh(self, source=None) -> None:
@@ -703,7 +735,7 @@ class SettingsPage(QWidget):
         outer.setContentsMargins(0, 0, 0, 0)
         outer.addWidget(page)
 
-        s, sl = section("Aparência")
+        s, sl = section("Geral")
         g = QGridLayout()
         g.setHorizontalSpacing(18)
         g.setVerticalSpacing(12)
@@ -718,9 +750,7 @@ class SettingsPage(QWidget):
         self.motion.toggled.connect(win.set_reduce_motion)
         g.addWidget(self.motion, 1, 1)
         sl.addLayout(g)
-        lay.addWidget(s)
-
-        s, sl = section("Inicialização")
+        sl.addSpacing(6)
         if autostart.supported():
             sl.addWidget(label("Ao ligar o computador", "field"))
             self.autostart = ChipGroup([("off", "Não abrir"), ("normal", "Abrir na bandeja"),
@@ -731,28 +761,7 @@ class SettingsPage(QWidget):
             sl.addWidget(self.autostart)
         lay.addWidget(s)
 
-        s, sl = section("Atualizações")
-        sl.addWidget(label(f"Versão instalada: {__version__}", "field"))
-        self.upd_state = label("", "muted", wrap=True)
-        sl.addWidget(self.upd_state)
-        self.upd_notes = label("", "small", wrap=True)
-        self.upd_notes.setTextFormat(Qt.PlainText)
-        sl.addWidget(self.upd_notes)
-        row = QHBoxLayout()
-        self.upd_install = button("Instalar e reabrir", "primary")
-        self.upd_install.clicked.connect(lambda: win.updates.release and win.updates.install(win.updates.release))
-        row.addWidget(self.upd_install)
-        chk = button("Procurar atualizações agora")
-        chk.clicked.connect(lambda: win.updates.check(silent=False))
-        row.addWidget(chk)
-        row.addStretch()
-        sl.addLayout(row)
-        upd = ToggleSwitch("Procurar atualizações sozinho ao abrir", cfg.check_updates)
-        upd.toggled.connect(win.set_check_updates)
-        sl.addWidget(upd)
-        lay.addWidget(s)
-
-        s, sl = section("Detecção de dispositivos",
+        s, sl = section("Dispositivos",
                         "O Syntra Studio reconhece seus dispositivos sozinho: não é preciso instalar nenhum outro programa.")
         self.status = label("", None)
         sl.addWidget(self.status)
@@ -765,11 +774,20 @@ class SettingsPage(QWidget):
             admin.setToolTip("Memória RAM e alguns componentes da placa-mãe só aparecem como administrador (e com o driver PawnIO)")
             admin.clicked.connect(win.relaunch_as_admin)
             row.addWidget(admin)
-        logs = button("Abrir pasta de logs", "quiet")
-        logs.clicked.connect(win.open_log_folder)
-        row.addWidget(logs)
         row.addStretch()
         sl.addLayout(row)
+        adv_btn = button("Opções avançadas  ▸", "quiet")
+        sl.addWidget(adv_btn, 0, Qt.AlignLeft)
+        adv = QWidget()
+        adv.setObjectName("clear")
+        sl.addWidget(adv)
+        sl = QVBoxLayout(adv)  # o resto da seção fica dentro do bloco avançado
+        sl.setContentsMargins(0, 0, 0, 0)
+        sl.setSpacing(10)
+        adv.setVisible(cfg.icue_enabled)
+        adv_btn.setText("Opções avançadas  ▾" if cfg.icue_enabled else "Opções avançadas  ▸")
+        adv_btn.clicked.connect(lambda: (adv.setVisible(not adv.isVisible()), adv_btn.setText(
+            "Opções avançadas  ▾" if adv.isVisible() else "Opções avançadas  ▸")))
         sl.addWidget(label("Algum aparelho não apareceu? Busque todos os aparelhos USB do computador para ver quais o "
                            "Syntra Studio controla. Os sem suporte vêm com o ID (VID:PID): copie a lista para pedir.",
                            "small", wrap=True))
@@ -808,9 +826,34 @@ class SettingsPage(QWidget):
         self._icue_note()
         lay.addWidget(s)
 
-        version = getattr(win.manager.openrgb, "version", None)
-        lay.addWidget(label(f"Syntra Studio {__version__}"
-                            + ". Software livre, GPL-2.0 ou posterior.", "small", wrap=True))
+        s, sl = section("Atualizações")
+        sl.addWidget(label(f"Versão instalada: {__version__}", "field"))
+        self.upd_state = label("", "muted", wrap=True)
+        sl.addWidget(self.upd_state)
+        self.upd_notes = label("", "small", wrap=True)
+        self.upd_notes.setTextFormat(Qt.PlainText)
+        sl.addWidget(self.upd_notes)
+        row = QHBoxLayout()
+        self.upd_install = button("Instalar e reabrir", "primary")
+        self.upd_install.clicked.connect(lambda: win.updates.release and win.updates.install(win.updates.release))
+        row.addWidget(self.upd_install)
+        chk = button("Procurar atualizações agora")
+        chk.clicked.connect(lambda: win.updates.check(silent=False))
+        row.addWidget(chk)
+        row.addStretch()
+        sl.addLayout(row)
+        upd = ToggleSwitch("Procurar atualizações sozinho ao abrir", cfg.check_updates)
+        upd.toggled.connect(win.set_check_updates)
+        sl.addWidget(upd)
+        lay.addWidget(s)
+
+        s, sl = section("Sobre")
+        sl.addWidget(label(f"Syntra Studio {__version__}. Software livre, GPL-2.0 ou posterior. "
+                           "Usa o núcleo do OpenRGB e o LibreHardwareMonitor.", "small", wrap=True))
+        logs = button("Abrir pasta de logs", "quiet")
+        logs.clicked.connect(win.open_log_folder)
+        sl.addWidget(logs, 0, Qt.AlignLeft)
+        lay.addWidget(s)
         lay.addStretch()
 
     def refresh(self, source=None) -> None:

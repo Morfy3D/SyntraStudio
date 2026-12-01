@@ -389,7 +389,7 @@ class FanCard(QAbstractButton):
         self.page, self.fan = page, fan
         self.setCheckable(True)
         self.setCursor(Qt.PointingHandCursor)
-        self.setFixedSize(CARD_W, CARD_H)
+        self.setFixedSize(CARD_W, CARD_H + GAP)  # o espaço até a fileira de baixo fica dentro do card: nada salta
 
     def title(self) -> str:
         return fan_settings(self.page.win.manager.config.fans, self.fan).get("name") or self.fan.name
@@ -398,7 +398,7 @@ class FanCard(QAbstractButton):
         p = self.page.win.palette
         g = QPainter(self)
         g.setRenderHint(QPainter.Antialiasing)
-        r = QRectF(self.rect()).adjusted(1.5, 1.5, -1.5, -1.5)
+        r = QRectF(0, 0, self.width(), CARD_H).adjusted(1.5, 1.5, -1.5, -1.5)
         on, hover = self.isChecked(), self.underMouse()
         g.setBrush(QColor(p.raised) if (on or hover) else QColor(p.surface))
         g.setPen(QPen(QColor(p.accent), 2) if on else QPen(QColor(p.accent if hover else p.line), 1))
@@ -480,7 +480,7 @@ class FansPage(QWidget):
         self.grid = QGridLayout(self.host)
         self.grid.setContentsMargins(0, 4, 0, 4)
         self.grid.setHorizontalSpacing(GAP)
-        self.grid.setVerticalSpacing(GAP)
+        self.grid.setVerticalSpacing(0)
         self.host.resized.connect(self._relayout)
         self.expander = Expander()
         fl.addWidget(self.host)

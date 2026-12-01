@@ -113,7 +113,7 @@ QMainWindow, QDialog, QMessageBox, QInputDialog {{ background: {p.bg}; }}
 QWidget#clear, QStackedWidget, QScrollArea, QScrollArea > QWidget > QWidget {{ background: transparent; }}
 QScrollArea {{ border: none; }}
 QWidget#root {{ background: {p.bg}; }}
-QWidget#titleBar {{ background: #05080D; }}
+QWidget#titleBar {{ background: #05080D; border-bottom: 1px solid #142130; }}
 QWidget#titleBar QLabel#brand {{ color: #E3EEF5; }}
 QWidget#titleBar QLabel#brandSub {{ color: #B14DFF; font-size: 10px; letter-spacing: 5px; }}
 QFrame#sidebar {{ background: {p.bg}; border: none; }}
@@ -166,6 +166,7 @@ QPushButton#chip:focus {{ border: 2px solid {p.accent}; padding: 4px 11px; }}
 QPushButton#square {{ background: {p.surface}; border: 1px solid {p.tint(.65, p.line)}; border-radius: 10px; padding: 0; font-size: 18px; color: {p.text}; }}
 QPushButton#square:hover {{ border: 1px solid {p.accent}; }}
 QPushButton#square:disabled {{ color: {p.faint}; }}
+QLabel#navGroup {{ color: {p.faint}; font-size: 11px; font-weight: 700; letter-spacing: 2px; }}
 QFrame#conflict {{ background: {p.tint(.16, p.warn)}; border-bottom: 1px solid {p.tint(.5, p.warn)}; }}
 QPushButton#nav, QPushButton#navHero {{ border-radius: 12px; padding: 0; text-align: left; }}
 QPushButton#nav {{ background: {p.surface}; border: 1px solid {p.line}; }}

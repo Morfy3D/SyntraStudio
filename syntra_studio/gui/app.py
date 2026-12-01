@@ -318,13 +318,15 @@ class MainWindow(QMainWindow):
         lay.setSpacing(8)
         self.nav_group = QButtonGroup(self)
         self.nav_items: dict = {}
+        lay.addWidget(self._group("JOGOS"))
         lay.addWidget(self._nav("games", "RGB ON GAME", "game", False))
+        lay.addWidget(self._group("ILUMINAÇÃO"))
         self.all_item = self._nav("all", "Todos os dispositivos", "all", True)
         lay.addWidget(self.all_item)
-        lay.addSpacing(6)
+        lay.addWidget(self._nav("canvas", "Canvas", "light", False))
         head = QHBoxLayout()
-        head.setContentsMargins(4, 0, 0, 0)
-        head.addWidget(label("DISPOSITIVOS", "small"))
+        head.setContentsMargins(4, 6, 0, 0)
+        head.addWidget(label("Dispositivos", "small"))
         head.addStretch()
         self.scan_btn = button("", "square", tip="Procurar dispositivos de novo (F5)")
         self.scan_btn.setFixedSize(30, 30)
@@ -346,14 +348,22 @@ class MainWindow(QMainWindow):
         self.dev_list.addStretch()
         self.track.setWidget(inner)
         lay.addWidget(self.track, 1)
-        lay.addWidget(self._hline())
-        lay.addWidget(self._nav("canvas", "Canvas", "light", False))
+        lay.addWidget(self._group("SISTEMA"))
         lay.addWidget(self._nav("fans", "Fans", "fan", False))
+        lay.addSpacing(4)
+        lay.addWidget(self._hline())
+        lay.addSpacing(4)
         lay.addWidget(self._nav("profiles", "Perfis", "profiles", False))
         lay.addWidget(self._nav("settings", "Ajustes", "settings", False))
         self.status = label("", "small")
         lay.addWidget(self.status)
         return side
+
+    def _group(self, title: str) -> QLabel:
+        """Título de grupo da barra lateral (JOGOS, ILUMINAÇÃO, SISTEMA)."""
+        g = label(title, "navGroup")
+        g.setContentsMargins(6, 10, 0, 2)
+        return g
 
     def _hline(self) -> QFrame:
         f = QFrame()
@@ -510,13 +520,8 @@ class MainWindow(QMainWindow):
         self._update_status()
 
     def _theme_menu(self) -> None:
-        m = QMenu(self)
-        for key, text in (("light", "Diurno"), ("dark", "Noturno"), ("system", "Igual ao Windows")):
-            a = m.addAction(text, lambda k=key: self.set_theme_choice(k))
-            a.setCheckable(True)
-            a.setChecked(self.prefs.theme == key)
-        b = self.titlebar.theme_btn
-        m.exec(b.mapToGlobal(QPoint(b.width() - m.sizeHint().width(), b.height())))
+        """Um clique alterna entre claro e escuro (o "igual ao Windows" continua nos Ajustes)."""
+        self.set_theme_choice("light" if self.palette.dark else "dark")
 
     def set_theme_choice(self, choice: str) -> None:
         self.prefs.theme = choice
