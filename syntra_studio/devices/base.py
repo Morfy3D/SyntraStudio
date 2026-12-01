@@ -22,6 +22,8 @@ class Zone:
     labels: list[str] = field(default_factory=list)
     # Nome completo de cada LED, único por tecla ("Left Control" e "Right Control" são diferentes).
     keys: list[str] = field(default_factory=list)
+    # Desenho físico opcional: (x, y, largura, altura) em "unidades de tecla" de cada célula (None = vazia)
+    geometry: list[tuple[float, float, float, float] | None] | None = None
 
 
 @dataclass(frozen=True)

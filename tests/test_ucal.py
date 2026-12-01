@@ -68,7 +68,8 @@ def test_device_sends_only_calibrated_keys_and_serializes(t):
     z = d.zones[0]
     colors = [RGB(0, 0, 0)] * z.led_count
     colors[z.keys.index("W")] = RGB(255, 0, 0)
-    assert d.slots_for(colors) == {7: RGB(255, 0, 0), 9: RGB(0, 0, 0)}  # tecla sem calibração não entra
+    s = d.slots_for(colors)
+    assert s[7] == RGB(255, 0, 0) and len(s) == 80  # calibradas valem, o resto pelo mapa provisório
     threads = [threading.Thread(target=d.send_slots, args=({1: RGB(1, 2, 3)},)) for _ in range(8)]
     for th in threads:
         th.start()

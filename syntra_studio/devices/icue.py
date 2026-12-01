@@ -348,7 +348,20 @@ class ICueDevice(Device):
             n = min(len(zids), len(cs))
             ids += zids[:n]
             colors += cs[:n]
-        self.session.set_colors(self.device_id, ids, colors)
+        try:
+            self.session.set_colors(self.device_id, ids, colors)
+        except OSError as exc:
+            # um id recusado derruba o lote inteiro: manda zona por zona para as outras continuarem acendendo
+            if not getattr(self, "_warned", False):
+                log.warning("%s: %s; enviando por zona", self.name, exc)
+                self._warned = True
+            for zi, zids in enumerate(self.zone_ids):
+                cs = frame.get(zi) or []
+                n = min(len(zids), len(cs))
+                try:
+                    self.session.set_colors(self.device_id, zids[:n], cs[:n])
+                except OSError:
+                    pass
 
 
 _session: ICueSession | None = None

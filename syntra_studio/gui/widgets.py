@@ -1022,14 +1022,29 @@ class KeyMap(QWidget, ThemedWidget):
         w = self.width() if w is None else w
         return max(self.MIN_CELL, min(self.MAX_CELL, (w - 2) / cols))
 
+    # -- desenho físico (teclas com largura real: Enter alto, Espaço largo...) --------------------
+    def _units(self) -> tuple[float, float] | None:
+        g = [x for x in (self.zone.geometry or []) if x]
+        return (max(x + w for x, _y, w, _h in g), max(y + h for _x, y, _w, h in g)) if g else None
+
+    def _unit(self, w: float | None = None) -> float:
+        uw, _uh = self._units()
+        w = self.width() if w is None else w
+        return max(12.0, min(48.0, (w - 4) / uw))
+
     def hasHeightForWidth(self) -> bool:  # noqa: N802
         return True
 
     def heightForWidth(self, w: int) -> int:  # noqa: N802
+        if self._units():
+            return int(self._units()[1] * self._unit(w)) + 4
         rows, _cols = self._dims()
         return int(rows * self._cell(w)) + 4
 
     def sizeHint(self) -> QSize:  # noqa: N802
+        if self._units():
+            uw, uh = self._units()
+            return QSize(int(uw * 48) + 4, int(uh * 48) + 4)
         rows, cols = self._dims()
         return QSize(int(cols * self.MAX_CELL) + 2, int(rows * self.MAX_CELL) + 4)
 
@@ -1038,6 +1053,15 @@ class KeyMap(QWidget, ThemedWidget):
         return QSize(int(cols * self.MIN_CELL) + 2, int(rows * self.MIN_CELL) + 4)
 
     def _cells(self):
+        if self._units():
+            uw, _uh = self._units()
+            u = self._unit()
+            x0 = (self.width() - uw * u) / 2
+            for i, g in enumerate(self.zone.geometry):
+                if g:
+                    x, y, w, h = g
+                    yield i, QRectF(x0 + x * u + 2, 2 + y * u + 2, w * u - 4, h * u - 4)
+            return
         rows, cols = self._dims()
         s = self._cell()
         x0 = (self.width() - cols * s) / 2  # centralizado: o teclado não estica
@@ -1050,7 +1074,7 @@ class KeyMap(QWidget, ThemedWidget):
         g = QPainter(self)
         g.setRenderHint(QPainter.Antialiasing)
         labels = self.zone.labels
-        s = self._cell()
+        s = self._unit() if self._units() else self._cell()
         f = QFont(self.font())
         f.setPixelSize(max(7, int(s * 0.25)))
         g.setFont(f)

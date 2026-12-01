@@ -118,7 +118,7 @@ class Manager:
             if ctrls:
                 log.info("OpenRGB: %s", [c.name for c in ctrls])
         self.devices = self.build_devices(ctrls)
-        if getattr(self.config, "ucal_enabled", False):
+        if True:  # Ucal Pro: sempre procurado no USB
             from .devices import ucal
 
             kb = ucal.detect(self.config.ucal_map)  # mesmo objeto de mapa: a calibração salva direto

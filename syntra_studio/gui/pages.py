@@ -279,6 +279,38 @@ class AllPage(QWidget):
 class ZoneRow(QFrame):
     """Uma saída do dispositivo (ex.: canal da Nollie): nome, tipo, LEDs, efeito próprio."""
 
+    MIME = "application/x-syntra-zone"
+
+    def _start_drag(self, _ev) -> None:
+        from PySide6.QtCore import QMimeData
+        from PySide6.QtGui import QDrag
+        md = QMimeData()
+        md.setData(self.MIME, f"{self.device.id}|{self.zi}".encode())
+        drag = QDrag(self)
+        drag.setMimeData(md)
+        drag.setPixmap(self.grab().scaledToWidth(min(self.width(), 480)))
+        drag.exec(Qt.DropAction.MoveAction)
+
+    def _src(self, ev):
+        if not ev.mimeData().hasFormat(self.MIME):
+            return None
+        dev, zi = bytes(ev.mimeData().data(self.MIME)).decode().rsplit("|", 1)
+        return int(zi) if dev == self.device.id else None
+
+    def dragEnterEvent(self, ev) -> None:  # noqa: N802
+        if self._src(ev) is not None:
+            ev.acceptProposedAction()
+
+    def dropEvent(self, ev) -> None:  # noqa: N802
+        src = self._src(ev)
+        if src is None or src == self.zi:
+            return
+        ev.acceptProposedAction()
+        step = 1 if self.zi > src else -1
+        for i in range(src, self.zi - step, step):  # desloca a peça até o lugar onde foi solta
+            self.win.manager.move_zone(self.device, i, i + step)
+        QTimer.singleShot(0, lambda: self.win.move_zone(self.device, self.zi - step, self.zi))
+
     def __init__(self, page: "DevicePage", zi: int, first: bool) -> None:
         super().__init__()
         self.setObjectName("row")
@@ -294,6 +326,13 @@ class ZoneRow(QFrame):
         lay.setSpacing(8)
         top = QHBoxLayout()
         top.setSpacing(10)
+        if hasattr(d, "move_zone") and len(d.zones) > 1:  # alça para arrastar a saída para outra posição
+            grip = label("⠿", "channel")
+            grip.setToolTip("Arraste para mudar a ordem")
+            grip.setCursor(Qt.CursorShape.OpenHandCursor)
+            grip.mousePressEvent = self._start_drag
+            top.addWidget(grip)
+            self.setAcceptDrops(True)
         num = label(str(zi + 1), "channel")
         num.setFixedWidth(18)
         num.setToolTip(f"Saída {zi + 1} ({zone.name})")
@@ -878,13 +917,6 @@ class SettingsPage(QWidget):
         self._icue_bridge.done.connect(self._icue_downloaded)
         self._icue_note()
 
-        sl.addWidget(label("Redragon Ucal Pro (experimental): controla o teclado direto por USB com os comandos "
-                           "capturados do software da Redragon, sem o OpenRGB. Feche o software da Redragon antes. "
-                           "Depois de ligar, calibre as teclas na página do teclado.", "small", wrap=True))
-        ucal = ToggleSwitch("Controlar o Redragon Ucal Pro (experimental)", cfg.ucal_enabled)
-        ucal.toggled.connect(lambda on: (setattr(win.manager.config, "ucal_enabled", on), win._save_timer.start(),
-                                         win.scan(rescan=True)))
-        sl.addWidget(ucal)
         lay.addWidget(s)
 
         s, sl = section("Atualizações")

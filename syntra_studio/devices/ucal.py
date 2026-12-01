@@ -71,26 +71,61 @@ def build_individual(t: dict[str, bytes], base: bytes, slots: dict[int, RGB]) ->
 
 # --------------------------------------------------------------- layout físico
 # Disposição 75% do Ucal Pro (fileira F, números, letras, navegação à direita, setas). O knob não tem LED.
-ROWS = [
-    ["Escape", "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12", "Delete", ""],
-    ["`", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "-", "=", "Backspace", "Home"],
-    ["Tab", "Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P", "[", "]", "\\", "Page Up"],
-    ["Caps Lock", "A", "S", "D", "F", "G", "H", "J", "K", "L", ";", "'", "Enter", "", "Page Down"],
-    ["Left Shift", "Z", "X", "C", "V", "B", "N", "M", ",", ".", "/", "Right Shift", "", "Up Arrow", "End"],
-    ["Left Control", "Left Windows", "Left Alt", "", "", "", "Space", "", "", "Right Alt", "Fn", "Right Control",
-     "Left Arrow", "Down Arrow", "Right Arrow"],
+def _row(y, start, keys):
+    """keys: nome ou (nome, largura[, altura]) ou ("+", espaço)."""
+    out, x = [], start
+    for k in keys:
+        name, w, h = (k, 1, 1) if isinstance(k, str) else (k + (1,))[:3] if len(k) == 2 else k
+        if name != "+":
+            out.append((name, x, y, w, h))
+        x += w
+    return out
+
+
+# ABNT2 75% do Ucal Pro (82 LEDs; o knob não tem LED), em unidades de tecla.
+GEOMETRY = [
+    _row(0, 0, ["Escape", ("+", .25), "F1", "F2", "F3", "F4", ("+", .25), "F5", "F6", "F7", "F8", ("+", .25),
+                "F9", "F10", "F11", "F12"]),
+    _row(1.25, 0, ["'", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "-", "=", ("Backspace", 2),
+                   ("+", .25), "Delete"]),
+    _row(2.25, 0, [("Tab", 1.5), "Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P", "´", "[",
+                   ("+", .25), ("Enter", 1.25, 2), ("+", .25), "Page Up"]),
+    _row(3.25, 0, [("Caps Lock", 1.75), "A", "S", "D", "F", "G", "H", "J", "K", "L", "Ç", "~", "]",
+                   ("+", 1.5), "Page Down"]),
+    _row(4.25, 0, [("Left Shift", 1.25), "\\", "Z", "X", "C", "V", "B", "N", "M", ",", ".", ";",
+                   ("/", 1.75), "Up Arrow", "End"]),
+    _row(5.25, 0, [("Left Control", 1.25), ("Left Windows", 1.25), ("Left Alt", 1.25), ("Space", 6.25),
+                   "Right Alt", "Fn", "Right Control", ("+", .25), "Left Arrow", "Down Arrow", "Right Arrow"]),
 ]
+ROWS = [[k[0] for k in r] for r in GEOMETRY]
 SHORT = {"Escape": "Esc", "Delete": "Del", "Backspace": "Bksp", "Page Up": "PgUp", "Page Down": "PgDn",
          "Caps Lock": "Caps", "Left Shift": "Shift", "Right Shift": "Shift", "Left Control": "Ctrl",
          "Right Control": "Ctrl", "Left Windows": "Win", "Left Alt": "Alt", "Right Alt": "Alt", "Up Arrow": "↑",
          "Down Arrow": "↓", "Left Arrow": "←", "Right Arrow": "→"}
 
 
+SHORT.update({"Fn": "Fn", "Space": ""})
+# os 82 slots que acendem na captura, em ordem; ligados às teclas na ordem do desenho até calibrar
+ACTIVE_SLOTS = [0, 1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 24, 25, 26, 27, 28,
+                30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 42, 43, 44, 45, 46, 48, 49, 50, 51, 52, 53, 54, 55, 56,
+                57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 72, 73, 74, 75, 76, 78, 79, 81, 82, 83, 88, 89,
+                91, 92, 93, 94, 95]
+
+
 def layout_zone() -> Zone:
-    cols = len(ROWS[0])
-    keys = [k for row in ROWS for k in row]
+    cols = max(len(r) for r in GEOMETRY)
+    keys, geo = [], []
+    for r in GEOMETRY:
+        for i in range(cols):
+            k = r[i] if i < len(r) else None
+            keys.append(k[0] if k else "")
+            geo.append(tuple(k[1:]) if k else None)
     labels = [SHORT.get(k, k) for k in keys]
-    return Zone("Teclado", len(ROWS) * cols, (len(ROWS), cols), labels, keys)
+    return Zone("Teclado", len(keys), (len(GEOMETRY), cols), labels, keys, geo)
+
+
+def default_mapping() -> dict[str, int]:
+    return dict(zip([k for r in ROWS for k in r], ACTIVE_SLOTS))
 
 
 # ------------------------------------------------------------------- aparelho
@@ -171,10 +206,12 @@ class UcalProDevice(Device):
             self._last = None
 
     def slots_for(self, colors: list[RGB]) -> dict[int, RGB]:
-        """Cor de cada slot calibrado; teclas sem calibração não recebem nada."""
+        """Cor de cada slot: a calibração da pessoa vale; o resto usa o mapa provisório."""
+        used = set(self.mapping.values())
+        prov = {k: n for k, n in default_mapping().items() if n not in used}
         out = {}
         for i, key in enumerate(self._zone.keys):
-            n = self.mapping.get(key)
+            n = self.mapping.get(key, prov.get(key))
             if n is not None and i < len(colors):
                 out[n] = colors[i]
         return out
