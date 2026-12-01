@@ -854,7 +854,8 @@ class SettingsPage(QWidget):
                 text = "Falta baixar o iCUE SDK."
             else:
                 n = sum(1 for d in self.win.devices if getattr(d, "kind", "") == "icue")
-                text = (f"{n} aparelho(s) Corsair pelo iCUE." if n else
+                text = (f"{n} aparelho(s) pelo iCUE. Se faltar algum aparelho Corsair, reabra o Syntra: ao abrir, "
+                        "o OpenRGB deixa os aparelhos Corsair para o iCUE." if n else
                         "Nenhum aparelho pelo iCUE ainda: abra o iCUE, ligue \"Habilitar SDK\" nas configurações "
                         "dele e clique em Procurar dispositivos.")
         self.icue_state.setText(text)
@@ -881,6 +882,8 @@ class SettingsPage(QWidget):
             return
         self.win.scan(rescan=True)
         self._icue_note()
+        self.win.toast("Reabra o Syntra para o OpenRGB " + ("soltar" if on else "voltar a usar") +
+                       " os aparelhos Corsair")
 
     def _icue_downloaded(self, err) -> None:
         if err is not None:

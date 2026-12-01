@@ -252,8 +252,13 @@ def find_library() -> Path | None:
     return next((c for c in candidates if c.is_file()), None)
 
 
-def write_openrgb_settings(config_dir: Path, disabled_detectors: list[str], extra: dict | None = None) -> None:
-    """Ajusta o OpenRGB.json do núcleo embutido (detectores desligados etc.)."""
+def write_openrgb_settings(config_dir: Path, disabled_detectors: list[str], extra: dict | None = None,
+                           corsair_off: bool = False) -> None:
+    """Ajusta o OpenRGB.json do núcleo embutido (detectores desligados etc.).
+
+    ``corsair_off``: com os aparelhos Corsair pelo iCUE, o OpenRGB não pode abri-los (o iCUE perde o acesso).
+    O núcleo escreve todos os detectores no arquivo na primeira execução; vale a partir da próxima abertura.
+    """
     config_dir.mkdir(parents=True, exist_ok=True)
     path = config_dir / "OpenRGB.json"
     try:
@@ -263,6 +268,9 @@ def write_openrgb_settings(config_dir: Path, disabled_detectors: list[str], extr
     detectors = settings.setdefault("Detectors", {}).setdefault("detectors", {})
     for name in DETECTOR_BY_USB.values():
         detectors[name] = name not in disabled_detectors
+    for name in list(detectors):
+        if "corsair" in name.lower():
+            detectors[name] = not corsair_off
     for key, value in (extra or {}).items():
         settings[key] = value
     path.write_text(json.dumps(settings, indent=4), encoding="utf-8")

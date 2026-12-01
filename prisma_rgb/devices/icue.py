@@ -122,8 +122,11 @@ class ICueSession:
         if self.dll.CorsairGetDevices(ctypes.byref(flt), 64, arr, ctypes.byref(n)) != 0:
             return []
         out = []
+        log.info("iCUE SDK informou: %s", [(i.model.decode("utf-8", "ignore"), hex(i.type), i.ledCount)
+                                            for i in arr[: n.value]])
         for info in arr[: n.value]:
-            if info.ledCount <= 0:
+            # placa-mãe e placa de vídeo ficam com o OpenRGB (no iCUE são plugins de terceiros: viraria duplicata)
+            if info.ledCount <= 0 or info.type in (0x200, 0x400):
                 continue
             pos = (_LedPosition * max(1, info.ledCount))()
             m = ctypes.c_int(0)

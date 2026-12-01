@@ -96,7 +96,8 @@ class Manager:
             config_path = getattr(self.openrgb, "config_dir", None)
             if config_path is not None:
                 # Todos os detectores ligados (versões antigas desligavam Razer e Nollie)
-                openrgb.write_openrgb_settings(Path(config_path), [])
+                openrgb.write_openrgb_settings(Path(config_path), [],
+                                               corsair_off=bool(getattr(self.config, "icue_enabled", False)))
             self.openrgb.start()
             self.openrgb_error = ""
 
