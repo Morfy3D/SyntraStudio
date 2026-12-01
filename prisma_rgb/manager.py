@@ -139,6 +139,8 @@ class Manager:
                     dev.resize_zones({i: n for i, n in enumerate(saved) if i < len(ctrl.zones)})
                 except Exception as exc:
                     log.warning("não foi possível restaurar zonas de %s: %s", dev.name, exc)
+            # diagnóstico: saídas e quantos LEDs cada uma tem (0 LEDs = a cor não vai a lugar nenhum)
+            log.info("%s: %s", dev.name, ", ".join(f"{z.name}={z.led_count}" for z in dev.zones) or "sem zonas")
             result.append(dev)
         return result
 

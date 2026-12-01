@@ -214,3 +214,14 @@ def test_real_embedded_core_with_debug_devices(tmp_path):
     assert any(m for _n, _c, m in r["zones"]) and r["esc"], r  # teclado em matriz com nomes das teclas
     assert r["resized"] == 12, r  # zona ARGB redimensionada pelo núcleo
     print(r)
+
+
+def test_display_name_falls_back_when_driver_has_no_name():
+    from types import SimpleNamespace
+
+    from prisma_rgb.devices.openrgb import display_name
+
+    c = SimpleNamespace(name="", description="", vendor="Gigabyte", type=0)
+    assert display_name(c).startswith("Gigabyte ") and display_name(c) != "Gigabyte "
+    assert display_name(SimpleNamespace(name="  ", description="Z390 AORUS", vendor="", type=0)) == "Z390 AORUS"
+    assert display_name(SimpleNamespace(name="", description="", vendor="", type=999))

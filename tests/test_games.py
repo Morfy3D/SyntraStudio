@@ -227,3 +227,23 @@ def test_chroma_server_handshake_and_frame():
         assert out[0][0] == RGB(0, 255, 0) and svc.snapshot().chroma_app == "Jogo de Teste"
     finally:
         svc.stop()
+
+
+def test_usb_scan_groups_and_marks_supported():
+    from prisma_rgb import usbscan
+
+    entries = [{"FriendlyName": "Dispositivo de entrada USB", "InstanceId": r"USB\VID_258A&PID_0049\5&1"},
+               {"FriendlyName": "Redragon Ucal Pro", "InstanceId": r"HID\VID_258A&PID_0049&MI_00\7&2"},
+               {"FriendlyName": "Hub USB raiz (USB 3.0)", "InstanceId": r"USB\ROOT_HUB30\VID_8086&PID_A36D"},
+               {"FriendlyName": "Razer BlackWidow V3", "InstanceId": r"USB\VID_1532&PID_024E\6&3"}]
+    out = usbscan.group(entries, [r"HID: \\?\hid#vid_1532&pid_024e&mi_00#8&abc"])
+    assert [(d["name"], d["supported"]) for d in out] == [("Redragon Ucal Pro", False), ("Razer BlackWidow V3", True)]
+    assert "258A:0049" in usbscan.as_text(out)
+
+
+def test_conflicting_apps_detected():
+    from prisma_rgb import conflicts
+
+    found = conflicts.running({"icue.exe", "explorer.exe", "corsair.service.exe"})
+    assert found == [("iCUE", ["icue.exe", "corsair.service.exe"])]
+    assert conflicts.running({"explorer.exe"}) == []

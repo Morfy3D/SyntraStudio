@@ -383,13 +383,22 @@ class _NullTransport:
         pass
 
 
+def display_name(ctrl: ORGBController) -> str:
+    """Nome para mostrar; alguns drivers (ex.: placas Gigabyte) às vezes não informam o nome."""
+    for text in (ctrl.name, ctrl.description):
+        if text and text.strip():
+            return text.strip()
+    kind = DEVICE_TYPES[ctrl.type] if 0 <= ctrl.type < len(DEVICE_TYPES) else DEVICE_TYPES[-1]
+    return f"{ctrl.vendor.strip()} {kind}".strip() if ctrl.vendor and ctrl.vendor.strip() else kind
+
+
 class OpenRGBDevice(Device):
     """Um dispositivo controlado pelo núcleo do OpenRGB embutido."""
 
     kind = "openrgb"
 
     def __init__(self, client, ctrl: ORGBController) -> None:
-        super().__init__(_NullTransport(), ctrl.name, ctrl.serial)
+        super().__init__(_NullTransport(), display_name(ctrl), ctrl.serial)
         self.client = client
         self.ctrl = ctrl
         self._direct = False

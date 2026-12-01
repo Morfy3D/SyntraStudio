@@ -5,10 +5,11 @@ from __future__ import annotations
 import time
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import QSize, Qt, QTimer
+from PySide6.QtCore import QObject, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import (
-    QDialog, QFrame, QGridLayout, QHBoxLayout, QLineEdit, QMenu, QMessageBox, QScrollArea, QSizePolicy, QSpinBox,
+    QApplication, QDialog, QFrame, QGridLayout, QHBoxLayout, QLineEdit, QMenu, QMessageBox, QScrollArea, QSizePolicy,
+    QSpinBox,
     QVBoxLayout, QWidget,
 )
 
@@ -472,6 +473,12 @@ class DevicePage(QWidget):
             self._controlled.append(ks)
 
         self.zone_rows: list[ZoneRow] = []
+        empty = [d.zones[zi].name for zi, _lo, _hi in d.resizable_zones() if zi < len(d.zones) and not d.zones[zi].led_count]
+        if empty:  # a cor não chega a lugar nenhum até a pessoa informar os LEDs
+            warn = label(f"⚠ {len(empty)} saída(s) com 0 LEDs ({', '.join(empty[:4])}{'…' if len(empty) > 4 else ''}). "
+                         "Este dispositivo não informa sozinho quantos LEDs há em cada saída: preencha o número de LEDs "
+                         "em Saídas, logo abaixo, senão a luz não muda.", "error", wrap=True)
+            lay.insertWidget(1, warn)
         if len(d.zones) > 1 or d.resizable_zones():
             zs, zl = section("Saídas", "Dê nome e tipo a cada saída (fan, bomba, fita…). Cada uma pode seguir o dispositivo ou ter efeito próprio.")
             for zi in range(len(d.zones)):
@@ -680,6 +687,12 @@ class ProfilesPage(QWidget):
 
 
 # ================================================================== Ajustes
+class _Bridge(QObject):
+    """Leva o resultado de uma thread de volta para a interface."""
+
+    done = Signal(object)
+
+
 class SettingsPage(QWidget):
     def __init__(self, win: "MainWindow") -> None:
         super().__init__()
@@ -757,6 +770,27 @@ class SettingsPage(QWidget):
         row.addWidget(logs)
         row.addStretch()
         sl.addLayout(row)
+        sl.addWidget(label("Algum aparelho não apareceu? Busque todos os aparelhos USB do computador para ver quais o "
+                           "Syntra Studio controla. Os sem suporte vêm com o ID (VID:PID): copie a lista para pedir.",
+                           "small", wrap=True))
+        row = QHBoxLayout()
+        self.usb_btn = button("Buscar todos os aparelhos USB")
+        self.usb_btn.clicked.connect(self._scan_usb)
+        row.addWidget(self.usb_btn)
+        self.usb_copy = button("Copiar lista", "quiet")
+        self.usb_copy.clicked.connect(lambda: QApplication.clipboard().setText(self._usb_text) or
+                                      win.toast("Lista copiada"))
+        self.usb_copy.setVisible(False)
+        row.addWidget(self.usb_copy)
+        row.addStretch()
+        sl.addLayout(row)
+        self.usb_list = label("", "small", wrap=True)
+        self.usb_list.setTextFormat(Qt.RichText)
+        self.usb_list.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        sl.addWidget(self.usb_list)
+        self._usb_text = ""
+        self._usb_bridge = _Bridge()
+        self._usb_bridge.done.connect(self._usb_done)
         lay.addWidget(s)
 
         version = getattr(win.manager.openrgb, "version", None)
@@ -792,4 +826,39 @@ class SettingsPage(QWidget):
 
     def tick(self) -> None:
         pass
+
+    def _scan_usb(self) -> None:
+        import threading
+
+        from .. import usbscan
+
+        self.usb_btn.setEnabled(False)
+        self.usb_btn.setText("Buscando…")
+        locs = [getattr(getattr(d, "ctrl", None), "location", "") or "" for d in self.win.devices]
+
+        def job():
+            try:
+                self._usb_bridge.done.emit(usbscan.scan(locs))
+            except Exception as exc:
+                self._usb_bridge.done.emit(exc)
+
+        threading.Thread(target=job, name="busca-usb", daemon=True).start()
+
+    def _usb_done(self, result) -> None:
+        from html import escape
+
+        from .. import usbscan
+
+        self.usb_btn.setEnabled(True)
+        self.usb_btn.setText("Buscar de novo")
+        if isinstance(result, Exception):
+            self.usb_list.setText(f"Não foi possível listar os aparelhos: {escape(str(result))}")
+            return
+        p = self.win.palette
+        lines = [f"<span style='color:{p.ok if d['supported'] else p.warn}'>{'●' if d['supported'] else '○'}</span> "
+                 f"{escape(d['name'])} <span style='color:{p.muted}'>[{d['vid']}:{d['pid']}]"
+                 f"{' — reconhecido' if d['supported'] else ' — sem suporte'}</span>" for d in result]
+        self.usb_list.setText("<br>".join(lines) or "Nenhum aparelho USB encontrado.")
+        self._usb_text = usbscan.as_text(result)
+        self.usb_copy.setVisible(bool(result))
 

@@ -125,3 +125,35 @@ def test_identify_spins_to_100_then_returns_to_board():
         time.sleep(0.02)
     svc.stop()
     assert "c/2" in fake.defaults  # estava em automático: voltou para a placa
+
+
+def test_service_survives_a_failed_read():
+    class Flaky:
+        def __init__(self):
+            self.calls, self.defaults = 0, []
+
+        def read(self):
+            self.calls += 1
+            if self.calls <= 2:
+                raise TypeError("'PropertyObject' object is not iterable")
+            return [fan("c/2", "System Fan #1")], [Temp("t/cpu", "CPU", "placa", 50.0)]
+
+        def set_percent(self, cid, v):
+            pass
+
+        def set_default(self, cid):
+            self.defaults.append(cid)
+
+        def close(self):
+            pass
+
+    fake = Flaky()
+    svc = FanService(Config(), backend_factory=lambda: fake, interval=0.02)
+    svc.start()
+    try:
+        t0 = time.monotonic()
+        while not svc.snapshot().available and time.monotonic() - t0 < 3:
+            time.sleep(0.02)
+        assert svc.snapshot().available and fake.calls > 2  # duas falhas e o controle continuou
+    finally:
+        svc.stop()

@@ -125,6 +125,52 @@ class NavItem(QPushButton):
         self.setAccessibleName(text)
 
 
+class ConflictBar(QFrame):
+    """Faixa no topo quando iCUE, Synapse e afins estão abertos (eles brigam pelo controle do RGB)."""
+
+    def __init__(self, win: "MainWindow") -> None:
+        super().__init__()
+        self.win = win
+        self.setObjectName("conflict")
+        self.lay = QHBoxLayout(self)
+        self.lay.setContentsMargins(24, 10, 24, 10)
+        self.lay.setSpacing(10)
+        self.text = label("", None, wrap=True)
+        self.lay.addWidget(self.text, 1)
+        self.buttons: list[QPushButton] = []
+        self.found: list = []
+        self.hide()
+
+    def update_found(self, found: list) -> None:
+        if [n for n, _ in found] == [n for n, _ in self.found]:
+            return
+        self.found = found
+        for b in self.buttons:
+            b.deleteLater()
+        self.buttons = []
+        if not found:
+            self.hide()
+            return
+        names = ", ".join(n for n, _ in found)
+        self.text.setText(f"⚠ {names} está aberto e pode estar controlando a luz dos seus dispositivos "
+                          "no lugar do Syntra Studio.")
+        for name, exes in found:
+            b = button(f"Fechar {name}", "primary")
+            b.clicked.connect(lambda _=False, n=name, e=exes: self._close(n, e))
+            self.lay.addWidget(b)
+            self.buttons.append(b)
+        self.show()
+
+    def _close(self, name: str, exes: list[str]) -> None:
+        from .. import conflicts
+
+        ok, msg = conflicts.close(exes)
+        self.win.toast(f"{name} fechado. Procurando os dispositivos de novo…" if ok else msg, "info" if ok else "error")
+        if ok:
+            self.win.scan(rescan=True)
+        self.win._watch_conflicts(force=True)
+
+
 class NotificationsPanel(QFrame):
     """Painel do sino: atualização disponível ou "tudo em dia"."""
 
@@ -213,8 +259,14 @@ class MainWindow(QMainWindow):
         glow.setStyleSheet("background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #5FE1FF, stop:1 #B14DFF);")
         body.addWidget(self._build_sidebar())
         body.addWidget(glow)
+        right = QVBoxLayout()
+        right.setContentsMargins(0, 0, 0, 0)
+        right.setSpacing(0)
+        self.conflict_bar = ConflictBar(self)
+        right.addWidget(self.conflict_bar)
         self.stack = QStackedWidget()
-        body.addWidget(self.stack, 1)
+        right.addWidget(self.stack, 1)
+        body.addLayout(right, 1)
         rl.addLayout(body, 1)
         self.toast_box = Toast(self.root)
 
@@ -835,10 +887,24 @@ class MainWindow(QMainWindow):
             self.scan()
         self._update_status()
         self._watch_games()
+        self._watch_conflicts()
         if self.stack.currentWidget() is self.settings_page:
             self.settings_page.refresh()
         elif self.stack.currentWidget() is self.games_page:
             self.games_page.refresh()
+
+    def _watch_conflicts(self, force: bool = False) -> None:
+        """A cada 3 s, vê se iCUE, Synapse e afins estão abertos."""
+        self._conflict_tick = getattr(self, "_conflict_tick", 0) + 1
+        if not force and self._conflict_tick % 3:
+            return
+        from .. import conflicts
+        from ..games import running_processes
+
+        try:
+            self.conflict_bar.update_found(conflicts.running(running_processes()))
+        except Exception as exc:
+            log.debug("verificação de programas em conflito falhou: %s", exc)
 
     def _watch_games(self) -> None:
         """Jogo que acabou de abrir e tem um perfil vinculado: aplica o perfil."""

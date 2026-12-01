@@ -166,6 +166,7 @@ QPushButton#chip:focus {{ border: 2px solid {p.accent}; padding: 4px 11px; }}
 QPushButton#square {{ background: {p.surface}; border: 1px solid {p.tint(.65, p.line)}; border-radius: 10px; padding: 0; font-size: 18px; color: {p.text}; }}
 QPushButton#square:hover {{ border: 1px solid {p.accent}; }}
 QPushButton#square:disabled {{ color: {p.faint}; }}
+QFrame#conflict {{ background: {p.tint(.16, p.warn)}; border-bottom: 1px solid {p.tint(.5, p.warn)}; }}
 QPushButton#nav, QPushButton#navHero {{ border-radius: 12px; padding: 0; text-align: left; }}
 QPushButton#nav {{ background: {p.surface}; border: 1px solid {p.line}; }}
 QPushButton#nav:hover {{ background: {p.raised}; border: 1px solid {p.tint(.6)}; }}

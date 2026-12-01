@@ -36,6 +36,7 @@ PRESET_NAMES = [("silent", "Silenciosa"), ("balanced", "Equilibrada"), ("perform
                 ("max", "Máxima"), ("custom", "Personalizada")]
 DEFAULT_FAILSAFE = 85.0
 MAX_STEP_DOWN = 4.0  # %/s ao descer (subir é imediato): evita sobe-e-desce
+MAX_READ_MISSES = 5  # leituras seguidas com erro antes de devolver as fans para a placa
 
 
 # ============================================================== dados
@@ -182,13 +183,24 @@ class LhmBackend:
         self.computer.Open()
         self._controls = {}
 
+    @staticmethod
+    def _items(coll) -> list:
+        """Lista de uma coleção .NET; às vezes o pythonnet devolve a propriedade em vez da lista."""
+        try:
+            return list(coll)
+        except TypeError:
+            try:
+                return [coll[i] for i in range(int(coll.Count))]
+            except Exception:
+                return []
+
     def _all(self):
-        stack = list(self.computer.Hardware)
+        stack = self._items(self.computer.Hardware)
         while stack:
             hw = stack.pop(0)
             hw.Update()
             yield hw
-            stack[0:0] = list(hw.SubHardware)
+            stack[0:0] = self._items(hw.SubHardware)
 
     def read(self) -> tuple[list[FanChannel], list[Temp]]:
         st = self.SensorType
@@ -284,11 +296,21 @@ class FanService:
             return
         last = time.monotonic()
         first = True
+        misses = 0
         try:
             while not self._stop.is_set():
                 now = time.monotonic()
                 dt, last = now - last, now
-                fans, temps = backend.read()
+                try:
+                    fans, temps = backend.read()
+                    misses = 0
+                except Exception as exc:  # leitura falhou uma vez: tenta de novo em vez de derrubar o controle
+                    misses += 1
+                    log.warning("leitura das fans falhou (%d/%d): %s", misses, MAX_READ_MISSES, exc)
+                    if misses >= MAX_READ_MISSES:
+                        raise
+                    self._stop.wait(self.interval)
+                    continue
                 if first:
                     first = False
                     log.info("fans: %s (administrador: %s)", [f.name for f in fans] or "nenhuma", admin)
