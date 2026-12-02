@@ -91,6 +91,15 @@ def test_keymap_layout_validation_requires_matching_physical_anchors():
         validate_ucal_keymap_layout(bytes(bad), mapping)
 
 
+def test_store_persists_empty_macro_draft_before_events_are_added(tmp_path: Path):
+    store = UcalMacroStore(tmp_path / "macros.json")
+    draft = [MacroDefinition("Novo macro", "once", [])]
+    store.save(draft)
+    assert store.load() == draft
+    with pytest.raises(ValueError, match="ao menos um evento"):
+        build_macro_blob(draft)
+
+
 def test_store_roundtrip_and_backup_is_preserved(tmp_path: Path):
     store = UcalMacroStore(tmp_path / "macros.json")
     macros = [MacroDefinition("Login", "once", [MacroStep("key", 4, False, 10, "A down")])]
