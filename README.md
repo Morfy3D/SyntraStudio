@@ -31,7 +31,7 @@ O OpenRGB não precisa estar instalado, aberto ou executando como servidor separ
 
 O foco de distribuição e suporte do projeto é **Windows 10 e Windows 11 (64 bits)**. A presença de caminhos internos para outros sistemas não significa que exista um fluxo oficial de build, instalação ou suporte para eles.
 
-> **Versão do código:** `0.8.6` (`syntra_studio/__init__.py` e `pyproject.toml`).
+> **Versão do código:** `0.8.7` (`syntra_studio/__init__.py` e `pyproject.toml`).
 
 ## Funcionalidades
 
@@ -158,25 +158,33 @@ A integração Isengard é independente dos dispositivos RGB e aparece como um d
 
 A integração ROUND5 é uma página nativa em PySide6 para o LCD do water cooler. Ela só aparece na navegação depois que o Syntra encontra o controlador serial USB e confirma o modelo exato pela resposta de identificação do próprio display (`TXW818-ST7701S-4.0inch`).
 
-- Identificação serial pela família VID/PID `33C3:7788` e `33C3:7791–7810`, seguida da consulta de identidade do painel (comando `0x06`). Um adaptador USB genérico ou outro LCD com o mesmo VID/PID não é suficiente para habilitar a página.
+- Identificação serial pela família VID/PID `33C3:7788` e `33C3:7791–7810`, seguida da consulta de identidade do painel (comando `0x06`).
 - Comunicação serial 2.000.000 baud, 8N1, usando o enquadramento binário e checksum do R5ync.
-- Biblioteca local de imagens, GIFs e vídeos; os arquivos importados são copiados para a pasta de configuração do Syntra.
-- Prévia, rotação, brilho do display e envio em tempo real de quadros JPEG, limitados pela resolução, firmware e perfil identificados no controlador.
-- Para o perfil especial de 4" com firmware 3.1, o limite conservador é 30 KiB por quadro e 25 FPS. Outros firmwares usam os limites gerais do perfil R5ync.
-- Monitoramento opcional de temperatura, RPM da bomba e RPM das ventoinhas reaproveitando o único `FanService` do Syntra.
+- Biblioteca local de imagens, GIFs e vídeos, com arquivos copiados para a pasta de configuração do Syntra.
+- Perfis de transmissão equivalentes aos do R5ync: desempenho, equilibrado e qualidade, aplicados conforme modelo, firmware e região retornada pelo painel.
+- O intervalo de envio também considera o tamanho real do JPEG e a capacidade física da serial 2 Mbps; selecionar 60 FPS define um teto de perfil, não uma promessa de 60 FPS com qualquer imagem.
+- Compressão JPEG adaptativa com poucas tentativas por quadro, sem `flush()` síncrono a cada imagem; quadros atrasados são limitados pela cadência efetivamente possível.
+- Prévia, rotação automática/manualmente ajustável, brilho do LCD, envio em tempo real e reprodução em loop de GIF/MP4.
+- Editor visual **Personalizar** com canvas na resolução do LCD, widgets arrastáveis de temperatura CPU/GPU e RPM de bomba/fans, texto livre, cor, tamanho, posições persistidas e envio de um layout independente de imagem.
+- Layout personalizado pode ser sobreposto à imagem/GIF/vídeo ou enviado sozinho. Sensores são lidos pelo `FanService` existente.
 - O serviço ROUND5 é independente do Isengard e não assume controle de PWM, bomba ou ARGB pelo protocolo do LCD. O controle térmico continua no painel Fans e o RGB continua nas integrações de dispositivos/controladores.
 
-A reprodução de vídeo usa o mecanismo multimídia do Windows (Qt Multimedia). Os formatos disponíveis dependem dos codecs instalados; MP4 com H.264 é a opção mais compatível. A validação final de transmissão depende do cooler físico conectado.
+A reprodução de vídeo usa Qt Multimedia e depende dos codecs disponíveis; MP4/H.264 é a opção mais compatível. O teste automatizado cobre montagem dos quadros, perfis regionais, orientação, compressão, fila de transmissão e editor visual. A validação final de taxa de quadros e orientação continua dependente do cooler físico conectado.
 
 ### Correções de mídia ROUND5 (0.8.6)
 
-- Mantém o modo de imagem ativo entre quadros: não envia o marcador de parada durante os intervalos de GIF/vídeo ou após uma imagem estática.
-- Reenvia o comando de atualização do LCD como keepalive, conforme o fluxo do R5ync: após 2 segundos e depois a cada 1,5 segundo.
-- MP4 e demais vídeos configurados repetem continuamente; GIFs com contagem finita são reiniciados enquanto a transmissão estiver ativa.
-- Pausar mantém o último quadro no display; Parar encerra a transmissão e limpa o quadro enfileirado.
-- Prévia redimensionada a partir de um quadro-fonte imutável, com política de tamanho independente do pixmap, evitando crescimento cumulativo.
-- Quadros recebidos do decodificador de vídeo são copiados antes do processamento; a fila de envio respeita o máximo de FPS do firmware sem descartar silenciosamente o último quadro pendente.
-- Recupera o último quadro após reconexão USB e evita restaurar prévias antigas ao remover mídia da biblioteca.
+- Mantém o modo de imagem ativo entre quadros e usa keepalive sem apagar o display.
+- MP4 e GIF repetem continuamente; Pausar mantém o último quadro e Parar encerra a transmissão.
+- Corrige crescimento infinito da prévia por meio de uma dimensão de widget independente do pixmap.
+
+### Melhorias ROUND5 (0.8.7)
+
+- Três perfis de envio (25/30/até 60 FPS) com limites JPEG específicos de região/firmware, seguindo o `region.json` do R5ync.
+- Cadência adaptativa calculada pelo tamanho de cada quadro e a largura de banda serial 2 Mbps; remove `flush()` síncrono por quadro.
+- JPEG com qualidade adaptativa e poucas recompressões para reduzir o tempo no caminho de vídeo.
+- Rotação automática com `defaultRotate`/ângulo do painel e correção padrão para o Zephyro observado; rotação manual 0°, 90°, 180° e 270° disponível.
+- Editor visual Personalizar com sensores CPU/GPU, bomba/fans, texto livre, posição arrastável, cor, fonte, salvamento local e envio de layout puro ou sobre mídia.
+- Rotação aplicada ao quadro final composto, para manter fundo e widgets na mesma orientação.
 
 ### Perfis e experiência de uso
 

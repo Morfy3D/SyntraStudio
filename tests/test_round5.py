@@ -15,8 +15,11 @@ from syntra_studio.round5 import (
     device_profile,
     encode_live_frame,
     is_supported_device,
+    normalize_render_mode,
     parse_device_info_response,
     parse_packet,
+    resolve_display_rotation,
+    serial_frame_interval,
 )
 
 
@@ -80,10 +83,62 @@ def test_rejects_other_vendor_and_pids_outside_hongtai_range():
     assert not candidate_matches(SerialCandidate("COM15", "other", USB_VID, 0x7811))
 
 
-def test_known_four_inch_panel_uses_conservative_r5ync_frame_profile():
-    assert device_profile({"model": SUPPORTED_MODEL, "version": "3.1"}) == (30, 25)
+def test_four_inch_panel_profiles_match_r5ync_region_json():
+    base = {"model": SUPPORTED_MODEL, "version": "3.1"}
+    assert device_profile(base, "highPerformance") == (30, 25)
+    assert device_profile(base, "balanced") == (60, 30)
+    assert device_profile(base, "highQuality") == (80, 60)
+
+    for region in ("lm_v1", "lm_v6"):
+        info = {**base, "region": {"value": region}}
+        assert device_profile(info, "highPerformance") == (200, 25)
+        assert device_profile(info, "balanced") == (240, 30)
+        assert device_profile(info, "highQuality") == (260, 60)
+
+    # lm_v4 é marcado LOVIN_COOL mas não possui overrides de perfil no region.json.
+    assert device_profile({**base, "region": {"value": "lm_v4", "isLovinCoolDevice": True}},
+                          "highQuality") == (30, 25)
     assert device_profile({"model": "other", "version": "3.1"}) == (80, 60)
     assert device_profile({"model": "other", "version": "2.6"}) == (50, 30)
+
+
+def test_region_payload_profile_overrides_builtin_render_mode_limits():
+    info = {
+        "model": SUPPORTED_MODEL,
+        "version": "3.1",
+        "region": {
+            "value": "custom",
+            "balanced": {"maxSize": 42, "liveRate": 27},
+        },
+    }
+    assert device_profile(info, "balanced") == (42, 27)
+
+
+@pytest.mark.parametrize(("angle", "override", "default_rotate", "expected"), [
+    (90, "auto", None, 270),
+    (270, "auto", None, 90),
+    (0, "auto", None, 270),
+    (90, "auto", 180, 180),
+    (90, 0, None, 0),
+    (0, 90, None, 90),
+    (180, "auto", None, 180),
+])
+def test_rotation_uses_hardware_region_and_manual_overrides(angle, override, default_rotate, expected):
+    assert resolve_display_rotation(angle, override, default_rotate) == expected
+
+
+def test_render_mode_normalization_has_balanced_default():
+    assert normalize_render_mode(None) == "balanced"
+    assert normalize_render_mode("performance") == "highPerformance"
+    assert normalize_render_mode("quality") == "highQuality"
+
+
+def test_serial_frame_interval_respects_both_fps_profile_and_uart_bandwidth():
+    tiny = serial_frame_interval(100, 60)
+    large = serial_frame_interval(20_000, 60)
+    assert tiny == pytest.approx(1 / 60)
+    assert large > tiny
+    assert large == pytest.approx((20_000 * 10 / 2_000_000) * 1.15)
 
 
 def test_live_frame_uses_length_jpeg_and_checksum_for_new_firmware():
@@ -105,6 +160,7 @@ class FakeSerial:
         self.is_open = True
         self.writes = []
         self.reads = bytearray()
+        self.flush_calls = 0
 
     def reset_input_buffer(self):
         pass
@@ -114,7 +170,7 @@ class FakeSerial:
         return len(data)
 
     def flush(self):
-        pass
+        self.flush_calls += 1
 
     def read(self, size):
         if not self.reads:
@@ -185,7 +241,7 @@ def test_round5_service_only_reports_supported_panel_after_serial_identity_hands
     assert status.port == "COM12"
     assert status.model == SUPPORTED_MODEL
     assert (status.width, status.height) == (480, 480)
-    assert (status.max_frame_kb, status.live_rate) == (30, 25)
+    assert (status.max_frame_kb, status.live_rate) == (60, 30)
     service.stop()
 
 
@@ -290,3 +346,44 @@ def test_stopping_stream_clears_the_queued_frame_so_it_cannot_reappear():
     assert transport.frames == []
     assert transport.stopped == []
     assert not service._frame_pending
+
+
+
+def test_send_jpeg_does_not_flush_uart_for_every_frame():
+    created = []
+
+    def factory(**kwargs):
+        port = FakeSerial(**kwargs)
+        created.append(port)
+        return port
+
+    transport = Round5SerialTransport(serial_factory=factory)
+    transport.open("COM20")
+    before = created[0].flush_calls
+    transport.send_jpeg(b"\xff\xd8frame\xff\xd9", "3.1")
+    assert created[0].flush_calls == before
+    assert created[0].writes[-1].startswith(len(b"\xff\xd8frame\xff\xd9").to_bytes(4, "little"))
+    transport.close()
+
+
+def test_set_render_mode_updates_current_device_profile():
+    from syntra_studio.round5 import Round5Service, Round5Status
+
+    config = type("Config", (), {"round5": {"render_mode": "balanced"}})()
+    service = Round5Service(config=config)
+    service._set_status(Round5Status(
+        detected=True,
+        model=SUPPORTED_MODEL,
+        firmware="3.1",
+        region="lm_v1",
+        region_profile={"value": "lm_v1"},
+        max_frame_kb=240,
+        live_rate=30,
+    ))
+
+    assert service.set_render_mode("highQuality") == "highQuality"
+    status = service.status()
+    assert (status.max_frame_kb, status.live_rate) == (260, 60)
+    assert status.render_mode == "highQuality"
+    assert config.round5["render_mode"] == "highQuality"
+    service.stop()

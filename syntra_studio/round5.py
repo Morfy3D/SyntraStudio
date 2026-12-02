@@ -12,7 +12,7 @@ import re
 import sys
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Callable
 
 log = logging.getLogger(__name__)
@@ -38,6 +38,33 @@ DEFAULT_LIVE_RATE = 25
 MAX_FRAME_KB = 80
 MAX_LIVE_RATE = 60
 
+RENDER_MODES = {
+    "highPerformance": {"max_frame_kb": 30, "live_rate": 25},
+    "balanced": {"max_frame_kb": 60, "live_rate": 30},
+    "highQuality": {"max_frame_kb": 80, "live_rate": 60},
+}
+DEFAULT_RENDER_MODE = "balanced"
+
+# Perfis extraídos da região do controlador usada pelo R5ync 2.0.44.
+# O firmware especial de 4" aceita limites diferentes conforme região e modo.
+LOVIN_COOL_REGION_PROFILES = {
+    "": {
+        "highPerformance": (30, 25), "balanced": (60, 30), "highQuality": (80, 60),
+    },
+    "lm_v2": {
+        "highPerformance": (30, 25), "balanced": (60, 30), "highQuality": (80, 60),
+    },
+    "lm_v3": {
+        "highPerformance": (30, 25), "balanced": (60, 30), "highQuality": (80, 60),
+    },
+    "lm_v1": {
+        "highPerformance": (200, 25), "balanced": (240, 30), "highQuality": (260, 60),
+    },
+    "lm_v6": {
+        "highPerformance": (200, 25), "balanced": (240, 30), "highQuality": (260, 60),
+    },
+}
+
 
 @dataclass(frozen=True)
 class SerialCandidate:
@@ -59,6 +86,10 @@ class Round5Status:
     height: int = 0
     max_frame_kb: int = DEFAULT_MAX_FRAME_KB
     live_rate: int = DEFAULT_LIVE_RATE
+    render_mode: str = DEFAULT_RENDER_MODE
+    region: str = ""
+    angle: int = 0
+    region_profile: dict | None = None
     state: str = "Procurando o controlador ROUND5…"
     error: str = ""
 
@@ -72,18 +103,92 @@ def normalize_version(value) -> float:
     return result if math.isfinite(result) else 0.0
 
 
-def device_profile(info: dict) -> tuple[int, int]:
-    """Limites conservadores do perfil especial de display LCD de 4 polegadas."""
+def normalize_render_mode(value) -> str:
+    mode = str(value or DEFAULT_RENDER_MODE).strip()
+    aliases = {
+        "highperformance": "highPerformance", "performance": "highPerformance",
+        "balanced": "balanced", "equilibrado": "balanced",
+        "highquality": "highQuality", "quality": "highQuality",
+    }
+    return aliases.get(mode.casefold(), mode if mode in RENDER_MODES else DEFAULT_RENDER_MODE)
+
+
+def region_value(info: dict) -> str:
+    region = info.get("region")
+    if isinstance(region, dict):
+        return str(region.get("value") or region.get("label") or "")
+    return str(region or "")
+
+
+def device_profile(info: dict, render_mode: str = DEFAULT_RENDER_MODE) -> tuple[int, int]:
+    """Reproduz maxSize/liveRate por região e perfil do R5ync 2.0.44."""
     model = str(info.get("model") or "").strip()
     version = normalize_version(info.get("version"))
-    region = str(info.get("region") or "")
-    lovin_cool_regions = {"", "lm_v2", "lm_v3", "lm_v4"}
-    if model == SUPPORTED_MODEL and version == 3.1 and region in lovin_cool_regions:
-        # Perfil LOVIN_COOL_PROBLEM do R5ync (high performance): 30 KiB e 25 quadros/s.
-        return DEFAULT_MAX_FRAME_KB, DEFAULT_LIVE_RATE
+    mode = normalize_render_mode(render_mode)
+    region_data = info.get("region") if isinstance(info.get("region"), dict) else {}
+    region = region_value(info)
+
+    if model == SUPPORTED_MODEL and version == 3.1:
+        # O R5ync mescla o region.json local com os dados da região retornada pelo painel.
+        profile = region_data.get(mode) if isinstance(region_data, dict) else None
+        if isinstance(profile, dict):
+            try:
+                max_size = int(profile.get("maxSize", profile.get("max_size")))
+                live_rate = int(profile.get("liveRate", profile.get("live_rate", profile.get("fps"))))
+                if 1 <= max_size <= 1024 and 1 <= live_rate <= 60:
+                    return max_size, live_rate
+            except (TypeError, ValueError):
+                pass
+
+        if region in LOVIN_COOL_REGION_PROFILES:
+            return LOVIN_COOL_REGION_PROFILES[region][mode]
+
+        # Regiões LOVIN_COOL sem perfil específico usam o fallback do R5ync
+        # (DEVICE_CONFIG.LOVIN_COOL_PROBLEM): 30 KiB e 25 FPS.
+        if bool(region_data.get("isLovinCoolDevice")) or region == "lm_v4" or not region:
+            return 30, 25
+
     if version > 2.8:
         return MAX_FRAME_KB, MAX_LIVE_RATE
     return 50, 30
+
+
+def normalize_hardware_angle(value) -> int:
+    try:
+        angle = int(float(value or 0)) % 360
+    except (TypeError, ValueError):
+        return 0
+    return angle if angle in (0, 90, 180, 270) else 0
+
+
+def resolve_display_rotation(hardware_angle, override="auto", default_rotate=None) -> int:
+    """Compensa a montagem do Zephyro; o modo manual sempre prevalece."""
+    if str(override).casefold() != "auto":
+        try:
+            value = int(override) % 360
+        except (TypeError, ValueError):
+            value = 0
+        return value if value in (0, 90, 180, 270) else 0
+    if default_rotate is not None:
+        try:
+            value = int(float(default_rotate)) % 360
+            if value in (0, 90, 180, 270):
+                return value
+        except (TypeError, ValueError):
+            pass
+    angle = normalize_hardware_angle(hardware_angle)
+    # O Zephyro do usuário aparece 90° no sentido horário quando o firmware
+    # não informa o ângulo. O fallback corrige isso; o controle manual permite 0/90/180/270.
+    return (-angle) % 360 if angle else 270
+
+def serial_frame_interval(frame_size: int, live_rate: int, baudrate: int = SERIAL_BAUDRATE) -> float:
+    """Limita o FPS ao tempo real necessário para drenar o JPEG pelo UART 8N1."""
+    size = max(0, int(frame_size))
+    rate = max(1, min(MAX_LIVE_RATE, int(live_rate)))
+    baud = max(1, int(baudrate))
+    # 8N1 usa dez bits por byte. 15% de margem cobre latência do driver USB/serial.
+    wire_time = (size * 10 / baud) * 1.15
+    return max(1.0 / rate, wire_time)
 
 
 def is_supported_device(info: dict) -> bool:
@@ -292,8 +397,9 @@ class Round5SerialTransport:
         with self._lock:
             if not self.is_open:
                 raise OSError("A porta serial do ROUND5 está fechada.")
+            # O serialport do R5ync usa write() assíncrono, sem drain/flush por quadro.
+            # pyserial.flush() espera o UART esvaziar e acrescentava latência ao vídeo.
             self._serial.write(encode_live_frame(jpeg, firmware))
-            self._serial.flush()
 
     def stop_live(self, firmware: str | float) -> None:
         with self._lock:
@@ -341,6 +447,34 @@ class Round5Service:
     def status(self) -> Round5Status:
         with self._lock:
             return self._status
+
+    def render_mode(self) -> str:
+        settings = getattr(self.config, "round5", {}) or {}
+        return normalize_render_mode(settings.get("render_mode", DEFAULT_RENDER_MODE))
+
+    def set_render_mode(self, mode: str) -> str:
+        mode = normalize_render_mode(mode)
+        settings = getattr(self.config, "round5", None)
+        if not isinstance(settings, dict):
+            settings = {}
+            setattr(self.config, "round5", settings)
+        settings["render_mode"] = mode
+        current = self.status()
+        if current.detected:
+            max_size, live_rate = device_profile({
+                "model": current.model,
+                "version": current.firmware,
+                "region": current.region_profile or current.region,
+            }, mode)
+            self._set_status(replace(
+                current,
+                max_frame_kb=max_size,
+                live_rate=live_rate,
+                render_mode=mode,
+                state=f"LCD identificado · perfil {mode} · até {live_rate} FPS",
+            ))
+        self._wake.set()
+        return mode
 
     def _set_status(self, status: Round5Status) -> None:
         with self._lock:
@@ -445,7 +579,11 @@ class Round5Service:
                 firmware = str(info.get("version") or "")
                 if width < 1 or height < 1 or width > 4096 or height > 4096:
                     raise ValueError("O LCD respondeu com uma resolução inválida.")
-                max_kb, live_rate = device_profile(info)
+                mode = self.render_mode()
+                max_kb, live_rate = device_profile(info, mode)
+                angle = normalize_hardware_angle(
+                    info.get("angle", info.get("rotation", info.get("defaultRotate", 0)))
+                )
                 state = Round5Status(
                     detected=True,
                     port=candidate.device,
@@ -456,7 +594,11 @@ class Round5Service:
                     height=height,
                     max_frame_kb=max_kb,
                     live_rate=live_rate,
-                    state="LCD identificado e comunicação serial confirmada.",
+                    render_mode=mode,
+                    region=region_value(info),
+                    angle=angle,
+                    region_profile=info.get("region") if isinstance(info.get("region"), dict) else None,
+                    state=f"LCD identificado · perfil {mode} · até {live_rate} FPS",
                 )
                 self._set_status(state)
                 with self._frame_lock:
@@ -527,7 +669,9 @@ class Round5Service:
             self._last_frame_at = float("-inf")
             self._next_keepalive_at = current + 2.0
 
-        frame_interval = 1.0 / max(1, status.live_rate)
+        with self._frame_lock:
+            queued_size = len(self._latest_frame or b"")
+        frame_interval = serial_frame_interval(queued_size, status.live_rate)
         if frame is not None and current - self._last_frame_at >= frame_interval:
             # Envia o JPEG (com prefixo de tamanho e checksum para firmware > 2.8).
             self._transport.send_jpeg(frame, status.firmware)
@@ -591,6 +735,8 @@ __all__ = [
     "CMD_GET_DEVICE_INFO", "CMD_REALTIME_DISPLAY", "CMD_SET_BRIGHTNESS",
     "Round5Service", "Round5SerialTransport", "Round5Status", "SerialCandidate",
     "SUPPORTED_MODEL", "USB_PIDS", "USB_VID", "build_packet", "candidate_matches",
-    "device_profile", "encode_live_frame", "enumerate_serial_ports", "is_supported_device",
-    "normalize_version", "parse_device_info_response", "parse_packet",
+    "DEFAULT_RENDER_MODE", "RENDER_MODES", "device_profile", "encode_live_frame",
+    "enumerate_serial_ports", "is_supported_device", "normalize_hardware_angle",
+    "normalize_render_mode", "parse_device_info_response", "parse_packet",
+    "region_value", "resolve_display_rotation", "serial_frame_interval",
 ]

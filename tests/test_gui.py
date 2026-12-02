@@ -594,3 +594,110 @@ def test_round5_preview_size_stays_fixed_and_video_player_is_set_to_loop(qapp, w
 
     assert page.preview.size() == first_size
     assert isinstance(first_size, QSize)
+
+
+
+def test_round5_layout_editor_adds_positions_and_persists_custom_widgets(qapp, window):
+    page = window.round5_page
+
+    # O canvas inicia com os quatro indicadores térmicos/RPM e um texto livre.
+    assert len(page._layout_text_items) == 5
+    assert {item.spec["type"] for item in page._layout_text_items} == {
+        "cpu_temp", "gpu_temp", "pump_rpm", "fan_rpm", "text",
+    }
+
+    page.layout_type_combo.setCurrentIndex(page.layout_type_combo.findData("text"))
+    page._add_layout_widget()
+    assert len(page._layout_text_items) == 6
+
+    item = next(item for item in page._layout_text_items if item.isSelected())
+    item.setPos(132, 176)
+    page.layout_label_edit.setText("KAYKY PC")
+    page.layout_font_size.setValue(26)
+    page._apply_layout_properties()
+
+    saved = window.manager.config.round5["layout"]["items"]
+    persisted = next(spec for spec in saved if spec["id"] == item.spec["id"])
+    assert persisted["text"] == "KAYKY PC"
+    assert persisted["font_size"] == 26
+    assert persisted["x"] == 132
+    assert persisted["y"] == 176
+
+    rendered = page._render_layout_image()
+    assert not rendered.isNull()
+    assert (rendered.width(), rendered.height()) == (480, 480)
+
+
+def test_round5_render_profiles_and_automatic_rotation_controls(qapp, window):
+    from syntra_studio.round5 import resolve_display_rotation
+
+    page = window.round5_page
+    assert page.render_mode_combo.currentData() == "balanced"
+    assert page.rotation.currentData() == "auto"
+    assert resolve_display_rotation(90, "auto") == 270
+
+    page.render_mode_combo.setCurrentIndex(page.render_mode_combo.findData("highQuality"))
+    page._render_mode_changed()
+    assert window.manager.config.round5["render_mode"] == "highQuality"
+    assert window.round5.render_mode() == "highQuality"
+
+    page.rotation.setCurrentIndex(page.rotation.findData(90))
+    page._rotation_changed()
+    assert window.manager.config.round5["rotation"] == 90
+
+
+
+def test_round5_static_image_overlay_refreshes_sensor_frame(qapp, window, tmp_path):
+    from pathlib import Path
+    from PySide6.QtGui import QImage
+    from syntra_studio.round5 import Round5Status
+
+    win = window
+    page = win.round5_page
+    win.round5._set_status(Round5Status(
+        detected=True, port="COM9", model="TXW818-ST7701S-4.0inch",
+        firmware="3.1", width=480, height=480,
+        max_frame_kb=60, live_rate=30,
+    ))
+    frame = QImage(480, 480, QImage.Format.Format_RGB32)
+    frame.fill(0xFF202020)
+    page._source_image = frame
+    page._selected_path = Path(tmp_path / "static.png")
+    page._sending = True
+    page.show_overlay.setChecked(True)
+
+    assert page._layout_refresh_timer.isActive()
+    page._layout_timer_tick()
+    assert win.round5._frame_pending
+    assert win.round5._latest_frame is not None
+
+    page._stop()
+    assert not page._layout_refresh_timer.isActive()
+
+
+def test_round5_rotates_the_complete_frame_only_for_lcd_output(qapp, window):
+    from PySide6.QtCore import QSize
+    from PySide6.QtGui import QColor, QImage
+    from syntra_studio.round5 import Round5Status
+
+    win = window
+    page = win.round5_page
+    win.round5._set_status(Round5Status(
+        detected=True, port="COM9", model="TXW818-ST7701S-4.0inch",
+        firmware="3.1", width=50, height=50,
+    ))
+    frame = QImage(50, 50, QImage.Format.Format_ARGB32)
+    frame.fill(QColor("#000000"))
+    frame.setPixelColor(0, 0, QColor("#FFFFFF"))
+
+    # A prévia continua na orientação lógica; a transformação vai ao framebuffer enviado.
+    preview = frame.copy()
+    page.rotation.setCurrentIndex(page.rotation.findData("auto"))
+    rotated = page._apply_display_rotation(frame)
+    assert rotated.size() == QSize(50, 50)
+    assert rotated.pixelColor(0, 0) != QColor("#FFFFFF")
+    assert preview.pixelColor(0, 0) == QColor("#FFFFFF")
+
+    page.rotation.setCurrentIndex(page.rotation.findData(0))
+    unrotated = page._apply_display_rotation(frame)
+    assert unrotated.pixelColor(0, 0) == QColor("#FFFFFF")
