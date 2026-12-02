@@ -76,7 +76,10 @@ def test_device_sends_only_calibrated_keys_and_serializes(t):
     for th in threads:
         th.join()
     assert io.sent == [0x84, 0x04, 0x06] * 8  # sem intercalar relatórios de transações diferentes
+    before = len(io.sent)
     d.apply_hardware_effect("global", [RGB(0, 255, 0)])
+    assert len(io.sent) == before  # selecionar o modo global não grava automaticamente
+    d.store_global(RGB(0, 255, 0))
     assert io.sent[-3:] == [0x84, 0x04, 0x0A]
 
 
@@ -122,40 +125,40 @@ def test_mapping_and_option_persist(tmp_path):
     assert back.ucal_enabled and back.ucal_map == {"Escape": 0, "W": 7}
 
 
-def test_frames_go_through_one_paced_queue_with_only_the_latest(monkeypatch):
-    monkeypatch.setattr(ucal, "MIN_INTERVAL", 0.05)
+def test_frames_are_staged_until_explicit_memory_write():
     io = FakeIO()
     d = ucal.UcalProDevice(io, {})
-    n = d.zones[0].led_count
-    for v in range(0, 200, 8):  # 25 quadros de uma vez: o teclado recebe poucos, sempre o mais novo
-        d.set_frame({0: [RGB(v, 0, 0)] * n})
-    d.flush()
-    first = len(io.sent)
-    assert 3 <= first < 25 * 3
-    d.set_frame({0: [RGB(192, 0, 0)] * n})  # igual ao último enviado: não sai de novo
-    d.set_frame({0: [RGB(193, 1, 0)] * n})  # diferença invisível (arredonda igual): também não
-    d.flush()
-    assert len(io.sent) == first
+    frame = {0: [RGB(192, 0, 0)] * d.zones[0].led_count}
+    d.set_frame(frame)
+    d.set_frame({0: [RGB(193, 1, 0)] * d.zones[0].led_count})
+    assert io.sent == []  # prévias e refreshes do app nunca escrevem no controlador
+    assert d.store_frame(frame) == 82
+    assert io.sent == [0x84, 0x04, 0x06]
+    d.set_frame(frame)
+    assert len(io.sent) == 3
     d.close()
 
 
-def test_queue_survives_disconnect(monkeypatch):
-    monkeypatch.setattr(ucal, "MIN_INTERVAL", 0.01)
-
+def test_explicit_memory_write_propagates_disconnect():
     class Flaky(FakeIO):
-        fails = 1
-
         def send(self, reports):
-            if self.fails:
-                self.fails -= 1
-                raise OSError("desconectado")
-            super().send(reports)
+            raise OSError("desconectado")
 
     io = Flaky()
     d = ucal.UcalProDevice(io, {})
-    d.set_frame({0: [RGB(0, 0, 255)] * d.zones[0].led_count})  # não levanta no motor
-    d.flush(timeout=3)
-    assert io.sent[-3:] == [0x84, 0x04, 0x06]
+    with pytest.raises(OSError, match="desconectado"):
+        d.store_frame({0: [RGB(0, 0, 255)] * d.zones[0].led_count})
+    d.close()
+
+
+def test_restore_last_stored_pattern_after_calibration():
+    io = FakeIO()
+    d = ucal.UcalProDevice(io, {})
+    frame = {0: [RGB(20, 40, 60)] * d.zones[0].led_count}
+    d.store_frame(frame)
+    d.send_slots({1: RGB(255, 255, 255)})
+    d.restore_last_stored()
+    assert io.sent == [0x84, 0x04, 0x06] * 3
     d.close()
 
 
@@ -171,24 +174,22 @@ def test_layout_matches_k673_abnt2_and_firmware_grid():
     assert "End" not in z.keys and "Home" not in z.keys
 
 
-def test_ucal_is_written_like_the_redragon_save_not_streamed(monkeypatch):
-    """O comando grava na memória do teclado: efeito animado vira uma imagem, gravada só quando muda."""
+def test_ucal_effect_engine_only_previews_until_user_saves():
+    """Nem efeitos estáticos nem animados gravam no controlador sem confirmação."""
     from syntra_studio.effects import DeviceJob, EffectEngine
 
-    monkeypatch.setattr(ucal, "MIN_INTERVAL", 0.01)
-    monkeypatch.setattr(ucal, "SETTLE", 0.05)
     io = FakeIO()
     d = ucal.UcalProDevice(io, {})
     assert d.static_only
     e = EffectEngine()
     e.set_job(d, DeviceJob("rainbow", [RGB(255, 0, 0)]))
-    for _ in range(10):  # 10 quadros de um efeito animado
+    for _ in range(10):
         e.tick()
-    d.flush()
-    assert io.sent == [0x84, 0x04, 0x06]  # uma gravação só
-    e.set_job(d, DeviceJob("static", [RGB(0, 0, 255)]))  # mudou o efeito: grava de novo
+    assert io.sent == []
+    e.set_job(d, DeviceJob("static", [RGB(0, 0, 255)]))
     e.tick()
     e.tick()
-    d.flush()
-    assert io.sent == [0x84, 0x04, 0x06] * 2
+    assert io.sent == []
+    d.store_frame({0: [RGB(0, 0, 255)] * d.zones[0].led_count})
+    assert io.sent == [0x84, 0x04, 0x06]
     d.close()
