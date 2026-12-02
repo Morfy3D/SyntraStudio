@@ -943,6 +943,7 @@ class SettingsPage(QWidget):
         g.addWidget(self.theme, 0, 1)
         g.addWidget(label("Animações", "field"), 1, 0)
         self.motion = ToggleSwitch("Reduzir animações da interface", win.reduce_motion)
+        self.motion.setMaximumWidth(320)
         self.motion.toggled.connect(win.set_reduce_motion)
         g.addWidget(self.motion, 1, 1)
         sl.addLayout(g)
@@ -1015,6 +1016,7 @@ class SettingsPage(QWidget):
                            "configurações dele, e o Syntra manda as cores através dele.", "small", wrap=True))
         row = QHBoxLayout()
         self.icue = ToggleSwitch("Controlar aparelhos Corsair pelo iCUE", cfg.icue_enabled)
+        self.icue.setMaximumWidth(380)
         self.icue.toggled.connect(self._icue_toggled)
         row.addWidget(self.icue)
         row.addStretch()
@@ -1044,8 +1046,26 @@ class SettingsPage(QWidget):
         row.addStretch()
         sl.addLayout(row)
         upd = ToggleSwitch("Procurar atualizações sozinho ao abrir", cfg.check_updates)
+        upd.setMaximumWidth(380)
         upd.toggled.connect(win.set_check_updates)
         sl.addWidget(upd)
+        lay.addWidget(s)
+
+        s, sl = section("Drivers e programas", "O que o Syntra usa por fora. Tudo gratuito, instalado pelo pacote "
+                                                     "oficial (winget).")
+        self.drv_rows = {}
+        for key, name, why in (("pawnio", "PawnIO", "RGB da memória RAM, partes da placa-mãe, fans e sensores"),
+                               ("rtss", "RivaTuner", "overlay dentro de qualquer jogo, até em tela cheia exclusiva")):
+            row = QHBoxLayout()
+            st = label("", None)
+            st.setMinimumWidth(360)
+            row.addWidget(st)
+            row.addWidget(label(why, "muted"), 1)
+            b = button(f"Instalar o {name}", "primary")
+            b.clicked.connect(lambda _=False, k=key: self._install_driver(k))
+            row.addWidget(b)
+            sl.addLayout(row)
+            self.drv_rows[key] = (name, st, b)
         lay.addWidget(s)
 
         s, sl = section("Sobre")
@@ -1057,9 +1077,38 @@ class SettingsPage(QWidget):
         lay.addWidget(s)
         lay.addStretch()
 
+    def _install_driver(self, key: str) -> None:
+        from .. import drivers, rtss
+
+        name, _st, b = self.drv_rows[key]
+        b.setEnabled(False)
+        b.setText("Instalando…")
+        fn = drivers.install_pawnio if key == "pawnio" else rtss.install_with_winget
+
+        def done(res, exc):
+            ok, msg = res if exc is None else (False, str(exc))
+            self.win.toast(msg if ok else f"Não deu para instalar o {name}: {msg}", "info" if ok else "error")
+            b.setEnabled(True)
+            b.setText(f"Instalar o {name}")
+            if ok and key == "pawnio":
+                self.win.driver_bar.hide()
+                self.win.restart_bar.need_restart(msg)
+            self._drivers_state()
+        self.win.worker.submit(fn, done)
+
+    def _drivers_state(self) -> None:
+        from .. import drivers, rtss
+
+        for key, ok in (("pawnio", drivers.pawnio_installed()), ("rtss", rtss.installed())):
+            name, st, b = self.drv_rows[key]
+            st.setText(f"<b>{name}</b>&nbsp;&nbsp;" + ("<span style='color:#3fd47a'>● instalado</span>" if ok
+                                                       else "<span style='color:#ffb020'>● não instalado</span>"))
+            b.setVisible(not ok)
+
     def refresh(self, source=None) -> None:
         import time
 
+        self._drivers_state()
         rel = self.win.updates.release
         self.upd_install.setVisible(rel is not None)
         if rel is not None:

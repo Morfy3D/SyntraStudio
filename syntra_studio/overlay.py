@@ -14,8 +14,11 @@ ITEMS = [  # (id, nome na tela de ajustes, grupo)
     ("graph", "Gráfico do tempo de quadro", "Jogo"),
     ("gpu_temp", "Temperatura", "GPU"), ("gpu_load", "Uso", "GPU"), ("gpu_clock", "Clock", "GPU"),
     ("gpu_vram", "Memória de vídeo", "GPU"), ("gpu_power", "Consumo (W)", "GPU"),
+    ("gpu_hotspot", "Hot spot (°C)", "GPU"), ("gpu_memclock", "Clock da memória", "GPU"), ("gpu_fan", "Fan (%)", "GPU"),
     ("cpu_temp", "Temperatura", "CPU"), ("cpu_load", "Uso", "CPU"), ("cpu_clock", "Clock", "CPU"),
-    ("ram", "Memória RAM usada", "Sistema"), ("clock", "Relógio", "Sistema"),
+    ("cpu_power", "Consumo (W)", "CPU"),
+    ("ram", "RAM usada / total", "Sistema"), ("ram_load", "Uso da RAM (%)", "Sistema"),
+    ("ram_free", "RAM livre", "Sistema"), ("clock", "Relógio", "Sistema"),
 ]
 DEFAULT_ITEMS = ["fps", "frametime", "graph", "gpu_temp", "gpu_load", "gpu_clock", "cpu_temp", "cpu_load", "ram"]
 POSITIONS = [("tl", "Superior esquerdo"), ("tc", "Topo, no meio"), ("tr", "Superior direito"),
@@ -187,7 +190,10 @@ def readings(metrics, ram: tuple[float, float] | None = None) -> Readings:
                  "load": _first(by("Load"), ("GPU Core", "D3D 3D")),
                  "clock": _first(by("Clock"), ("GPU Core",)),
                  "vram": _first(by("SmallData"), ("GPU Memory Used", "D3D Dedicated Memory Used")),
-                 "power": _first(by("Power"), ("GPU Package", "GPU Power", "GPU Board Power"))}
+                 "power": _first(by("Power"), ("GPU Package", "GPU Power", "GPU Board Power")),
+                 "hotspot": _first(by("Temperature"), ("GPU Hot Spot",)),
+                 "memclock": _first(by("Clock"), ("GPU Memory",)),
+                 "fan": _first(by("Control"), ("GPU Fan", "GPU Fan 1"))}
     cpus = [m for m in metrics if m.hw_type == "Cpu"]
     if cpus:
         clocks = [m.value for m in cpus if m.kind == "Clock" and m.name.startswith("Core #") and m.value]
@@ -196,7 +202,8 @@ def readings(metrics, ram: tuple[float, float] | None = None) -> Readings:
                  "temp": _first(temps, ("CPU Package", "Core (Tctl/Tdie)", "Core Average", "Core Max")) or
                  max((m.value for m in temps if m.value is not None), default=None),
                  "load": _first([m for m in cpus if m.kind == "Load"], ("CPU Total",)),
-                 "clock": sum(clocks) / len(clocks) if clocks else None}
+                 "clock": sum(clocks) / len(clocks) if clocks else None,
+                 "power": _first([m for m in cpus if m.kind == "Power"], ("CPU Package", "Package"))}
     if ram is not None:
         r.ram, r.ram_total = ram
         return r
@@ -246,17 +253,30 @@ def rows(items: list[str], rd: Readings, fps_stats: dict | None, now: float | No
           (_n(g.get("clock")), "MHz", None) if "gpu_clock" in on else None,
           (_n((g.get("vram") or 0) / 1024 if g.get("vram") is not None else None, "{:.1f}"), "GB", None)
           if "gpu_vram" in on else None,
-          (_n(g.get("power")), "W", None) if "gpu_power" in on else None]
+          (_n(g.get("power")), "W", None) if "gpu_power" in on else None,
+          (_n(g.get("hotspot")), "°C hot", hot(g.get("hotspot"), "gpu_temp")) if "gpu_hotspot" in on else None,
+          (_n(g.get("memclock")), "MHz mem", None) if "gpu_memclock" in on else None,
+          (_n(g.get("fan")), "% fan", None) if "gpu_fan" in on else None]
     if any(gv):
         built["gpu"] = [v for v in gv if v]
     c = rd.cpu
     cv = [(_n(c.get("temp")), "°C", hot(c.get("temp"), "cpu_temp")) if "cpu_temp" in on else None,
           (_n(c.get("load")), "%", hot(c.get("load"), "cpu_load")) if "cpu_load" in on else None,
-          (_n(c.get("clock")), "MHz", None) if "cpu_clock" in on else None]
+          (_n(c.get("clock")), "MHz", None) if "cpu_clock" in on else None,
+          (_n(c.get("power")), "W", None) if "cpu_power" in on else None]
     if any(cv):
         built["cpu"] = [v for v in cv if v]
+    rv = []
     if "ram" in on:
-        built["ram"] = [(_n(rd.ram, "{:.1f}"), f"/ {rd.ram_total:.0f} GB" if rd.ram_total else "GB", None)]
+        rv.append((_n(rd.ram, "{:.1f}"), f"/ {rd.ram_total:.0f} GB" if rd.ram_total else "GB", None))
+    if "ram_load" in on:
+        pct = rd.ram / rd.ram_total * 100 if rd.ram is not None and rd.ram_total else None
+        rv.append((_n(pct), "%", None))
+    if "ram_free" in on:
+        free = rd.ram_total - rd.ram if rd.ram is not None and rd.ram_total else None
+        rv.append((_n(free, "{:.1f}"), "GB livre", None))
+    if rv:
+        built["ram"] = rv
     if "clock" in on:
         built["clock"] = [(time.strftime("%H:%M", time.localtime(now)), "", None)]
     return [(names[r], colors[r], built[r]) for r in cfg["order"] if r in built]

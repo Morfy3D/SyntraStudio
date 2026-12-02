@@ -278,7 +278,7 @@ class LhmBackend:
         controls = []
         metrics = []
         kinds = {st.Load: "Load", st.Clock: "Clock", st.Temperature: "Temperature", st.Data: "Data",
-                 st.SmallData: "SmallData", st.Power: "Power"}
+                 st.SmallData: "SmallData", st.Power: "Power", st.Control: "Control"}
         for hw in self._all():
             for s in hw.Sensors:
                 sid = str(s.Identifier)

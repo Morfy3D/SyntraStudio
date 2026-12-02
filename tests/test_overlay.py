@@ -161,3 +161,26 @@ def test_rtss_text_and_shared_memory_roundtrip():
     finally:
         k32.UnmapViewOfFile(ctypes.c_void_p(addr))
         k32.CloseHandle(ctypes.c_void_p(h))
+
+
+def test_more_metrics_cpu_power_ram_and_gpu_extras():
+    extra = M + [Metric("CPU Package", "AMD Ryzen 7 5800X", "Cpu", "Power", 88.0),
+                 Metric("GPU Hot Spot", "NVIDIA GeForce RTX 3080", "GpuNvidia", "Temperature", 77.0),
+                 Metric("GPU Memory", "NVIDIA GeForce RTX 3080", "GpuNvidia", "Clock", 9501.0),
+                 Metric("GPU Fan", "NVIDIA GeForce RTX 3080", "GpuNvidia", "Control", 55.0)]
+    rd = overlay.readings(extra, (8.0, 16.0))
+    rows = dict((r[0], r[2]) for r in overlay.rows(
+        ["cpu_power", "gpu_hotspot", "gpu_memclock", "gpu_fan", "ram", "ram_load", "ram_free"], rd, None))
+    assert ("88", "W", None) in rows["CPU"]
+    assert [v[1] for v in rows["GPU"]] == ["°C hot", "MHz mem", "% fan"]
+    assert rows["RAM"] == [("8.0", "/ 16 GB", None), ("50", "%", None), ("8.0", "GB livre", None)]
+
+
+def test_overlay_design_survives_restart(tmp_path):
+    from syntra_studio.config import Config
+
+    c = Config()
+    c.overlay.update({"font": "Bahnschrift", "position": "br", "colors": {"fps": "#123456"}})
+    c.save(tmp_path / "c.json")
+    back = Config.load(tmp_path / "c.json").overlay
+    assert back["font"] == "Bahnschrift" and back["position"] == "br" and back["colors"]["fps"] == "#123456"

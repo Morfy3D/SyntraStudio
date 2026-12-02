@@ -99,6 +99,7 @@ class Config:
             round5=raw.get("round5") if isinstance(raw.get("round5"), dict) else {},
             canvas=raw.get("canvas") if isinstance(raw.get("canvas"), dict) else {},
             games=raw.get("games") if isinstance(raw.get("games"), dict) else {},
+            overlay=raw.get("overlay") if isinstance(raw.get("overlay"), dict) else {},
             icue_enabled=bool(raw.get("icue_enabled", False)),
             zone_order={k: [int(x) for x in v] for k, v in (raw.get("zone_order") or {}).items()
                         if isinstance(v, list)},

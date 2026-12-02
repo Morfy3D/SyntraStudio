@@ -10,6 +10,7 @@ import ctypes
 import logging
 import os
 import sys
+import time
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
@@ -223,6 +224,7 @@ class OverlayController:
         self._was_down = False
         self._rtss_tick = 0
         self._rtss_up = False
+        self._rtss_launch = -1e9
         self.keys.start()
         if self.cfg["enabled"]:
             self.start()
@@ -272,13 +274,20 @@ class OverlayController:
         self._rtss_tick = (self._rtss_tick + 1) % 8  # ver se o RTSS abriu/fechou a cada ~2 s
         if self._rtss_tick == 1:
             self._rtss_up = rtss.running()
+            # instalado mas fechado: o Syntra abre (no máximo a cada 30 s) para ele sempre sobrepor os jogos
+            if not self._rtss_up and time.monotonic() - self._rtss_launch > 30 and rtss.installed():
+                self._rtss_launch = time.monotonic()
+                rtss.launch()
         return self._rtss_up
 
     def refresh(self) -> None:
         if self.timer.interval() != max(100, int(self.cfg.get("interval", 250))):
             self.timer.setInterval(max(100, int(self.cfg.get("interval", 250))))
         rows, times = self.data()
-        if self._rtss_available():  # o RTSS desenha dentro do jogo (ele mesmo só mostra em jogos)
+        game = self.in_game()
+        # com jogo na frente, o RivaTuner desenha dentro dele; fora de jogo (com "só nos jogos" desligado) a janela
+        # própria aparece, porque o RivaTuner só mostra em programas 3D
+        if self._rtss_available() and (game or self.cfg.get("only_games", True)):
             self.window.hide()
             self.via_rtss = self.rtss.update(rtss.to_tags(rows, self.cfg))
             if self.via_rtss:
@@ -286,7 +295,7 @@ class OverlayController:
         elif self.rtss.active:
             self.rtss.release()
         self.via_rtss = False
-        show = not self.cfg.get("only_games", True) or self.in_game()
+        show = not self.cfg.get("only_games", True) or game
         if show != self.window.isVisible():
             self.window.setVisible(show)
         if show:
@@ -297,8 +306,8 @@ class OverlayController:
             return
         mods, key = overlay.parse_hotkey(self.cfg.get("hotkey", overlay.HOTKEY))
         get = ctypes.windll.user32.GetAsyncKeyState
-        down = (all(get(self.VK[m]) & 0x8000 for m in mods if m in self.VK) and
-                bool(get(overlay.hotkey_vk(key)) & 0x8000))
+        vk = int(self.cfg.get("hotkey_vk") or overlay.hotkey_vk(key))  # gravado na tela = código exato da tecla
+        down = (all(get(self.VK[m]) & 0x8000 for m in mods if m in self.VK) and bool(get(vk) & 0x8000))
         if down and not self._was_down:
             self.set_enabled(not self.enabled)
             self.win.toast("Overlay " + ("ligado" if self.enabled else "desligado"))

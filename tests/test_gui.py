@@ -470,6 +470,7 @@ def test_games_installed_first_and_search(qapp, window):
     win = window
     win.go("games")
     page = win.games_page
+    win.games._snap.running = set()  # jogo aberto no PC (ex.: CS2) não pode mexer na ordem do teste
     win.games._snap.installed = {"valorant", "rust"}
     page.refresh()
     ids = [c.info.id for c in page.shown()]
@@ -519,6 +520,9 @@ def test_overlay_page_and_window(qapp, window, monkeypatch):
     win = window
     monkeypatch.setattr(win.fans, "snapshot", lambda: fans.Snapshot(metrics=M))
     monkeypatch.setattr(win.overlay.fps, "start", lambda: False)
+    from syntra_studio import rtss
+    monkeypatch.setattr(rtss, "running", lambda: False)  # sem RivaTuner: usa a janela própria
+    monkeypatch.setattr(rtss, "installed", lambda: False)
     win.go("overlay")
     page = win.overlay_page
     page.tick(force=True)
@@ -701,3 +705,38 @@ def test_round5_rotates_the_complete_frame_only_for_lcd_output(qapp, window):
     page.rotation.setCurrentIndex(page.rotation.findData(0))
     unrotated = page._apply_display_rotation(frame)
     assert unrotated.pixelColor(0, 0) == QColor("#FFFFFF")
+
+def test_overlay_hotkey_records_any_combination(qapp, window):
+    from PySide6.QtCore import QEvent, Qt
+    from PySide6.QtGui import QKeyEvent
+
+    win = window
+    win.go("overlay")
+    hk = win.overlay_page.hotkey
+    hk.click()
+    hk.keyPressEvent(QKeyEvent(QEvent.KeyPress, Qt.Key_F9, Qt.AltModifier, 0x78, 0x78, 0, "", False, 1))
+    assert win.overlay.cfg["hotkey"] == "Alt+F9" and win.overlay.cfg["hotkey_vk"] == 0x78
+
+
+def test_pawnio_missing_shows_general_banner(qapp, window, monkeypatch):
+    from syntra_studio import drivers
+
+    win = window
+    monkeypatch.setattr(drivers, "pawnio_installed", lambda: False)
+    win._check_pawnio()
+    assert win.driver_bar.isVisibleTo(win) and "PawnIO" in win.driver_bar.text.text()
+    monkeypatch.setattr(drivers, "pawnio_installed", lambda: True)
+    win._check_pawnio()
+    assert not win.driver_bar.isVisibleTo(win)
+
+
+def test_settings_shows_drivers(qapp, window, monkeypatch):
+    from syntra_studio import drivers, rtss
+
+    win = window
+    monkeypatch.setattr(drivers, "pawnio_installed", lambda: False)
+    monkeypatch.setattr(rtss, "installed", lambda: True)
+    win.go("settings")
+    page = win.settings_page
+    assert "não instalado" in page.drv_rows["pawnio"][1].text() and page.drv_rows["pawnio"][2].isVisibleTo(page)
+    assert not page.drv_rows["rtss"][2].isVisibleTo(page)

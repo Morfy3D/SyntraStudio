@@ -8,13 +8,13 @@ from typing import TYPE_CHECKING
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QGuiApplication, QKeySequence
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QGridLayout, QHBoxLayout, QKeySequenceEdit, QLineEdit, QSlider,
-                               QSpinBox, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QGridLayout, QHBoxLayout, QLineEdit, QPushButton, QSlider,
+                               QVBoxLayout, QWidget)
 
 from .. import overlay, rtss
 from .overlay_window import OverlayWindow
 from .pages import page_base, section
-from .widgets import ChipGroup, ColorButton, ToggleSwitch, button, label
+from .widgets import ChipGroup, ColorButton, Stepper, ToggleSwitch, button, label
 
 if TYPE_CHECKING:
     from .app import MainWindow
@@ -35,7 +35,7 @@ class OverlayPage(QWidget):
         self.master = ToggleSwitch("Mostrar overlay", ctl.enabled)
         self.master.toggled.connect(self._toggle)
         page, lay = page_base(label("Overlay", "h1"),
-                              "FPS, temperaturas e uso por cima do jogo, como no MSI Afterburner. Personalize tudo "
+                              "FPS, temperaturas e uso por cima do jogo. Personalize tudo "
                               "abaixo; a prévia mostra na hora.", [self.master])
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -44,6 +44,28 @@ class OverlayPage(QWidget):
         lay.addWidget(self.state)
 
         # prévia + tema
+        rsec, fl = section("RivaTuner", "Com o RivaTuner, o overlay aparece dentro de qualquer jogo, até em tela "
+                                        "cheia exclusiva. Sem ele, o Syntra usa o overlay próprio.")
+        self.use_rtss = ToggleSwitch("Usar o RivaTuner quando estiver instalado", bool(cfg.get("use_rtss", True)))
+        self.use_rtss.setMaximumWidth(380)
+        self.use_rtss.setToolTip("O RivaTuner desenha dentro de qualquer jogo, até em tela "
+                                 "cheia exclusiva. O Syntra só manda o texto para ele.")
+        self.use_rtss.toggled.connect(lambda on: self._set("use_rtss", on))
+        win.theme_widget(self.use_rtss)
+        fl.addWidget(self.use_rtss)
+        rrow = QHBoxLayout()
+        self.rtss_state = label("", "small", wrap=True)
+        rrow.addWidget(self.rtss_state, 1)
+        self.rtss_btn = button("Instalar o RivaTuner", "primary")
+        self.rtss_btn.setToolTip("Baixa o pacote oficial (Guru3D) pelo winget. É gratuito.")
+        self.rtss_btn.clicked.connect(self._install_rtss)
+        rrow.addWidget(self.rtss_btn)
+        fl.addLayout(rrow)
+        self.rtss_open = button("Abrir o RivaTuner")
+        self.rtss_open.clicked.connect(lambda: (rtss.launch(), self.refresh()))
+        rrow.addWidget(self.rtss_open)
+        lay.addWidget(rsec)
+
         psec, pl = section("Prévia")
         self.preview = OverlayWindow(preview=True)
         pl.addWidget(self.preview, 0, Qt.AlignLeft)
@@ -87,6 +109,7 @@ class OverlayPage(QWidget):
         for key, name in (("background", "Fundo atrás do texto"), ("outline", "Contorno no texto"),
                           ("units", "Mostrar unidades")):
             t = ToggleSwitch(name, bool(cfg[key]))
+            t.setMaximumWidth(260)
             t.toggled.connect(lambda on, key=key: self._set(key, on))
             win.theme_widget(t)
             tog.addWidget(t)
@@ -136,7 +159,8 @@ class OverlayPage(QWidget):
         pg.addStretch()
         ol.addLayout(pg)
         self.only = ToggleSwitch("Só dentro dos jogos", bool(cfg["only_games"]))
-        self.only.setToolTip("Como o Afterburner: aparece só com um jogo (ou outra janela em tela cheia) na frente")
+        self.only.setMaximumWidth(260)
+        self.only.setToolTip("Aparece só com um jogo (ou outra janela em tela cheia) na frente")
         self.only.toggled.connect(lambda on: self._set("only_games", on))
         win.theme_widget(self.only)
         ol.addWidget(self.only)
@@ -166,17 +190,16 @@ class OverlayPage(QWidget):
         # alertas
         lsec, ll = section("Alertas", "O número fica na cor de alerta quando passa do limite.")
         self.alarm_on = ToggleSwitch("Usar alertas", bool(cfg["alarms_on"]))
+        self.alarm_on.setMaximumWidth(220)
         self.alarm_on.toggled.connect(lambda on: self._set("alarms_on", on))
         win.theme_widget(self.alarm_on)
         ll.addWidget(self.alarm_on)
         ag = QGridLayout()
         ag.setHorizontalSpacing(12)
-        self.spins: dict[str, QSpinBox] = {}
+        self.spins: dict[str, Stepper] = {}
         for n, (key, name, lo, hi) in enumerate(ALARMS):
             ag.addWidget(label(name, "field"), n // 3, (n % 3) * 2)
-            sp = QSpinBox()
-            sp.setRange(lo, hi)
-            sp.setValue(int(cfg["alarms"][key]))
+            sp = Stepper(lo, hi, int(cfg["alarms"][key]), "", name)
             sp.valueChanged.connect(lambda v, key=key: self._alarm(key, v))
             ag.addWidget(sp, n // 3, (n % 3) * 2 + 1)
             self.spins[key] = sp
@@ -185,13 +208,6 @@ class OverlayPage(QWidget):
 
         # funcionamento
         fsec, fl = section("Funcionamento")
-        self.use_rtss = ToggleSwitch("Usar o RivaTuner (RTSS) quando ele estiver aberto",
-                                     bool(cfg.get("use_rtss", True)))
-        self.use_rtss.setToolTip("O RTSS vem com o MSI Afterburner e desenha dentro de qualquer jogo, até em tela "
-                                 "cheia exclusiva. O Syntra só manda o texto para ele.")
-        self.use_rtss.toggled.connect(lambda on: self._set("use_rtss", on))
-        win.theme_widget(self.use_rtss)
-        fl.addWidget(self.use_rtss)
         fr = QHBoxLayout()
         fr.addWidget(label("Atualizar a cada", "field"))
         self.interval = QSlider(Qt.Horizontal)
@@ -205,9 +221,7 @@ class OverlayPage(QWidget):
         fr.addWidget(self.interval_lbl)
         fr.addSpacing(24)
         fr.addWidget(label("Atalho para ligar/desligar", "field"))
-        self.hotkey = QKeySequenceEdit(QKeySequence(cfg["hotkey"]))
-        self.hotkey.setMaximumWidth(160)
-        self.hotkey.editingFinished.connect(self._hotkey)
+        self.hotkey = HotkeyButton(cfg["hotkey"], self._hotkey)
         fr.addWidget(self.hotkey)
         fr.addStretch()
         fl.addLayout(fr)
@@ -287,16 +301,28 @@ class OverlayPage(QWidget):
                  if (i == iid and on) or (i != iid and i in self.win.overlay.cfg["items"])]
         self._set("items", items)
 
-    def _hotkey(self) -> None:
-        seq = self.hotkey.keySequence().toString().split(",")[0].strip().replace("Meta", "Win")
-        mods, _key = overlay.parse_hotkey(seq)
-        if not seq or not mods:  # atalho sem Ctrl/Alt/Shift dispararia digitando no jogo
-            self.win.toast("Use um atalho com Ctrl, Alt ou Shift", "error")
-            self.hotkey.setKeySequence(QKeySequence(self.win.overlay.cfg["hotkey"]))
-            return
-        self._set("hotkey", seq)
-        self.win.toast(f"Atalho do overlay: {seq}")
+    def _hotkey(self, text: str, vk: int) -> None:
+        cfg = self.win.overlay.cfg
+        cfg["hotkey"], cfg["hotkey_vk"] = text, vk
+        self.win._save_timer.start()
+        self.win.toast(f"Atalho do overlay: {text}")
         self.refresh()
+
+    def _install_rtss(self) -> None:
+        from .. import rtss
+
+        self.rtss_btn.setEnabled(False)
+        self.rtss_btn.setText("Instalando…")
+
+        def done(res, exc):
+            ok, msg = res if exc is None else (False, str(exc))
+            self.win.toast(msg if ok else f"Não deu para instalar o RivaTuner: {msg}", "info" if ok else "error")
+            if ok:
+                rtss.launch()
+            self.rtss_btn.setText("Instalar o RivaTuner")
+            self.rtss_btn.setEnabled(True)
+            self.refresh()
+        self.win.worker.submit(rtss.install_with_winget, done)
 
     def _preset(self, preset: str) -> None:
         overlay.apply_preset(self.win.overlay.cfg, preset)
@@ -327,6 +353,20 @@ class OverlayPage(QWidget):
 
     def refresh(self, source=None) -> None:
         ctl = self.win.overlay
+        inst, up = rtss.installed(), rtss.running()
+        self.rtss_btn.setVisible(not inst)
+        self.rtss_open.setVisible(inst and not up)
+        if not inst:
+            txt = "● Não instalado: o Syntra usa o overlay próprio (janela por cima do jogo)."
+        elif not ctl.cfg.get("use_rtss", True):
+            txt = "● Instalado, mas desligado aqui: o Syntra usa o overlay próprio."
+        elif ctl.via_rtss:
+            txt = "● Em uso agora: o overlay está indo pelo RivaTuner (aparece dentro do jogo)."
+        elif up:
+            txt = "● Instalado e aberto: o overlay aparece dentro dos jogos (ligue o overlay acima)."
+        else:
+            txt = "● Instalado: o Syntra abre o RivaTuner sozinho quando o overlay está ligado."
+        self.rtss_state.setText(txt)
         self.master.blockSignals(True)
         self.master.setChecked(ctl.enabled)
         self.master.blockSignals(False)
@@ -350,3 +390,49 @@ class OverlayPage(QWidget):
         self._last = now
         rows, times = self.win.overlay.data()
         self.preview.set_content(rows, times or [7.0 + (i % 9) * 0.3 for i in range(60)], self.win.overlay.cfg)
+
+
+class HotkeyButton(QPushButton):
+    """Clique e aperte a combinação que quiser (qualquer tecla, com ou sem Ctrl/Shift/Alt/Win). Esc cancela."""
+
+    MODS = ((Qt.ControlModifier, "Ctrl"), (Qt.ShiftModifier, "Shift"), (Qt.AltModifier, "Alt"), (Qt.MetaModifier, "Win"))
+
+    def __init__(self, text: str, on_done) -> None:
+        super().__init__(text)
+        self.on_done = on_done
+        self.current = text
+        self.recording = False
+        self.setMinimumWidth(170)
+        self.setToolTip("Clique e aperte a combinação de teclas")
+        self.clicked.connect(self._start)
+
+    def _start(self) -> None:
+        self.recording = True
+        self.setText("Aperte o atalho…")
+        self.grabKeyboard()
+
+    def _stop(self, text: str) -> None:
+        self.recording = False
+        self.releaseKeyboard()
+        self.setText(text)
+
+    def keyPressEvent(self, ev) -> None:  # noqa: N802
+        if not self.recording:
+            return super().keyPressEvent(ev)
+        key = ev.key()
+        if key == Qt.Key_Escape:
+            self._stop(self.current)
+            return
+        if key in (Qt.Key_Control, Qt.Key_Shift, Qt.Key_Alt, Qt.Key_Meta, Qt.Key_AltGr):
+            return  # espera a tecla principal
+        mods = [name for flag, name in self.MODS if ev.modifiers() & flag]
+        name = QKeySequence(key).toString() or f"Tecla {ev.nativeVirtualKey()}"
+        text = "+".join(mods + [name])
+        self.current = text
+        self._stop(text)
+        self.on_done(text, int(ev.nativeVirtualKey()))
+
+    def focusOutEvent(self, ev) -> None:  # noqa: N802
+        if self.recording:
+            self._stop(self.current)
+        super().focusOutEvent(ev)

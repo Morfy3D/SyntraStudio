@@ -157,6 +157,23 @@ class ConflictBar(QFrame):
         self.buttons.append(b)
         self.show()
 
+    def show_action(self, text: str, label: str, callback) -> None:
+        """Aviso geral com um botão (ex.: instalar o driver PawnIO)."""
+        for b in self.buttons:
+            b.deleteLater()
+        self.buttons = []
+        self.found = "action"
+        self.text.setText(f"⚠ {text}")
+        b = button(label, "primary")
+        b.clicked.connect(callback)
+        self.lay.addWidget(b)
+        self.buttons.append(b)
+        later = button("Agora não", "quiet")
+        later.clicked.connect(self.hide)
+        self.lay.addWidget(later)
+        self.buttons.append(later)
+        self.show()
+
     def update_found(self, found: list) -> None:
         if [n for n, _ in found] == [n for n, _ in self.found]:
             return
@@ -282,6 +299,8 @@ class MainWindow(QMainWindow):
         right.addWidget(self.conflict_bar)
         self.restart_bar = ConflictBar(self)
         right.addWidget(self.restart_bar)
+        self.driver_bar = ConflictBar(self)  # aviso geral: driver PawnIO faltando
+        right.addWidget(self.driver_bar)
         self.stack = QStackedWidget()
         right.addWidget(self.stack, 1)
         body.addLayout(right, 1)
@@ -338,6 +357,7 @@ class MainWindow(QMainWindow):
             pass
         self._setup_tray()
         self.go("all")
+        self._check_pawnio()
         from .. import autostart
 
         if autostart.always_admin():  # chave Run do instalador/versões antigas -> tarefa elevada
@@ -1063,6 +1083,33 @@ class MainWindow(QMainWindow):
         self.showMaximized()
         self.activateWindow()
         self.raise_()
+
+    def _check_pawnio(self) -> None:
+        from .. import drivers
+
+        if drivers.pawnio_installed():
+            self.driver_bar.hide()
+            return
+        self.driver_bar.show_action(
+            "O driver PawnIO não está instalado: sem ele, a memória RAM e partes da placa-mãe não acendem e alguns "
+            "sensores e fans não aparecem.", "Instalar o PawnIO", self._install_pawnio)
+
+    def _install_pawnio(self) -> None:
+        from .. import drivers
+
+        self.driver_bar.text.setText("⚠ Instalando o PawnIO (pacote oficial pelo winget)…")
+        for b in self.driver_bar.buttons:
+            b.setEnabled(False)
+
+        def done(res, exc):
+            ok, msg = res if exc is None else (False, str(exc))
+            if ok:
+                self.driver_bar.hide()
+                self.restart_bar.need_restart(msg)
+            else:
+                self.toast(f"Não deu para instalar o PawnIO: {msg}", "error")
+                self._check_pawnio()
+        self.worker.submit(drivers.install_pawnio, done)
 
     def restart_app(self) -> None:
         """Fecha e abre de novo (com a mesma elevação), esperando esta instância sair."""

@@ -40,6 +40,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
 Name: "autostart"; Description: "Iniciar o Syntra Studio junto com o Windows"; GroupDescription: "Inicialização:"
+Name: "rtss"; Description: "Instalar o RivaTuner Statistics Server (overlay de FPS dentro de qualquer jogo; baixado pelo winget, da Guru3D)"; GroupDescription: "Drivers opcionais:"
 Name: "pawnio"; Description: "Baixar e instalar o driver PawnIO (necessário para o RGB da memória RAM e de algumas placas-mãe)"; GroupDescription: "Drivers opcionais:"; Flags: unchecked
 
 [InstallDelete]
@@ -75,6 +76,13 @@ var
   ErrorCode: Integer;
   SetupPath: String;
 begin
+  if (CurStep = ssPostInstall) and WizardIsTaskSelected('rtss') and not WizardSilent then
+  begin
+    { o RivaTuner é gratuito mas não pode ser redistribuído: vem do pacote oficial do winget (Guru3D.RTSS) }
+    if not ShellExec('runas', 'winget.exe', 'install -e --id Guru3D.RTSS --silent --accept-package-agreements --accept-source-agreements',
+                     '', SW_SHOWMINIMIZED, ewWaitUntilTerminated, ErrorCode) then
+      MsgBox('Não foi possível instalar o RivaTuner agora. Dá para instalar depois pela tela Overlay do Syntra.', mbInformation, MB_OK);
+  end;
   if (CurStep = ssPostInstall) and WizardIsTaskSelected('pawnio') and not WizardSilent then
   begin
     try

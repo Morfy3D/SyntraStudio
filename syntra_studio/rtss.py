@@ -44,6 +44,74 @@ def to_tags(rows: list[tuple], cfg: dict) -> str:
     return f"<S={size}>" + sep.join(parts) + "<S>"
 
 
+RTSS_PATHS = (r"C:\Program Files (x86)\RivaTuner Statistics Server\RTSS.exe",
+              r"C:\Program Files\RivaTuner Statistics Server\RTSS.exe")
+RTSS_KEYS = (r"SOFTWARE\WOW6432Node\Unwinder\RTSS", r"SOFTWARE\Unwinder\RTSS")
+
+
+def exe_path():
+    """Onde o RivaTuner está instalado (registro do instalador ou pastas padrão), ou None."""
+    if sys.platform != "win32":
+        return None
+    import winreg
+    from pathlib import Path
+
+    for key in RTSS_KEYS:
+        try:
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, key) as k:
+                p = Path(winreg.QueryValueEx(k, "InstallDir")[0]) / "RTSS.exe"
+                if p.exists():
+                    return p
+        except OSError:
+            continue
+    return next((Path(p) for p in RTSS_PATHS if Path(p).exists()), None)
+
+
+def installed() -> bool:
+    return exe_path() is not None
+
+
+def launch() -> bool:
+    """Abre o RivaTuner (o Syntra já é administrador, que é o que ele pede)."""
+    import subprocess
+
+    p = exe_path()
+    if p is None:
+        return False
+    try:
+        import os
+
+        # PATH sem as pastas do Syntra empacotado: senão o RivaTuner carrega DLLs de lá e trava atualizações do app
+        base = os.path.normcase(getattr(sys, "_MEIPASS", "") or os.path.dirname(sys.executable))
+        env = dict(os.environ)
+        env["PATH"] = os.pathsep.join(d for d in env.get("PATH", "").split(os.pathsep)
+                                      if d and not os.path.normcase(d).startswith(base))
+        subprocess.Popen([str(p)], cwd=str(p.parent), env=env, close_fds=True,
+                         creationflags=0x08000000 | 0x00000008)  # sem janela, desvinculado do Syntra
+        log.info("RivaTuner aberto pelo Syntra")
+        return True
+    except OSError as exc:
+        log.warning("não consegui abrir o RivaTuner: %s", exc)
+        return False
+
+
+def install_with_winget() -> tuple[bool, str]:
+    """Instala o pacote oficial (Guru3D.RTSS) pelo winget. Demora: rodar fora da thread da interface."""
+    import subprocess
+
+    try:
+        r = subprocess.run(["winget", "install", "-e", "--id", "Guru3D.RTSS", "--silent",
+                            "--accept-package-agreements", "--accept-source-agreements"],
+                           capture_output=True, text=True, encoding="utf-8", errors="replace",
+                           creationflags=0x08000000, timeout=600)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return False, f"não foi possível rodar o winget: {exc}"
+    if installed():
+        return True, "RivaTuner instalado"
+    lines = (r.stdout or r.stderr or "o winget não instalou").strip().splitlines()
+    return False, (lines[-1] if lines else "o winget não instalou")[:200]
+
+
 def running() -> bool:
     if sys.platform != "win32":
         return False
