@@ -46,7 +46,7 @@ KEY_CHOICES = [
     ("Alt esquerdo", 0xE2), ("Win esquerdo", 0xE3), ("Ctrl direito", 0xE4),
     ("Shift direito", 0xE5), ("Alt direito", 0xE6), ("Win direito", 0xE7),
 ]
-MOUSE_CHOICES = [("Esquerdo", 1), ("Direito", 2), ("Meio", 3), ("Voltar", 4), ("Avançar", 5)]
+MOUSE_CHOICES = [("Esquerdo", 1), ("Direito", 2), ("Meio", 4), ("Voltar", 8), ("Avançar", 16)]
 LAYERS = [("Base", 0), ("Fn", 1), ("Fn2", 2)]
 REPEATS = [
     ("Uma vez", "once"),
