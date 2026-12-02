@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QCheckBox, QHBoxLayout, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QCheckBox, QHBoxLayout
 
 from ..color import RGB
 from ..devices.ucal import SLOTS
@@ -29,11 +29,6 @@ class UcalCalibration:
         self._dirty = False
         self._saving = False
 
-        self.box = QWidget()
-        root = QVBoxLayout(self.box)
-        root.setContentsMargins(0, 0, 0, 0)
-        root.setSpacing(14)
-
         self.memory_box, ml = section(
             "Memória do teclado",
             "Edite as cores e as teclas acima sem enviar nada ao USB. Quando terminar, grave uma única vez no "
@@ -55,8 +50,6 @@ class UcalCalibration:
             "muted", wrap=True,
         )
         ml.addWidget(self.memory_status)
-        root.addWidget(self.memory_box)
-
         self.calibration_box, lay = section(
             "Calibrar teclas",
             "O teclado não informa qual LED é qual tecla. Clique em Começar: um LED acende em branco; clique no "
@@ -83,8 +76,6 @@ class UcalCalibration:
         self.keys.painted.connect(self._clicked)
         win.theme_widget(self.keys)
         lay.addWidget(self.keys)
-        root.addWidget(self.calibration_box)
-
         self.history: list[str] = []
         self.slot = self._next_free(0)
         self.active = False
