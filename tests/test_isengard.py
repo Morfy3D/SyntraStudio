@@ -5,7 +5,8 @@ from syntra_studio.fans import RpmSensor, Snapshot, Temp
 from syntra_studio.isengard import (
     IsengardService,
     PortCandidate,
-    ProtocolNotVerifiedError,
+    IsengardSerialTransport,
+    encode_status_packet,
     USB_PID,
     USB_VID,
     fan_rpm_options,
@@ -60,11 +61,13 @@ def test_sensor_lists_never_mix_temperature_pump_and_fan_categories():
     )
 
     assert {key for key, _ in temperature_options(snapshot)} == {"cpu-temp", "gpu-temp"}
-    assert {key for key, _ in pump_rpm_options(snapshot)} == {"pump"}
-    assert {key for key, _ in fan_rpm_options(snapshot)} == {"fan1", "fan2"}
+    # Both RPM fields expose the full inventory. LHM can report the pump as "Fan".
+    expected_rpm = {"pump", "fan1", "fan2"}
+    assert {key for key, _ in pump_rpm_options(snapshot)} == expected_rpm
+    assert {key for key, _ in fan_rpm_options(snapshot)} == expected_rpm
 
 
-def test_selected_values_reject_ids_from_the_wrong_sensor_category():
+def test_selected_values_reject_temperature_ids_in_rpm_fields_but_accept_generic_fan_as_pump():
     snapshot = Snapshot(
         available=True,
         temps=[Temp("cpu-temp", "CPU Package", "CPU", 42.0)],
@@ -80,7 +83,8 @@ def test_selected_values_reject_ids_from_the_wrong_sensor_category():
         "fan_rpm_sensor": "pump",
     })
 
-    assert values == {"temperature": None, "pump_rpm": None, "fan_rpm": None}
+    # A SensorType.Fan entry may physically be the pump; it remains a valid RPM choice.
+    assert values == {"temperature": None, "pump_rpm": 1100, "fan_rpm": 1800}
 
 
 def test_valid_selected_sources_return_their_own_units():
@@ -102,8 +106,176 @@ def test_valid_selected_sources_return_their_own_units():
     assert values == {"temperature": 42.0, "pump_rpm": 1800, "fan_rpm": 1100}
 
 
-def test_serial_write_is_blocked_until_protocol_is_verified():
+class FakeSerial:
+    def __init__(self, **kwargs):
+        self.kwargs = kwargs
+        self.is_open = True
+        self.writes = []
+        self.closed = False
+
+    def reset_input_buffer(self):
+        pass
+
+    def write(self, packet):
+        self.writes.append(bytes(packet))
+        return len(packet)
+
+    def flush(self):
+        pass
+
+    def read(self, size):
+        return bytes((0x21,))
+
+    def close(self):
+        self.closed = True
+        self.is_open = False
+
+
+def test_status_packet_encodes_temperature_and_both_rpm_values_big_endian():
+    packet = encode_status_packet(42.5, 1800, 1100)
+
+    assert packet == bytes((0x01, 0x01, 0x01, 0xA9, 0x07, 0x08, 0x04, 0x4C))
+
+
+def test_status_packet_clamps_values_to_display_ranges():
+    packet = encode_status_packet(120.0, 12000, -10)
+
+    assert packet == bytes((0x01, 0x01, 0x03, 0xE7, 0x27, 0x0F, 0x00, 0x00))
+
+
+def test_status_packet_rejects_non_finite_sensor_values():
+    with pytest.raises(ValueError):
+        encode_status_packet(float("nan"), 1800, 1100)
+
+
+def test_serial_transport_opens_ch340_using_115200_8n1_and_reads_ack():
+    created = []
+
+    def factory(**kwargs):
+        serial_port = FakeSerial(**kwargs)
+        created.append(serial_port)
+        return serial_port
+
+    transport = IsengardSerialTransport(serial_factory=factory)
+    transport.open("COM3")
+    response = transport.exchange(bytes((0x01, 0x01, 0x00, 0x2A, 0x07, 0x08, 0x04, 0x4C)))
+
+    assert created[0].kwargs == {
+        "port": "COM3", "baudrate": 115200, "bytesize": 8, "parity": "N",
+        "stopbits": 1, "timeout": 0.15, "write_timeout": 1.0,
+    }
+    assert created[0].writes == [bytes((0x01, 0x01, 0x00, 0x2A, 0x07, 0x08, 0x04, 0x4C))]
+    assert response == bytes((0x21,))
+    transport.close()
+    assert created[0].closed
+
+
+def test_service_transmits_selected_values_to_detected_ch340():
+    snapshot = Snapshot(
+        available=True,
+        temps=[Temp("cpu-temp", "CPU Package", "CPU", 42.5)],
+        rpm_sensors=[
+            RpmSensor("pump", "Pump sensor reported as Fan", "Cooler", 1800),
+            RpmSensor("fans", "Radiator fans", "Cooler", 1100),
+        ],
+    )
+    config = Config(isengard={
+        "temperature_sensor": "cpu-temp",
+        "pump_rpm_sensor": "pump",
+        "fan_rpm_sensor": "fans",
+    })
+    sent = []
+
+    def factory(**kwargs):
+        serial_port = FakeSerial(**kwargs)
+        sent.append(serial_port)
+        return serial_port
+
+    service = IsengardService(
+        FakeFanServiceWithSnapshot(snapshot),
+        config,
+        port_provider=lambda: [PortCandidate("COM3", "USB-SERIAL CH340", USB_VID, USB_PID)],
+        serial_factory=factory,
+    )
+    service.scan()
+
+    assert service.write_display_update(selected_values(snapshot, config.isengard))
+    assert sent[0].writes == [bytes((0x01, 0x01, 0x01, 0xA9, 0x07, 0x08, 0x04, 0x4C))]
+    service.stop()
+
+
+class FakeFanServiceWithSnapshot:
+    def __init__(self, snapshot):
+        self._snapshot = snapshot
+
+    def snapshot(self):
+        return self._snapshot
+
+
+def test_transmission_can_be_paused_and_is_enabled_by_default():
     service = IsengardService(FakeFanService(), Config(), port_provider=lambda: [])
 
-    with pytest.raises(ProtocolNotVerifiedError):
-        service.write_display_update({"temperature": 42.0, "pump_rpm": 1800, "fan_rpm": 1100})
+    assert service.transmission_enabled()
+    service.set_transmission_enabled(False)
+    assert not service.transmission_enabled()
+    assert service.status().transmission_state == "Transmissão pausada pelo usuário."
+
+
+def test_custom_fan_and_component_names_are_reflected_in_both_rpm_selectors():
+    snapshot = Snapshot(
+        available=True,
+        rpm_sensors=[RpmSensor("/lpc/nct/fan/1", "Fan #1", "SuperFrame Controller", 1800)],
+    )
+    fan_config = {
+        "controls": {"/lpc/nct/control/1": {"name": "Bomba do Water Cooler"}},
+        "components": {"SuperFrame Controller": "Water Cooler"},
+    }
+
+    pump = dict(pump_rpm_options(snapshot, fan_config))
+    fans = dict(fan_rpm_options(snapshot, fan_config))
+
+    assert pump == fans
+    assert pump["/lpc/nct/fan/1"] == "Bomba do Water Cooler · Water Cooler"
+
+
+def test_display_refresh_interval_defaults_to_one_second():
+    service = IsengardService(FakeFanService(), Config(), port_provider=lambda: [])
+
+    assert service.display_refresh_interval() == 1.0
+
+
+def test_display_refresh_interval_is_configurable_clamped_and_persisted():
+    config = Config()
+    service = IsengardService(FakeFanService(), config, port_provider=lambda: [])
+
+    assert service.set_display_refresh_interval(2.5) == 2.5
+    assert config.isengard["display_refresh_interval"] == 2.5
+    assert service.display_refresh_interval() == 2.5
+    assert service.set_display_refresh_interval(0.1) == 0.5
+    assert service.set_display_refresh_interval(99) == 10.0
+
+
+def test_display_updates_obey_the_configured_interval():
+    service = IsengardService(FakeFanService(), Config(), port_provider=lambda: [])
+    service.set_display_refresh_interval(1.5)
+    sent = []
+    service.write_display_update = lambda values: sent.append(values)
+    values = {"temperature": 42.0, "pump_rpm": 1800, "fan_rpm": 1100}
+
+    assert service.update_display_if_due(values, now=10.0)
+    assert not service.update_display_if_due(values, now=11.4)
+    assert service.update_display_if_due(values, now=11.5)
+    assert sent == [values, values]
+
+
+def test_update_interval_change_resets_the_send_schedule():
+    service = IsengardService(FakeFanService(), Config(), port_provider=lambda: [])
+    service.set_display_refresh_interval(2.0)
+    sent = []
+    service.write_display_update = lambda values: sent.append(values)
+
+    assert service.update_display_if_due({}, now=10.0)
+    assert not service.update_display_if_due({}, now=11.0)
+    service.set_display_refresh_interval(3.0)
+    assert service.update_display_if_due({}, now=11.0)
+    assert len(sent) == 2

@@ -12,7 +12,8 @@ from PySide6.QtWidgets import (QAbstractButton, QComboBox, QFrame, QGridLayout, 
                                QSizePolicy, QSlider, QVBoxLayout, QWidget)
 
 from .. import elevation
-from ..fans import DEFAULT_FAILSAFE, PRESET_NAMES, PRESETS, FanChannel, fan_settings
+from ..fans import (DEFAULT_FAILSAFE, PRESET_NAMES, PRESETS, FanChannel, RpmSensor, component_display_name,
+                    fan_settings, rpm_sensor_name)
 from .pages import page_base, section
 from .games_page import Expander, GridHost
 from .widgets import ChipGroup, Stepper, ThemedWidget, ToggleSwitch, button, clear_layout, icon_pixmap, label
@@ -261,6 +262,12 @@ class FanRow(QFrame):
         cur.update(changes)
         controls[self.fan.id] = cur
         self.win._save_timer.start()
+        if "name" in changes:
+            for card in self.page.cards.values():
+                card.update()
+            self.page._rebuild_sensors(self.win.fans.snapshot(), force=True)
+            if getattr(self.win, "isengard_page", None) is not None:
+                self.win.isengard_page.refresh()
 
     def _mode(self, mode: str) -> None:
         if mode == "curve" and not self._settings()["source"]:
@@ -596,30 +603,77 @@ class FansPage(QWidget):
         self._relayout(force=True)
 
     # -- sensores por componente -------------------------------------------------
-    def _sensors(self, snap) -> dict[str, list[tuple[str, str, str]]]:
+    def _sensors(self, snap) -> dict[str, tuple[str, list[tuple[str, str, str]]]]:
+        cfg = self.win.manager.config.fans
         groups: dict[str, list[tuple[str, str, str]]] = {}
-        for t in self.temps:
-            groups.setdefault(t.hardware or "Outros", []).append((t.id, t.name, "temp"))
-        for f in snap.fans:
-            if (f.rpm or 0) > 0:
-                groups.setdefault(f.hardware or "Outros", []).append((f.id + "#rpm", f.name, "rpm"))
-        return groups
 
-    def _rebuild_sensors(self, snap) -> None:
+        def add(hardware: str, item: tuple[str, str, str]) -> None:
+            groups.setdefault(hardware or "Outros", []).append(item)
+
+        for sensor in self.temps:
+            add(sensor.hardware, (sensor.id, sensor.name, "temp"))
+
+        rpm_sensors = list(snap.rpm_sensors)
+        if not rpm_sensors:  # compatibilidade com snapshots/backends antigos
+            rpm_sensors = [
+                RpmSensor(
+                    fan.id.replace("/control/", "/fan/"),
+                    fan.name, fan.hardware, fan.rpm,
+                )
+                for fan in snap.fans if fan.rpm is not None
+            ]
+        for sensor in rpm_sensors:
+            if (sensor.rpm or 0) > 0:
+                name = rpm_sensor_name(cfg, sensor.id, sensor.name)
+                add(sensor.hardware, (sensor.id + "#rpm", name, "rpm"))
+
+        return {
+            hardware: (component_display_name(cfg, hardware), items)
+            for hardware, items in groups.items()
+        }
+
+    def _save_component_name(self, hardware: str, editor: QLineEdit) -> None:
+        aliases = self.win.manager.config.fans.setdefault("components", {})
+        custom = editor.text().strip()
+        if custom and custom.casefold() != hardware.casefold():
+            aliases[hardware] = custom
+        else:
+            aliases.pop(hardware, None)
+        self.win.manager.save()
+        self._rebuild_sensors(self.win.fans.snapshot(), force=True)
+        if getattr(self.win, "isengard_page", None) is not None:
+            self.win.isengard_page.refresh()
+
+    def _rebuild_sensors(self, snap, force: bool = False) -> None:
         groups = self._sensors(snap)
-        ids = tuple(sid for items in groups.values() for sid, _n, _k in items)
-        if ids == self._sensor_ids:
+        signature = tuple(
+            (hardware, display, tuple(items))
+            for hardware, (display, items) in groups.items()
+        )
+        if signature == self._sensor_ids and not force:
             return
-        self._sensor_ids = ids
+        self._sensor_ids = signature
         clear_layout(self.sensor_grid)
         self.tiles = []
-        for gi, (hw, items) in enumerate(groups.items()):
+        cfg = self.win.manager.config.fans
+        for gi, (hardware, (display, items)) in enumerate(groups.items()):
             box = QFrame()
             box.setObjectName("zoneEditor")
             bl = QVBoxLayout(box)
             bl.setContentsMargins(16, 14, 16, 16)
             bl.setSpacing(10)
-            bl.addWidget(label(hw, "field"))
+            head = QHBoxLayout()
+            title = label("Componente", "field")
+            head.addWidget(title)
+            component_editor = QLineEdit(display)
+            component_editor.setObjectName("inline")
+            component_editor.setAccessibleName(f"Nome do componente {hardware}")
+            component_editor.setToolTip(f"Nome compartilhado do componente {hardware} em todas as abas")
+            component_editor.editingFinished.connect(
+                lambda h=hardware, editor=component_editor: self._save_component_name(h, editor)
+            )
+            head.addWidget(component_editor, 1)
+            bl.addLayout(head)
             grid = QGridLayout()
             grid.setSpacing(10)
             for i, (sid, name, kind) in enumerate(items):
@@ -673,9 +727,15 @@ class FansPage(QWidget):
         for t in snap.temps:
             if t.value is not None and t.value > 0:
                 self.hist.setdefault(t.id, deque(maxlen=HISTORY)).append(float(t.value))
-        for f in snap.fans:
-            if f.rpm is not None:
-                self.hist.setdefault(f.id + "#rpm", deque(maxlen=HISTORY)).append(float(f.rpm))
+        rpm_sensors = list(snap.rpm_sensors)
+        if rpm_sensors:
+            for sensor in rpm_sensors:
+                if sensor.rpm is not None:
+                    self.hist.setdefault(sensor.id + "#rpm", deque(maxlen=HISTORY)).append(float(sensor.rpm))
+        else:  # compatibilidade com snapshots antigos
+            for fan in snap.fans:
+                if fan.rpm is not None:
+                    self.hist.setdefault(fan.id + "#rpm", deque(maxlen=HISTORY)).append(float(fan.rpm))
         if len([t for t in snap.temps if t.value]) != len(self.temps) or not self.cards:
             self.refresh()
         for tile in self.tiles:

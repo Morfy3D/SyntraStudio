@@ -31,7 +31,7 @@ O OpenRGB não precisa estar instalado, aberto ou executando como servidor separ
 
 O foco de distribuição e suporte do projeto é **Windows 10 e Windows 11 (64 bits)**. A presença de caminhos internos para outros sistemas não significa que exista um fluxo oficial de build, instalação ou suporte para eles.
 
-> **Versão do código:** `0.7.1` (`syntra_studio/__init__.py` e `pyproject.toml`).
+> **Versão do código:** `0.7.2` (`syntra_studio/__init__.py` e `pyproject.toml`).
 
 ## Funcionalidades
 
@@ -142,10 +142,15 @@ A disponibilidade depende da placa-mãe, GPU, firmware, drivers e permissões do
 A integração Isengard é independente dos dispositivos RGB e aparece como um dispositivo próprio na navegação quando o adaptador USB-Serial CH340 esperado é detectado (`VID_1A86`, `PID_7523`).
 
 - Página individual com seleção separada de temperatura, RPM da bomba e RPM das fans.
-- O campo de temperatura aceita apenas sensores térmicos; bomba e fans usam listas separadas de sensores RPM.
+- O campo de temperatura aceita apenas sensores térmicos; os campos de bomba e fans listam todo o inventário RPM para permitir selecionar uma bomba que o LibreHardwareMonitor classifique como `Fan`.
+- Os nomes personalizados de fans e componentes são compartilhados entre a página Fans, os cartões de sensores e a página Isengard.
+- Transmissão serial experimental pelo CH340 em 115200 baud, 8N1. O pacote contém temperatura em décimos de °C e RPM da bomba/fans em inteiros de 16 bits big-endian; a confirmação esperada é `0x21`.
+- Keepalive `02 01 00` para manter o display ativo, enviado a cada 69 segundos enquanto a conexão permanece aberta.
+- Intervalo de atualização configurável entre 0,5 e 10 segundos, padrão de 1 segundo; a preferência fica salva localmente.
+- O envio começa automaticamente quando o CH340 é detectado e os três sensores foram selecionados; pode ser pausado pelo controle da página Isengard.
 - Reaproveita o snapshot do `FanService`; não inicia uma segunda instância do LibreHardwareMonitor.
-- Não acessa OpenRGB, iCUE ou a Commander Core XT.
-- **Limitação da versão 0.7.1:** a detecção e a seleção das fontes estão implementadas, mas a escrita serial permanece bloqueada até validar protocolo, escala dos campos e checksum. Nenhum pacote experimental é enviado.
+- A comunicação serial não acessa PWM, OpenRGB, iCUE ou a Commander Core XT.
+- **Validação física pendente:** o protocolo foi publicado por um projeto comunitário testado no Isengard Smart 240 mm com CH340 `1A86:7523`; a variante SF-W360B-S de 360 mm precisa ser confirmada no hardware do usuário. O Syntra exibe o estado de envio e se recebeu ACK.
 ### Perfis e experiência de uso
 
 - Criação, aplicação, duplicação, renomeação e exclusão de perfis.

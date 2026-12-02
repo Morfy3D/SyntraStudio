@@ -4,7 +4,7 @@ from __future__ import annotations
 import time
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QComboBox, QHBoxLayout, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QCheckBox, QComboBox, QDoubleSpinBox, QHBoxLayout, QVBoxLayout, QWidget
 
 from ..isengard import (
     fan_rpm_options,
@@ -45,11 +45,11 @@ class IsengardPage(QWidget):
 
         info, il = section(
             "Indicadores do display",
-            "Cada campo aceita somente sensores da mesma categoria. A posição e a função dos indicadores físicos não mudam.",
+            "Temperatura aceita apenas sensores térmicos. Bomba e fans aceitam qualquer RPM detectado: o LibreHardwareMonitor pode chamar a bomba de Fan. Escolha manualmente o sensor correto para cada indicador.",
         )
         self.temperature = self._sensor_row(il, "Temperatura", "Selecione um sensor térmico")
-        self.pump_rpm = self._sensor_row(il, "Velocidade da bomba", "Selecione um sensor RPM de bomba")
-        self.fan_rpm = self._sensor_row(il, "Velocidade das fans", "Selecione um sensor RPM de fan")
+        self.pump_rpm = self._sensor_row(il, "Velocidade da bomba", "Selecione a leitura RPM da bomba…")
+        self.fan_rpm = self._sensor_row(il, "Velocidade das fans", "Selecione a leitura RPM das fans…")
         lay.addWidget(info)
 
         preview, pl = section("Leituras selecionadas", "Valores atuais fornecidos pelo monitoramento do Syntra.")
@@ -61,10 +61,38 @@ class IsengardPage(QWidget):
         self._preview_row(pl, "Fans", self.fan_value)
         lay.addWidget(preview)
 
+        refresh_box, rfl = section(
+            "Atualização do display",
+            "Defina o intervalo entre as atualizações. O mesmo ajuste será usado pelo envio de telemetria quando o protocolo estiver habilitado.",
+        )
+        refresh_row = QHBoxLayout()
+        refresh_row.addWidget(label("Atualizar a cada", "field"))
+        self.display_refresh_interval = QDoubleSpinBox()
+        self.display_refresh_interval.setRange(0.5, 10.0)
+        self.display_refresh_interval.setSingleStep(0.5)
+        self.display_refresh_interval.setDecimals(1)
+        self.display_refresh_interval.setSuffix(" s")
+        self.display_refresh_interval.setValue(self.win.isengard.display_refresh_interval())
+        self.display_refresh_interval.setAccessibleName("Intervalo de atualização do display")
+        self.display_refresh_interval.setToolTip("De 0,5 a 10 segundos. O padrão é 1 segundo.")
+        self.display_refresh_interval.valueChanged.connect(self._save_display_refresh_interval)
+        refresh_row.addWidget(self.display_refresh_interval)
+        refresh_row.addStretch()
+        rfl.addLayout(refresh_row)
+        lay.addWidget(refresh_box)
+
         protocol, pr = section("Comunicação com o display")
+        self.transmission_enabled = QCheckBox("Enviar dados para o display")
+        self.transmission_enabled.setChecked(self.win.isengard.transmission_enabled())
+        self.transmission_enabled.setAccessibleName("Ativar transmissão para o display Isengard")
+        self.transmission_enabled.toggled.connect(self._set_transmission_enabled)
+        pr.addWidget(self.transmission_enabled)
+        self.transmission_status = label(self.win.isengard.status().transmission_state, "muted", wrap=True)
+        pr.addWidget(self.transmission_status)
         self.protocol_note = label(
-            "O CH340 é identificado sem abrir a porta COM. O envio de dados permanece bloqueado nesta versão "
-            "até confirmar o protocolo, a escala dos campos e o checksum. Nenhum pacote experimental será enviado.",
+            "Protocolo serial experimental: CH340 · 115200 baud · 8N1 · ACK 0x21. "
+            "O enquadramento foi publicado para o Isengard Smart 240 mm; a variante 360 mm precisa ser validada "
+            "no display físico. A transmissão não altera PWM nem RGB.",
             "warn", wrap=True,
         )
         pr.addWidget(self.protocol_note)
@@ -96,6 +124,16 @@ class IsengardPage(QWidget):
         self.win.isengard.scan()
         self.refresh()
         self.win._update_isengard_nav()
+
+    def _save_display_refresh_interval(self, seconds: float) -> None:
+        self.win.isengard.set_display_refresh_interval(seconds)
+        self.win.manager.save()
+        self._last_tick = 0.0
+
+    def _set_transmission_enabled(self, enabled: bool) -> None:
+        self.win.isengard.set_transmission_enabled(enabled)
+        self.win.manager.save()
+        self.transmission_status.setText(self.win.isengard.status().transmission_state)
 
     def _save_selection(self, combo: QComboBox) -> None:
         settings = self.win.manager.config.isengard
@@ -141,6 +179,10 @@ class IsengardPage(QWidget):
 
     def refresh(self, source=None) -> None:
         status = self.win.isengard.status()
+        self.transmission_enabled.blockSignals(True)
+        self.transmission_enabled.setChecked(self.win.isengard.transmission_enabled())
+        self.transmission_enabled.blockSignals(False)
+        self.transmission_status.setText(status.transmission_state)
         if status.detected:
             extra = (f" · {len(status.candidates)} adaptadores compatíveis" if len(status.candidates) > 1 else "")
             self.connection.setText(
@@ -152,17 +194,17 @@ class IsengardPage(QWidget):
             self.connection.setText("Aguardando CH340 compatível (VID 1A86 · PID 7523).")
 
         snap = self.win.fans.snapshot()
-        self._sync_combo(self.temperature, temperature_options(snap), "temperature_sensor",
+        self._sync_combo(self.temperature, temperature_options(snap, self.win.manager.config.fans), "temperature_sensor",
                          "Selecione um sensor de temperatura…")
-        self._sync_combo(self.pump_rpm, pump_rpm_options(snap), "pump_rpm_sensor",
-                         "Nenhum sensor de bomba identificado")
-        self._sync_combo(self.fan_rpm, fan_rpm_options(snap), "fan_rpm_sensor",
-                         "Nenhum sensor de fan identificado")
+        self._sync_combo(self.pump_rpm, pump_rpm_options(snap, self.win.manager.config.fans), "pump_rpm_sensor",
+                         "Nenhum sensor RPM detectado")
+        self._sync_combo(self.fan_rpm, fan_rpm_options(snap, self.win.manager.config.fans), "fan_rpm_sensor",
+                         "Nenhum sensor RPM detectado")
         self._update_preview()
 
     def tick(self) -> None:
         now = time.monotonic()
-        if now - self._last_tick < 1.0:
+        if now - self._last_tick < self.win.isengard.display_refresh_interval():
             return
         self._last_tick = now
         self.refresh()
