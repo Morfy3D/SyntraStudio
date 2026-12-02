@@ -295,7 +295,7 @@ class ProfileStore:
             # Preferências da interface do painel de sensores não pertencem a perfis de iluminação.
             persistent = {
                 key: copy.deepcopy(cfg.fans[key])
-                for key in ("components", "sensor_dashboard")
+                for key in ("components", "sensor_dashboard", "fan_dashboard")
                 if key in cfg.fans
             }
             cfg.fans.clear()

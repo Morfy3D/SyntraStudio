@@ -15,9 +15,11 @@ import json
 import logging
 import threading
 import time
+from datetime import datetime
 from pathlib import Path
 
 from ..color import BLACK, RGB
+from ..config import config_dir
 from .base import Device, HardwareEffect, Zone
 
 log = logging.getLogger(__name__)
@@ -28,6 +30,29 @@ PLANE_A, PLANE_B, PLANE_C, SLOTS = 8, 134, 260, 126
 CHANNEL_PLANES = {"r": PLANE_A, "g": PLANE_C, "b": PLANE_B}  # inferência condicional (ver docstring)
 TAIL = (386, 520)
 REPORT_GAP = 0.004  # pausa entre os 3 relatórios de uma transação
+UCAL_PRO_SIGNATURE = bytes.fromhex("0300000000ba")
+NATIVE_EFFECTS = {
+    0: ("Desligado", None, False),
+    1: ("Fixo", 0x3A, True),
+    2: ("Respiração", 0x3C, True),
+    3: ("Arco-íris", 0x3E, False),
+    4: ("Flash", 0x40, True),
+    5: ("Chuva", 0x42, True),
+    7: ("Ondas", 0x46, True),
+    8: ("Estrelas", 0x48, True),
+    10: ("Fluxo contínuo", 0x4C, True),
+    11: ("Fluxo", 0x4E, True),
+    12: ("Sombra", 0x50, True),
+    13: ("Onda senoidal", 0x52, True),
+    15: ("Moinho", 0x54, True),
+    16: ("Cascata", 0x58, True),
+    17: ("Florescer", 0x5A, True),
+}
+USER_COLOR_EFFECTS = {1, 2, 4, 5, 7, 8, 10, 11, 12, 13}
+MACRO_PAGE_SIZE = 512
+MACRO_MAX_PAGES = 8
+KEYMAP_LAYERS = 3
+KEYMAP_PAYLOAD_SIZE = 504
 
 
 def templates() -> dict[str, bytes]:
@@ -160,31 +185,65 @@ class UcalTransport:
         self.handle = None
         self.lock = threading.Lock()
 
+    def _ensure_open_unlocked(self) -> None:
+        if self.handle is None:
+            self.handle = self.hid.open_path(self.path)
+            if self.handle is None:
+                raise OSError("não foi possível abrir o Ucal Pro (desconectado ou em uso)")
+
+    def _close_unlocked(self) -> None:
+        if self.handle is not None:
+            self.hid.close(self.handle)
+            self.handle = None
+
     def send(self, reports: list[bytes]) -> None:
         with self.lock:
-            for attempt in (1, 2):  # uma reconexão se o handle caiu (teclado desconectado/reconectado)
-                if self.handle is None:
-                    self.handle = self.hid.open_path(self.path)
-                    if self.handle is None:
-                        raise OSError("não foi possível abrir o Ucal Pro (desconectado ou em uso)")
+            if not reports:
+                raise ValueError("transação HID vazia")
+            self._ensure_open_unlocked()
+            for attempt in (1, 2):
                 ok = True
+                failed_report = 0
                 for r in reports:
                     if len(r) != LENGTH or r[0] != 0x06:
                         raise ValueError("relatório fora do formato capturado")
                     if not self.hid.set_feature(self.handle, r):
                         ok = False
+                        failed_report = r[1]
                         break
-                    time.sleep(REPORT_GAP)  # o firmware perde relatórios colados um no outro
+                    time.sleep(REPORT_GAP)
                 if ok:
                     return
-                log.warning("Ucal Pro: falha ao escrever o relatório 0x%02X (tentativa %d)", r[1], attempt)
-                self.close()
+                log.warning("Ucal Pro: falha ao escrever o relatório 0x%02X (tentativa %d)", failed_report, attempt)
+                self._close_unlocked()
+                if attempt == 1:
+                    self._ensure_open_unlocked()
             raise OSError("o Ucal Pro recusou o relatório")
 
+
+    def read_feature(self, request: bytes, attempts: int = 4) -> bytes:
+        """Solicita um Feature Report e lê a resposta. Apenas leitura, sem comandos de escrita."""
+        if len(request) != LENGTH or request[0] != 0x06 or (request[1] & 0x80) == 0:
+            raise ValueError("solicitação HID de leitura inválida")
+        with self.lock:
+            for attempt in range(attempts):
+                self._ensure_open_unlocked()
+                if not self.hid.set_feature(self.handle, request):
+                    self._close_unlocked()
+                    time.sleep(0.04)
+                    continue
+                time.sleep(0.05)
+                response = self.hid.get_feature(self.handle, request[0], len(request))
+                if (response is not None and len(response) == LENGTH
+                        and response[0] == request[0] and response[1] == request[1]
+                        and response[2] == request[2]):
+                    return response
+                time.sleep(0.04)
+            raise OSError(f"o Ucal Pro não respondeu à leitura HID 0x{request[1]:02X}")
+
     def close(self) -> None:
-        if self.handle is not None:
-            self.hid.close(self.handle)
-            self.handle = None
+        with self.lock:
+            self._close_unlocked()
 
 
 def _quant(c: RGB) -> RGB:
@@ -213,6 +272,98 @@ class UcalProDevice(Device):
         self._preview_slots: dict[int, RGB] = {}
         self._last_stored_slots: dict[int, RGB] | None = None
         self._pending_global_color: RGB | None = None
+        self.signature: bytes | None = None
+        self.macro_supported = False
+        self.macro_status = "Identidade do controlador ainda não verificada."
+        self._last_stored_kind = ""
+        self._last_native_snapshot: tuple[bytes, bytes | None] | None = None
+        self._last_perkey_snapshot: bytes | None = None
+        self._last_stored_reports: list[bytes] | None = None
+
+    def _read_request(self, command: int, index: int, length: int) -> bytes:
+        frame = bytearray(LENGTH)
+        frame[0], frame[1], frame[2] = 0x06, command, index
+        frame[3:6] = bytes([0x00, 0x01, 0x00])
+        frame[6:8] = int(length).to_bytes(2, "little")
+        return bytes(frame)
+
+    def probe_macro_support(self) -> bool:
+        """Só libera escrita de macros após identificar o Ucal Pro pelo código de modelo."""
+        try:
+            response = self.io.read_feature(self._read_request(0x82, 1, 6))
+            signature = response[8:14]
+            self.signature = bytes(signature) if len(signature) == 6 else None
+            self.macro_supported = self.signature == UCAL_PRO_SIGNATURE
+            self.macro_status = (
+                "Ucal Pro identificado: macros habilitados."
+                if self.macro_supported
+                else f"Modelo não validado para gravação de macros ({self.signature.hex() if self.signature else 'sem assinatura'})."
+            )
+        except Exception as exc:
+            self.signature = None
+            self.macro_supported = False
+            self.macro_status = f"Não foi possível identificar o teclado para macros: {exc}"
+        return self.macro_supported
+
+    def read_keymap_layer(self, layer: int, stable: bool = True) -> bytes:
+        if not 0 <= int(layer) < KEYMAP_LAYERS:
+            raise ValueError("camada de teclado fora de 0–2")
+        request = self._read_request(0x83, int(layer), KEYMAP_PAYLOAD_SIZE)
+        first = self.io.read_feature(request)[8:8 + KEYMAP_PAYLOAD_SIZE]
+        if len(first) != KEYMAP_PAYLOAD_SIZE:
+            raise OSError("keymap incompleto")
+        if stable:
+            second = self.io.read_feature(request)[8:8 + KEYMAP_PAYLOAD_SIZE]
+            if first != second:
+                raise OSError(f"leitura instável do keymap da camada {layer}; nada foi gravado")
+        if layer == 0 and not any(first):
+            raise OSError("camada principal veio zerada; leitura recusada por segurança")
+        return bytes(first)
+
+    def read_all_keymaps(self) -> list[bytes]:
+        if not self.macro_supported:
+            raise PermissionError(self.macro_status)
+        return [self.read_keymap_layer(layer) for layer in range(KEYMAP_LAYERS)]
+
+    def write_macro_blob(self, blob: bytes) -> int:
+        """Grava o catálogo em páginas 512 B. Não existe leitura de retorno dos macros."""
+        if not self.macro_supported:
+            raise PermissionError(self.macro_status)
+        if not blob or len(blob) > MACRO_PAGE_SIZE * MACRO_MAX_PAGES:
+            raise ValueError("bloco de macros vazio ou acima do limite seguro")
+        chunks = [blob[i:i + MACRO_PAGE_SIZE] for i in range(0, len(blob), MACRO_PAGE_SIZE)]
+        total = len(chunks)
+        for page, chunk in enumerate(chunks):
+            frame = bytearray(LENGTH)
+            frame[0:6] = bytes([0x06, 0x05, 0x00, 0x00, total, page])
+            frame[6:8] = len(chunk).to_bytes(2, "little")
+            frame[8:8 + len(chunk)] = chunk
+            self.io.send([bytes(frame)])
+            time.sleep(0.06)
+        return total
+
+    def write_keymap_layer(self, layer: int, payload: bytes) -> None:
+        """Grava camada de macros e verifica a releitura antes de declarar sucesso."""
+        if not self.macro_supported:
+            raise PermissionError(self.macro_status)
+        if not 0 <= int(layer) < KEYMAP_LAYERS:
+            raise ValueError("camada de teclado fora de 0–2")
+        if len(payload) != KEYMAP_PAYLOAD_SIZE:
+            raise ValueError(f"keymap deve ter {KEYMAP_PAYLOAD_SIZE} bytes")
+        if layer == 0 and not any(payload):
+            raise ValueError("não é permitido apagar a camada principal inteira")
+        data = bytearray(512)
+        data[:KEYMAP_PAYLOAD_SIZE] = payload
+        data[510:512] = bytes([0x5A, 0xA5])
+        frame = bytearray(LENGTH)
+        frame[0:8] = bytes([0x06, 0x03, int(layer), 0x00, 0x01, 0x00,
+                            KEYMAP_PAYLOAD_SIZE & 0xFF, KEYMAP_PAYLOAD_SIZE >> 8])
+        frame[8:520] = data
+        self.io.send([bytes(frame)])
+        time.sleep(0.06)
+        actual = self.read_keymap_layer(layer, stable=True)
+        if actual != payload:
+            raise OSError("o Ucal Pro não confirmou o keymap gravado; compare com o backup local")
 
     @property
     def id(self) -> str:
@@ -227,12 +378,23 @@ class UcalProDevice(Device):
         return [self._zone]
 
     def hardware_effects(self) -> list[HardwareEffect]:
-        return [HardwareEffect("global", "Cor única (comando global do teclado)", 1, False, False, False)]
+        if not self.macro_supported:
+            return [HardwareEffect("global", "Cor única (modo legado)", 1, False, False, False)]
+        effects = []
+        for effect_id, (name, offset, _has_color) in NATIVE_EFFECTS.items():
+            effects.append(HardwareEffect(
+                f"native_{effect_id}", name,
+                1 if effect_id in USER_COLOR_EFFECTS else 0,
+                bool(effect_id and offset is not None), False, bool(effect_id)
+            ))
+        return effects
 
     def apply_hardware_effect(self, effect_id, colors=None, speed=2, direction=1) -> None:
-        """Seleciona o modo de cor global localmente; não grava até o usuário confirmar."""
+        """Guarda a seleção nativa como rascunho; a memória só muda no botão Gravar."""
         if effect_id == "global":
             self._pending_global_color = (colors or [RGB(255, 255, 255)])[0]
+        else:
+            self._pending_native_effect = str(effect_id)
 
     def slots_for(self, colors: list[RGB]) -> dict[int, RGB]:
         """Cor de cada slot: a calibração da pessoa vale; o resto usa o mapa provisório."""
@@ -256,27 +418,186 @@ class UcalProDevice(Device):
         }
 
     def store_frame(self, frame: dict[int, list[RGB]]) -> int:
-        """Grava uma imagem personalizada na memória do controlador em uma única transação."""
-        slots = {
-            n: _quant(c) for n, c in self.slots_for(frame.get(0) or []).items()
-        }
-        self.io.send(build_individual(self.t, self.base, slots))
+        """Grava uma imagem por tecla sem substituir campos desconhecidos da configuração."""
+        slots = {n: _quant(c) for n, c in self.slots_for(frame.get(0) or []).items()}
+        if self.macro_supported:
+            config = self._read_checked_block(0x84, 0x80, 0x7E)
+            old_per_key = self._read_raw_block(0x86, 0x17A)
+            backup = self._backup_native_state(config, None, old_per_key)
+            per_key = bytearray(0x17A)
+            for n, c in slots.items():
+                per_key[n] = c.r
+                per_key[0x7E + n] = c.g
+                per_key[0xFC + n] = c.b
+            self._write_block(0x06, bytes(per_key), declared_length=0x180)
+            if self._read_raw_block(0x86, 0x17A) != bytes(per_key):
+                raise OSError(f"O teclado não confirmou a imagem por tecla; backup salvo em {backup.name}.")
+            mutable_config = bytearray(config)
+            mutable_config[0x0A] = 21
+            mutable_config[0x09] = 1
+            self._write_block(0x04, bytes(mutable_config))
+            if self._read_checked_block(0x84, 0x80, 0x7E) != bytes(mutable_config):
+                raise OSError(f"O teclado não confirmou o modo por tecla; backup salvo em {backup.name}.")
+            self._last_native_snapshot = (bytes(mutable_config), None)
+            self._last_perkey_snapshot = bytes(per_key)
+            self._last_stored_reports = None
+            self._last_stored_kind = "native"
+        else:
+            reports = build_individual(self.t, self.base, slots)
+            self.io.send(reports)
+            self._last_stored_reports = reports
+            self._last_stored_kind = "individual"
         self._last_stored_slots = dict(slots)
         self._preview_slots = dict(slots)
         self._pending_global_color = None
         return len(slots)
 
+    def _read_raw_block(self, command: int, length: int) -> bytes:
+        request = self._read_request(command, 0, length)
+        first = self.io.read_feature(request)[8:8 + length]
+        second = self.io.read_feature(request)[8:8 + length]
+        if len(first) != length or first != second:
+            raise OSError(f"Leitura instável do bloco HID 0x{command:02X}; nada foi gravado.")
+        return bytes(first)
+
+    def _read_checked_block(self, command: int, length: int, marker_offset: int | None = None) -> bytes:
+        data = self._read_raw_block(command, length)
+        if not any(data):
+            raise OSError(f"Bloco HID 0x{command:02X} veio zerado; gravação bloqueada.")
+        if marker_offset is not None:
+            if data[marker_offset:marker_offset + 2] != bytes([0x5A, 0xA5]):
+                raise OSError(f"Assinatura do bloco HID 0x{command:02X} não confere; gravação bloqueada.")
+        return data
+
+    def _write_block(self, command: int, data: bytes, declared_length: int | None = None) -> None:
+        if len(data) > LENGTH - 8:
+            raise ValueError("Bloco excede o tamanho do relatório HID.")
+        length = len(data) if declared_length is None else int(declared_length)
+        if length < len(data) or length > LENGTH - 8:
+            raise ValueError("Comprimento declarado do relatório HID inválido.")
+        frame = bytearray(LENGTH)
+        frame[0:8] = bytes([0x06, command, 0, 0, 1, 0, length & 0xFF, (length >> 8) & 0xFF])
+        frame[8:8 + len(data)] = data
+        self.io.send([bytes(frame)])
+        time.sleep(0.06)
+
+    def _backup_native_state(self, config: bytes, colors: bytes | None, per_key: bytes | None = None) -> Path:
+        directory = config_dir() / "ucal-rgb-backups"
+        directory.mkdir(parents=True, exist_ok=True)
+        path = directory / f"ucal-rgb-{datetime.now():%Y%m%d-%H%M%S-%f}.json"
+        payload = {
+            "format": 1,
+            "device_signature": self.signature.hex() if self.signature else None,
+            "created_at": datetime.now().isoformat(timespec="seconds"),
+            "config_hex": config.hex(),
+            "color_table_hex": colors.hex() if colors is not None else None,
+            "per_key_hex": per_key.hex() if per_key is not None else None,
+        }
+        path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        return path
+
+    def capture_state_for_restore(self) -> None:
+        """Lê o estado atual antes da calibração temporária, sem escrever no teclado."""
+        if not self.macro_supported or self.signature != UCAL_PRO_SIGNATURE:
+            return
+        config = self._read_checked_block(0x84, 0x80, 0x7E)
+        per_key = self._read_raw_block(0x86, 0x17A)
+        current_effect = config[0x0A]
+        colors = None
+        if current_effect in USER_COLOR_EFFECTS:
+            colors = self._read_checked_block(0x8A, 0x200, 506)
+        self._last_native_snapshot = (config, colors)
+        self._last_perkey_snapshot = per_key
+        self._last_stored_reports = None
+        self._last_stored_kind = "native"
+
+    def store_native_effect(self, effect_id: int, color: RGB | None = None,
+                            brightness: float = 1.0, speed: float = 1.0) -> Path:
+        """Altera modo nativo via read-modify-write, exige identidade e marcadores e confirma por releitura."""
+        if not self.macro_supported or self.signature != UCAL_PRO_SIGNATURE:
+            raise PermissionError(self.macro_status)
+        if effect_id not in NATIVE_EFFECTS:
+            raise ValueError(f"Modo nativo {effect_id} não está validado para este firmware.")
+
+        config = self._read_checked_block(0x84, 0x80, 0x7E)
+        per_key = self._read_raw_block(0x86, 0x17A)
+        name, offset, has_color = NATIVE_EFFECTS[effect_id]
+        color_table = None
+        old_color_table = None
+
+        if has_color and effect_id in USER_COLOR_EFFECTS:
+            color_table = self._read_checked_block(0x8A, 0x200, 506)
+            old_color_table = color_table
+            if color is not None:
+                mutable = bytearray(color_table)
+                palette_offset = effect_id * 21
+                mutable[palette_offset:palette_offset + 3] = bytes([color.r, color.g, color.b])
+                color_table = bytes(mutable)
+
+        mutable_config = bytearray(config)
+        mutable_config[0x0A] = effect_id
+        mutable_config[0x09] = 0
+        if offset is not None:
+            mutable_config[offset] = max(0, min(9, round(float(brightness) * 9)))
+            speed_level = max(0, min(4, round(float(speed))))
+            color_nibble = 0 if has_color else (7 if effect_id == 3 else 0)
+            mutable_config[offset + 1] = (speed_level << 4) | color_nibble
+
+        backup_path = self._backup_native_state(config, old_color_table, per_key)
+        if color_table is not None and color_table != old_color_table:
+            self._write_block(0x0A, color_table)
+            check_colors = self._read_checked_block(0x8A, 0x200, 506)
+            if (check_colors[:490] != color_table[:490]
+                    or check_colors[506:508] != bytes([0x5A, 0xA5])):
+                raise OSError("O teclado não confirmou a gravação da tabela RGB; consulte o backup local.")
+        self._write_block(0x04, bytes(mutable_config))
+        check_config = self._read_checked_block(0x84, 0x80, 0x7E)
+        if check_config != bytes(mutable_config):
+            raise OSError("O teclado não confirmou o modo RGB gravado; consulte o backup local.")
+
+        self._last_native_snapshot = (bytes(mutable_config), color_table or old_color_table)
+        self._last_perkey_snapshot = per_key
+        self._last_stored_reports = None
+        self._last_stored_kind = "native"
+        self._pending_native_effect = f"native_{effect_id}"
+        return backup_path
+
+    def store_custom_frame(self, frame: dict[int, list[RGB]]) -> int:
+        """Grava o desenho personalizado por tecla na memória não volátil."""
+        return self.store_frame(frame)
+
     def store_global(self, color: RGB) -> None:
-        """Grava a cor única pelo comando global capturado do software da Redragon."""
-        self.io.send(build_global(self.t, color))
+        """Cor única persistida como o modo nativo fixo, quando a identificação foi confirmada."""
+        if self.macro_supported:
+            self.store_native_effect(1, color, brightness=1.0, speed=0.0)
+            self._pending_global_color = color
+            return
+        reports = build_global(self.t, color)
+        self.io.send(reports)
         self._pending_global_color = color
         self._last_stored_slots = None
+        self._last_stored_kind = "global"
+        self._last_stored_reports = reports
 
     def restore_last_stored(self) -> None:
-        """Restaura o último padrão confirmado após uma calibração de slots."""
-        if self._pending_global_color is not None:
-            self.io.send(build_global(self.t, self._pending_global_color))
-        else:
+        """Restaura a última configuração confirmada depois de um teste de calibração."""
+        if self._last_stored_kind == "native" and self._last_native_snapshot is not None:
+            config, colors = self._last_native_snapshot
+            if colors is not None:
+                self._write_block(0x0A, colors)
+                check_colors = self._read_checked_block(0x8A, 0x200, 506)
+                if check_colors[:490] != colors[:490]:
+                    raise OSError("A tabela RGB original não foi restaurada.")
+            if self._last_perkey_snapshot is not None:
+                self._write_block(0x06, self._last_perkey_snapshot, declared_length=0x180)
+                if self._read_raw_block(0x86, 0x17A) != self._last_perkey_snapshot:
+                    raise OSError("A iluminação por tecla original não foi restaurada.")
+            self._write_block(0x04, config)
+            if self._read_checked_block(0x84, 0x80, 0x7E) != config:
+                raise OSError("O modo RGB original não foi restaurado.")
+        elif self._last_stored_reports is not None:
+            self.io.send(self._last_stored_reports)
+        elif self._last_stored_kind == "individual":
             slots = self._last_stored_slots or {}
             self.io.send(build_individual(self.t, self.base, slots))
 
@@ -295,4 +616,7 @@ def detect(mapping: dict[str, int] | None = None) -> UcalProDevice | None:
     if info is None:
         return None
     log.info("Ucal Pro encontrado: %s (usage page 0x%04X, usage 0x%04X)", info.path, info.usage_page, info.usage)
-    return UcalProDevice(UcalTransport(info.path), mapping)
+    device = UcalProDevice(UcalTransport(info.path), mapping)
+    device.probe_macro_support()
+    log.info("Ucal Pro macro capability: %s", device.macro_status)
+    return device

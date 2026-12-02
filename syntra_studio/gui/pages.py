@@ -636,13 +636,18 @@ class DevicePage(QWidget):
         self.ucal = None
         if getattr(d, "kind", "") == "ucal":  # Redragon Ucal Pro direto por USB: calibração tecla -> LED
             from .ucal_page import UcalCalibration
+            from .ucal_macros_page import UcalMacroPanel
 
             self.ucal = UcalCalibration(win, d, editable_sections=self._ucal_edit_sections,
                                          on_store=self._store_ucal_memory)
-            # O comando de personalização fica antes dos controles de iluminação, para ser fácil de encontrar.
+            # Personalização, macros e calibração ficam no próprio painel do teclado.
             lay.insertWidget(3, self.ucal.memory_box)
+            self.ucal_macros = UcalMacroPanel(win, d)
+            lay.addWidget(self.ucal_macros.box)
             lay.addWidget(self.ucal.calibration_box)
-            self._controlled.extend([self.ucal.memory_box, self.ucal.calibration_box])
+            self._controlled.extend([
+                self.ucal.memory_box, self.ucal_macros.box, self.ucal.calibration_box
+            ])
         if getattr(d, "kind", "") == "icue":  # fans que não acendem: teste guiado com relatório
             dsec, dl = section("Diagnóstico", "As fans não acendem ou acendem errado? O teste acende de jeitos "
                                               "diferentes, pergunta o que você viu e cria um relatório para enviar.")
@@ -668,10 +673,22 @@ class DevicePage(QWidget):
             color = RGB.from_hex(colors[0])
             job = lambda: self.device.store_global(color)
             success = "Cor única gravada na memória do Ucal Pro."
+        elif info["hw"]:
+            effect_id = int(str(info["effect"]).removeprefix("native_"))
+            colors = list(settings.colors) or ["#ffffff"]
+            color = RGB.from_hex(colors[0]) if info["colors"] else None
+            job = lambda: self.device.store_native_effect(
+                effect_id, color, brightness=float(settings.brightness), speed=float(settings.speed)
+            )
+            success = f"Modo RGB nativo {info['name']} gravado na memória do Ucal Pro."
         else:
             frame = preview_frame(settings, self.device, 0.0, EffectState(), self.win.manager.canvas)
-            job = lambda: self.device.store_frame(frame)
-            success = "Personalização gravada na memória do Ucal Pro."
+            if info["effect"] == "custom":
+                job = lambda: self.device.store_custom_frame(frame)
+                success = "Personalização por tecla gravada na memória do Ucal Pro."
+            else:
+                job = lambda: self.device.store_frame(frame)
+                success = "Imagem estática do efeito gravada na memória do Ucal Pro."
         if self.ucal is not None:
             self.ucal.set_saving()
         def done(result, exc):

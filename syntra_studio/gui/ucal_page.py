@@ -79,6 +79,7 @@ class UcalCalibration:
         self.history: list[str] = []
         self.slot = self._next_free(0)
         self.active = False
+        self._restore_snapshot_ready = False
         for widget in self.editable_sections:
             widget.setEnabled(False)
         self._refresh()
@@ -158,17 +159,36 @@ class UcalCalibration:
 
     def _restore_stored(self) -> None:
         def done(_res, exc):
+            self._restore_snapshot_ready = False
             if exc is not None:
-                self.win.toast(f"Não foi possível restaurar a iluminação gravada: {exc}", "error")
+                self.win.toast(f"Não foi possível restaurar a iluminação original: {exc}", "error")
         self.win.worker.submit(self.d.restore_last_stored, done)
 
-    def _light(self) -> None:
+    def _begin_probe(self) -> None:
         if self.slot >= SLOTS:
             return
         self.win.manager.engine.set_job(self.d, None)
         self.active = True
         self._send({self.slot: PROBE})
         self._refresh()
+
+    def _light(self) -> None:
+        if self.slot >= SLOTS:
+            return
+        if getattr(self.d, "macro_supported", False) and not self._restore_snapshot_ready:
+            self.start.setEnabled(False)
+
+            def captured(_result, exc):
+                self.start.setEnabled(True)
+                if exc is not None:
+                    self.win.toast(f"Calibração bloqueada: não foi possível preservar o estado atual: {exc}", "error")
+                    return
+                self._restore_snapshot_ready = True
+                self._begin_probe()
+
+            self.win.worker.submit(self.d.capture_state_for_restore, captured)
+            return
+        self._begin_probe()
 
     def _advance(self, n: int) -> None:
         self.slot = self._next_free(n)

@@ -60,6 +60,8 @@ def _libs():
     k32.CloseHandle.argtypes = [ctypes.c_void_p]
     hid.HidD_SetFeature.argtypes = [ctypes.c_void_p, ctypes.c_void_p, wintypes.ULONG]
     hid.HidD_SetFeature.restype = wintypes.BOOLEAN
+    hid.HidD_GetFeature.argtypes = [ctypes.c_void_p, ctypes.c_void_p, wintypes.ULONG]
+    hid.HidD_GetFeature.restype = wintypes.BOOLEAN
     hid.HidD_GetPreparsedData.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
     hid.HidD_FreePreparsedData.argtypes = [ctypes.c_void_p]
     hid.HidP_GetCaps.argtypes = [ctypes.c_void_p, ctypes.POINTER(HIDP_CAPS)]
@@ -143,3 +145,14 @@ def find(vid: int, pid: int, interface: str, feature_len: int) -> HidInfo | None
 def set_feature(handle, data: bytes) -> bool:
     buf = ctypes.create_string_buffer(bytes(data), len(data))
     return bool(_libs()[0].HidD_SetFeature(handle, buf, len(data)))
+
+
+def get_feature(handle, report_id: int, length: int) -> bytes | None:
+    """Lê um Feature Report pelo ID. Só usado após uma solicitação explícita."""
+    if length < 1 or not 0 <= report_id <= 0xFF:
+        raise ValueError("Feature Report inválido")
+    buf = ctypes.create_string_buffer(length)
+    buf[0] = bytes([report_id])
+    if not _libs()[0].HidD_GetFeature(handle, buf, length):
+        return None
+    return bytes(buf.raw[:length])
