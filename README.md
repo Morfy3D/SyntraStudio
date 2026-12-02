@@ -126,7 +126,7 @@ A integração Razer Chroma usa uma interface local compatível com o protocolo 
 
 O monitoramento e o controle térmico são implementados por integração com **LibreHardwareMonitor**, carregada via pythonnet.
 
-- Leitura de temperaturas e rotações (RPM) expostas pelo hardware.
+- Leitura de temperaturas e rotações (RPM) expostas pelo hardware, incluindo módulos DIMM com sensor térmico acessível via SPD.
 - Controle por velocidade fixa ou curva de temperatura.
 - Perfis predefinidos: silencioso, equilibrado, desempenho e máximo.
 - Curvas personalizadas e seleção da fonte de temperatura.
@@ -135,7 +135,7 @@ O monitoramento e o controle térmico são implementados por integração com **
 - Modo de segurança: temperatura crítica ou perda do sensor da curva levam os controles gerenciados a 100%.
 - Ao encerrar o aplicativo ou ocorrer falha, os controles são devolvidos ao modo automático do hardware.
 
-A disponibilidade depende da placa-mãe, GPU, firmware, drivers e permissões do Windows. Alguns controladores exigem execução como administrador e o driver **PawnIO**. Nem todo sensor detectado oferece um controle de ventoinha gravável.
+A disponibilidade depende da placa-mãe, GPU, memória, firmware, drivers e permissões do Windows. A leitura térmica dos módulos DIMM depende de o módulo expor sensor SPD e de o controlador/barramento permitir o acesso. Alguns controladores exigem execução como administrador e o driver **PawnIO**. Nem todo sensor detectado oferece um controle de ventoinha gravável.
 
 ### Display SuperFrame Isengard
 
