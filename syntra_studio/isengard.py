@@ -1,12 +1,9 @@
-"""Detecção e mapeamento de sensores para o display SuperFrame Isengard.
+"""Detecção, telemetria e comunicação serial com o display SuperFrame Isengard.
 
-O display é tratado como um periférico de telemetria independente, não como
-um dispositivo RGB do OpenRGB. A identificação USB usa o CH340 observado no
-computador do usuário (QinHeng VID:PID 1A86:7523).
-
-IMPORTANTE: o protocolo de escrita ainda não foi confirmado. Esta versão
-detecta o adaptador e prepara as fontes de dados, mas nunca abre a COM nem
-envia bytes ao equipamento.
+O transporte usa o CH340 (VID:PID 1A86:7523). O enquadramento serial foi
+implementado a partir do protocolo público do projeto super-monitor-ch340,
+testado pelo autor em um Isengard Smart 240 mm. O Isengard Smart 360 mm ainda
+precisa de validação física do ACK e dos valores apresentados.
 """
 from __future__ import annotations
 
@@ -15,24 +12,40 @@ import math
 import sys
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
-from .fans import (FanService, RpmSensor, Snapshot, component_display_name,
-                   rpm_sensor_name)
+from .fans import FanService, RpmSensor, Snapshot, component_display_name, rpm_sensor_name
 
 log = logging.getLogger(__name__)
 
 USB_VID = 0x1A86
 USB_PID = 0x7523
 DISPLAY_NAME = "SuperFrame Isengard"
-PROTOCOL_VERIFIED = False
+
+# Protocolo serial comunitário: CH340, 115200 8N1.
+SERIAL_BAUDRATE = 115200
+SERIAL_TIMEOUT = 0.15
+SERIAL_WRITE_TIMEOUT = 1.0
+SERIAL_RESPONSE_SIZE = 16
+SERIAL_RESPONSE_DELAY = 0.1
+
+CMD_STATUS = 0x01
+REG_TEMPERATURE = 0x01
+CMD_KEEPALIVE = bytes((0x02, 0x01, 0x00))
+ACK_WRITE = 0x21
+KEEPALIVE_INTERVAL = 69.0
+
 DEFAULT_DISPLAY_REFRESH_INTERVAL = 1.0
 MIN_DISPLAY_REFRESH_INTERVAL = 0.5
 MAX_DISPLAY_REFRESH_INTERVAL = 10.0
 
 
+class ProtocolNotVerifiedError(RuntimeError):
+    """Mantido para compatibilidade com chamadas antigas; não bloqueia o protocolo experimental."""
+
+
 def normalize_display_refresh_interval(value) -> float:
-    """Limita o intervalo configurável para evitar atualização excessiva ou lenta."""
+    """Limita o intervalo configurável entre 0,5 e 10 segundos."""
     try:
         seconds = float(value)
     except (TypeError, ValueError):
@@ -42,8 +55,87 @@ def normalize_display_refresh_interval(value) -> float:
     return round(min(MAX_DISPLAY_REFRESH_INTERVAL, max(MIN_DISPLAY_REFRESH_INTERVAL, seconds)), 1)
 
 
-class ProtocolNotVerifiedError(RuntimeError):
-    """A escrita no display está bloqueada enquanto o protocolo não for validado."""
+def encode_status_packet(temperature: float, pump_rpm: float, fan_rpm: float) -> bytes:
+    """Monta [01 01][temperatura x10 BE][bomba BE][fans BE], sem checksum."""
+    values = (float(temperature), float(pump_rpm), float(fan_rpm))
+    if not all(math.isfinite(value) for value in values):
+        raise ValueError("As três leituras do Isengard precisam ser números finitos.")
+
+    temp = int(round(min(99.9, max(0.0, values[0])) * 10))
+    pump = int(round(min(9999.0, max(0.0, values[1]))))
+    fan = int(round(min(9999.0, max(0.0, values[2]))))
+
+    return bytes((
+        CMD_STATUS,
+        REG_TEMPERATURE,
+        (temp >> 8) & 0xFF,
+        temp & 0xFF,
+        (pump >> 8) & 0xFF,
+        pump & 0xFF,
+        (fan >> 8) & 0xFF,
+        fan & 0xFF,
+    ))
+
+
+class IsengardSerialTransport:
+    """Transporte serial isolado. Não toca em PWM, RGB, iCUE ou OpenRGB."""
+
+    def __init__(self, serial_factory=None) -> None:
+        self._serial_factory = serial_factory
+        self._serial = None
+        self._port = ""
+
+    @property
+    def is_open(self) -> bool:
+        return bool(self._serial is not None and getattr(self._serial, "is_open", False))
+
+    @property
+    def port(self) -> str:
+        return self._port
+
+    def open(self, port: str) -> None:
+        if self.is_open and self._port == port:
+            return
+        self.close()
+        factory = self._serial_factory
+        if factory is None:
+            import serial
+            factory = serial.Serial
+        self._serial = factory(
+            port=port,
+            baudrate=SERIAL_BAUDRATE,
+            bytesize=8,
+            parity="N",
+            stopbits=1,
+            timeout=SERIAL_TIMEOUT,
+            write_timeout=SERIAL_WRITE_TIMEOUT,
+        )
+        self._port = port
+        if not self.is_open:
+            raise OSError(f"A porta {port} não ficou aberta.")
+
+    def exchange(self, packet: bytes) -> bytes:
+        if not self.is_open:
+            raise OSError("A porta serial do Isengard está fechada.")
+        try:
+            self._serial.reset_input_buffer()
+            self._serial.write(packet)
+            self._serial.flush()
+            time.sleep(SERIAL_RESPONSE_DELAY)
+            return bytes(self._serial.read(SERIAL_RESPONSE_SIZE))
+        except Exception:
+            self.close()
+            raise
+
+    def close(self) -> None:
+        serial_port, self._serial = self._serial, None
+        self._port = ""
+        if serial_port is not None:
+            try:
+                if getattr(serial_port, "is_open", False):
+                    serial_port.close()
+            except Exception:
+                log.debug("Falha ao fechar a porta serial do Isengard.", exc_info=True)
 
 
 @dataclass(frozen=True)
@@ -62,7 +154,8 @@ class IsengardStatus:
     port_name: str = ""
     candidates: tuple[PortCandidate, ...] = ()
     error: str = ""
-    protocol_ready: bool = PROTOCOL_VERIFIED
+    protocol_ready: bool = True
+    transmission_state: str = "Aguardando adaptador CH340."
 
 
 def enumerate_serial_ports() -> list[PortCandidate]:
@@ -133,23 +226,28 @@ def selected_values(snapshot: Snapshot, settings: dict) -> dict[str, float | Non
 
 
 class IsengardService:
-    """Detecta o adaptador CH340 e fornece estado para a página individual.
+    """Detecta o CH340, seleciona sensores e atualiza o display numa thread dedicada."""
 
-    O serviço não toma posse da COM. Isso evita disputar a porta com o programa
-    original e impede que um protocolo ainda não confirmado envie comandos.
-    """
-
-    def __init__(self, fan_service: FanService, config, port_provider=None, interval: float = 2.0) -> None:
+    def __init__(
+        self,
+        fan_service: FanService,
+        config,
+        port_provider=None,
+        interval: float = 2.0,
+        serial_factory=None,
+    ) -> None:
         self.fan_service = fan_service
         self.config = config
         self._port_provider = port_provider or enumerate_serial_ports
         self.interval = max(0.5, float(interval))
         self._lock = threading.Lock()
-        self._status = IsengardStatus()
         self._display_schedule_lock = threading.Lock()
         self._last_display_update: float | None = None
+        self._status = IsengardStatus()
+        self._transport = IsengardSerialTransport(serial_factory=serial_factory)
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
+        self._tx_thread: threading.Thread | None = None
 
     @staticmethod
     def _normalize_port(port) -> PortCandidate:
@@ -168,8 +266,28 @@ class IsengardService:
         with self._lock:
             return self._status
 
+    def _set_transmission_state(self, message: str) -> None:
+        with self._lock:
+            if self._status.transmission_state != message:
+                self._status = replace(self._status, transmission_state=message)
+
+    def transmission_enabled(self) -> bool:
+        settings = getattr(self.config, "isengard", {}) or {}
+        return bool(settings.get("transmission_enabled", True))
+
+    def set_transmission_enabled(self, enabled: bool) -> None:
+        settings = getattr(self.config, "isengard", None)
+        if not isinstance(settings, dict):
+            settings = {}
+            setattr(self.config, "isengard", settings)
+        settings["transmission_enabled"] = bool(enabled)
+        if not enabled:
+            self._transport.close()
+            self._set_transmission_state("Transmissão pausada pelo usuário.")
+        with self._display_schedule_lock:
+            self._last_display_update = None
+
     def display_refresh_interval(self) -> float:
-        """Intervalo configurado entre atualizações do display, em segundos."""
         settings = getattr(self.config, "isengard", {}) or {}
         return normalize_display_refresh_interval(settings.get(
             "display_refresh_interval", DEFAULT_DISPLAY_REFRESH_INTERVAL
@@ -188,7 +306,7 @@ class IsengardService:
         return value
 
     def display_update_due(self, now: float | None = None) -> bool:
-        """Rate-limit central para o loop de transmissão, sem depender do timer da interface."""
+        """Rate-limit central para o ciclo de transmissão."""
         current = time.monotonic() if now is None else float(now)
         if not math.isfinite(current):
             raise ValueError("o relógio da atualização precisa ser um número finito")
@@ -200,15 +318,8 @@ class IsengardService:
                 return True
             return False
 
-    def update_display_if_due(self, values: dict, now: float | None = None) -> bool:
-        """Envia no máximo uma atualização por intervalo; o driver continua validando o protocolo."""
-        if not self.display_update_due(now):
-            return False
-        self.write_display_update(values)
-        return True
-
     def scan(self) -> IsengardStatus:
-        """Atualiza a identificação por VID/PID; não abre a porta serial."""
+        """Atualiza a identificação por VID/PID."""
         try:
             ports = [self._normalize_port(p) for p in self._port_provider()]
             candidates = tuple(sorted(
@@ -219,25 +330,31 @@ class IsengardService:
             chosen = next((p for p in candidates if p.device == saved_port), None)
             if chosen is None and candidates:
                 chosen = candidates[0]
-            status = IsengardStatus(
-                detected=chosen is not None,
-                port=chosen.device if chosen else "",
-                port_name=chosen.name if chosen else "",
-                candidates=candidates,
-            )
+            with self._lock:
+                previous = self._status
+                state = previous.transmission_state
+                if not candidates and self._transport.is_open:
+                    self._transport.close()
+                    state = "Adaptador desconectado."
+                self._status = IsengardStatus(
+                    detected=chosen is not None,
+                    port=chosen.device if chosen else "",
+                    port_name=chosen.name if chosen else "",
+                    candidates=candidates,
+                    transmission_state=state if chosen else "Aguardando adaptador CH340.",
+                )
+                status = self._status
+            if (previous.detected, previous.port) != (status.detected, status.port):
+                if status.detected:
+                    log.info("Isengard: CH340 detectado em %s (%s)", status.port, status.port_name)
+                else:
+                    log.info("Isengard: CH340 não encontrado")
+            return status
         except Exception as exc:
             log.warning("Isengard: falha ao procurar CH340: %s", exc)
-            status = IsengardStatus(error=str(exc))
-        with self._lock:
-            previous = self._status
-            self._status = status
-        if (previous.detected, previous.port) != (status.detected, status.port):
-            if status.detected:
-                log.info("Isengard: adaptador USB-serial compatível detectado em %s (%s)",
-                         status.port, status.port_name)
-            else:
-                log.info("Isengard: adaptador USB-serial não encontrado")
-        return status
+            with self._lock:
+                self._status = replace(self._status, error=str(exc))
+                return self._status
 
     def select_port(self, device: str) -> None:
         """Persiste a porta escolhida quando houver mais de um CH340 conectado."""
@@ -245,6 +362,7 @@ class IsengardService:
         if device and device not in {p.device for p in status.candidates}:
             raise ValueError("a porta selecionada não corresponde a um CH340 detectado")
         self.config.isengard["port"] = device
+        self._transport.close()
         self.scan()
 
     def start(self) -> None:
@@ -253,22 +371,83 @@ class IsengardService:
         self._stop.clear()
         self.scan()
         self._thread = threading.Thread(target=self._run, name="syntra-isengard-detect", daemon=True)
+        self._tx_thread = threading.Thread(target=self._transmit_loop, name="syntra-isengard-display", daemon=True)
         self._thread.start()
+        self._tx_thread.start()
 
     def stop(self) -> None:
         self._stop.set()
-        if self._thread and self._thread.is_alive():
-            self._thread.join(timeout=3.0)
+        for thread in (self._thread, self._tx_thread):
+            if thread and thread.is_alive():
+                thread.join(timeout=3.0)
+        self._transport.close()
 
     def _run(self) -> None:
         while not self._stop.wait(self.interval):
             self.scan()
 
+    def _transmit_loop(self) -> None:
+        last_keepalive = time.monotonic()
+        while not self._stop.is_set():
+            status = self.status()
+            if not self.transmission_enabled():
+                self._transport.close()
+                self._set_transmission_state("Transmissão pausada pelo usuário.")
+                self._stop.wait(0.25)
+                continue
+            if not status.detected or not status.port:
+                self._transport.close()
+                self._set_transmission_state("Aguardando adaptador CH340.")
+                self._stop.wait(0.25)
+                continue
+
+            values = selected_values(self.snapshot(), getattr(self.config, "isengard", {}) or {})
+            if any(values[key] is None for key in ("temperature", "pump_rpm", "fan_rpm")):
+                self._set_transmission_state(
+                    "Aguardando seleção/leitura dos três sensores: temperatura, bomba e fans."
+                )
+                self._stop.wait(0.25)
+                continue
+
+            try:
+                if self.display_update_due():
+                    ack = self.write_display_update(values)
+                    self._set_transmission_state(
+                        f"Dados enviados para {status.port} · " + ("ACK recebido." if ack else "sem ACK (bytes enviados).")
+                    )
+                if self._transport.is_open and time.monotonic() - last_keepalive >= KEEPALIVE_INTERVAL:
+                    response = self._transport.exchange(CMD_KEEPALIVE)
+                    self._set_transmission_state(
+                        f"Keepalive enviado · " + ("ACK recebido." if ACK_WRITE in response else "sem ACK.")
+                    )
+                    last_keepalive = time.monotonic()
+            except Exception as exc:
+                self._transport.close()
+                log.warning("Isengard: falha na transmissão serial: %s", exc)
+                self._set_transmission_state(f"Falha em {status.port}: {exc}")
+            self._stop.wait(0.1)
+
     def snapshot(self) -> Snapshot:
         return self.fan_service.snapshot()
 
-    def write_display_update(self, _values: dict) -> None:
-        """Bloqueio explícito até a captura confirmar enquadramento, escala e checksum."""
-        raise ProtocolNotVerifiedError(
-            "A escrita no Isengard está bloqueada: o protocolo serial ainda não foi validado."
-        )
+    def write_display_update(self, values: dict) -> bool:
+        """Envia os três indicadores pelo CH340 e informa se recebeu ACK 0x21."""
+        required = ("temperature", "pump_rpm", "fan_rpm")
+        if any(values.get(key) is None for key in required):
+            raise ValueError("Selecione e aguarde leitura válida dos três sensores do display.")
+        status = self.status()
+        if not status.detected or not status.port:
+            raise OSError("Adaptador CH340 do Isengard não detectado.")
+        packet = encode_status_packet(values["temperature"], values["pump_rpm"], values["fan_rpm"])
+        self._transport.open(status.port)
+        response = self._transport.exchange(packet)
+        return ACK_WRITE in response
+
+    def send_keepalive(self) -> bool:
+        """Envia o comando keepalive para manter o display acordado."""
+        status = self.status()
+        if not status.detected or not status.port:
+            raise OSError("Adaptador CH340 do Isengard não detectado.")
+        self._transport.open(status.port)
+        response = self._transport.exchange(CMD_KEEPALIVE)
+        return ACK_WRITE in response
