@@ -15,6 +15,62 @@ def t():
     return ucal.templates()
 
 
+def test_ucal_native_read_request_has_correct_520_byte_wire_header():
+    device = ucal.UcalProDevice(FakeIO(), {})
+    request = device._read_request(0x84, 0, 0x80)
+    assert len(request) == 520
+    assert request[:8] == bytes([0x06, 0x84, 0, 0, 1, 0, 0x80, 0])
+    device.close()
+
+
+def test_ucal_native_mode_read_modify_write_and_backup(tmp_path, monkeypatch):
+    monkeypatch.setattr(ucal, "config_dir", lambda: tmp_path)
+
+    class NativeIO(FakeIO):
+        def __init__(self):
+            super().__init__()
+            self.config = bytearray(0x80)
+            self.config[0x7E:0x80] = bytes([0x5A, 0xA5])
+            self.colors = bytearray(0x200)
+            self.colors[506:508] = bytes([0x5A, 0xA5])
+
+        def read_feature(self, request):
+            command = request[1]
+            length = int.from_bytes(request[6:8], "little")
+            source = self.config if command == 0x84 else self.colors if command == 0x8A else None
+            if source is None:
+                raise OSError(f"unhandled read command {command:02X}")
+            frame = bytearray(520)
+            frame[0:8] = request[:8]
+            frame[8:8 + length] = source[:length]
+            return bytes(frame)
+
+        def send(self, reports):
+            super().send(reports)
+            for report in reports:
+                command = report[1]
+                length = int.from_bytes(report[6:8], "little")
+                payload = report[8:8 + length]
+                if command == 0x04:
+                    self.config[:length] = payload
+                elif command == 0x0A:
+                    self.colors[:length] = payload
+
+    io = NativeIO()
+    device = ucal.UcalProDevice(io, {})
+    device.signature = ucal.UCAL_PRO_SIGNATURE
+    device.macro_supported = True
+    backup = device.store_native_effect(1, RGB(10, 20, 30), brightness=1.0, speed=2.0)
+    assert backup.exists()
+    assert io.config[0x0A] == 1
+    assert io.config[0x09] == 0
+    assert io.config[0x3A] == 9
+    assert io.config[0x3B] == 0x20
+    assert io.colors[21:24] == bytes([10, 20, 30])
+    assert [report[1] for report in io.sent] == [0x0A, 0x04]
+    device.close()
+
+
 def test_templates_decode_length_prefix_and_hash(t):
     assert set(t) == {"global:0x84", "global:0x04", "global:0x0a", "individual:0x84", "individual:0x04",
                       "individual:0x06"}
