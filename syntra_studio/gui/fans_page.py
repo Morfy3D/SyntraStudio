@@ -550,7 +550,11 @@ class FansPage(QWidget):
         fl.addWidget(self.empty_toggle)
         lay.addWidget(self.fans_box)
 
-        self.temps_box, tl = section("Sensores")
+        self.temps_box, tl = section(
+            "Sensores",
+            "Arraste um cartão sobre outro para agrupar componentes. Clique com o botão direito para separar, "
+            "minimizar, mudar a largura, reorganizar ou escolher uma cor para cada componente.",
+        )
         self.sensor_grid = QGridLayout()
         self.sensor_grid.setHorizontalSpacing(14)
         self.sensor_grid.setVerticalSpacing(14)
@@ -711,8 +715,10 @@ class FansPage(QWidget):
         cfg = self.win.manager.config.fans
         layout = cfg.get("sensor_dashboard") or {}
         custom = ((layout.get("components") or {}).get(hardware) or {}).get("color")
-        if isinstance(custom, str) and QColor.isValidColor(custom):
-            return custom
+        if isinstance(custom, str):
+            chosen = QColor(custom)
+            if chosen.isValid():
+                return chosen.name()
         return "#FF9A3C" if kind == "temp" else "#4DA8FF"
 
     def _save_dashboard(self, rebuild: bool = True) -> None:
@@ -832,6 +838,10 @@ class FansPage(QWidget):
                 lambda h=hardware, editor=component_editor: self._save_component_name(h, editor)
             )
             head.addWidget(component_editor, 1)
+            color_button = button("●", "icon", tip=f"Escolher cor de {display}")
+            color_button.setStyleSheet(f"color: {self._component_color(hardware)};")
+            color_button.clicked.connect(lambda _=False, h=hardware: self._choose_component_color(h))
+            head.addWidget(color_button)
             bl.addLayout(head)
         grid = QGridLayout()
         grid.setSpacing(10)
@@ -916,6 +926,10 @@ class FansPage(QWidget):
                     lambda h=hardware, editor=component_editor: self._save_component_name(h, editor)
                 )
                 head.addWidget(component_editor, 1)
+                color_button = button("●", "icon", tip=f"Escolher cor de {display}")
+                color_button.setStyleSheet(f"color: {self._component_color(hardware)};")
+                color_button.clicked.connect(lambda _=False, h=hardware: self._choose_component_color(h))
+                head.addWidget(color_button)
                 card_layout.addLayout(head)
                 content = self._component_widget(hardware, display, items, show_heading=False)
                 card_layout.addWidget(content)
