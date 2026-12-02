@@ -4,7 +4,7 @@ from __future__ import annotations
 import time
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QComboBox, QHBoxLayout, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QComboBox, QDoubleSpinBox, QHBoxLayout, QVBoxLayout, QWidget
 
 from ..isengard import (
     fan_rpm_options,
@@ -61,6 +61,26 @@ class IsengardPage(QWidget):
         self._preview_row(pl, "Fans", self.fan_value)
         lay.addWidget(preview)
 
+        refresh_box, rfl = section(
+            "Atualização do display",
+            "Defina o intervalo entre as atualizações. O mesmo ajuste será usado pelo envio de telemetria quando o protocolo estiver habilitado.",
+        )
+        refresh_row = QHBoxLayout()
+        refresh_row.addWidget(label("Atualizar a cada", "field"))
+        self.display_refresh_interval = QDoubleSpinBox()
+        self.display_refresh_interval.setRange(0.5, 10.0)
+        self.display_refresh_interval.setSingleStep(0.5)
+        self.display_refresh_interval.setDecimals(1)
+        self.display_refresh_interval.setSuffix(" s")
+        self.display_refresh_interval.setValue(self.win.isengard.display_refresh_interval())
+        self.display_refresh_interval.setAccessibleName("Intervalo de atualização do display")
+        self.display_refresh_interval.setToolTip("De 0,5 a 10 segundos. O padrão é 1 segundo.")
+        self.display_refresh_interval.valueChanged.connect(self._save_display_refresh_interval)
+        refresh_row.addWidget(self.display_refresh_interval)
+        refresh_row.addStretch()
+        rfl.addLayout(refresh_row)
+        lay.addWidget(refresh_box)
+
         protocol, pr = section("Comunicação com o display")
         self.protocol_note = label(
             "O CH340 é identificado sem abrir a porta COM. O envio de dados permanece bloqueado nesta versão "
@@ -96,6 +116,11 @@ class IsengardPage(QWidget):
         self.win.isengard.scan()
         self.refresh()
         self.win._update_isengard_nav()
+
+    def _save_display_refresh_interval(self, seconds: float) -> None:
+        self.win.isengard.set_display_refresh_interval(seconds)
+        self.win.manager.save()
+        self._last_tick = 0.0
 
     def _save_selection(self, combo: QComboBox) -> None:
         settings = self.win.manager.config.isengard
@@ -162,7 +187,7 @@ class IsengardPage(QWidget):
 
     def tick(self) -> None:
         now = time.monotonic()
-        if now - self._last_tick < 1.0:
+        if now - self._last_tick < self.win.isengard.display_refresh_interval():
             return
         self._last_tick = now
         self.refresh()
