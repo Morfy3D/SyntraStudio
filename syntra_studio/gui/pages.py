@@ -636,13 +636,18 @@ class DevicePage(QWidget):
         self.ucal = None
         if getattr(d, "kind", "") == "ucal":  # Redragon Ucal Pro direto por USB: calibração tecla -> LED
             from .ucal_page import UcalCalibration
+            from .ucal_macros_page import UcalMacroPanel
 
             self.ucal = UcalCalibration(win, d, editable_sections=self._ucal_edit_sections,
                                          on_store=self._store_ucal_memory)
-            # O comando de personalização fica antes dos controles de iluminação, para ser fácil de encontrar.
+            # Personalização, macros e calibração ficam no próprio painel do teclado.
             lay.insertWidget(3, self.ucal.memory_box)
+            self.ucal_macros = UcalMacroPanel(win, d)
+            lay.addWidget(self.ucal_macros.box)
             lay.addWidget(self.ucal.calibration_box)
-            self._controlled.extend([self.ucal.memory_box, self.ucal.calibration_box])
+            self._controlled.extend([
+                self.ucal.memory_box, self.ucal_macros.box, self.ucal.calibration_box
+            ])
         if getattr(d, "kind", "") == "icue":  # fans que não acendem: teste guiado com relatório
             dsec, dl = section("Diagnóstico", "As fans não acendem ou acendem errado? O teste acende de jeitos "
                                               "diferentes, pergunta o que você viu e cria um relatório para enviar.")
