@@ -20,7 +20,7 @@ from typing import Callable
 
 from . import __version__
 
-REPO = "Morfy3D/syntra-studio"
+REPO = "Morfy3D/SyntraStudio"
 API_LATEST = f"https://api.github.com/repos/{REPO}/releases/latest"
 RELEASES_PAGE = f"https://github.com/{REPO}/releases/latest"
 ASSET_PATTERN = re.compile(r"^SyntraStudio-Setup-.*\.exe$", re.IGNORECASE)

@@ -31,8 +31,10 @@ from . import theme as themes
 from .editor import mode_info, norm_mode, preview_frame
 from ..fans import FanService
 from ..games import GameService
+from ..isengard import IsengardService
 from .canvas_page import CanvasFeed, CanvasPage
 from .fans_page import FansPage
+from .isengard_page import IsengardPage
 from .games_page import GamesPage
 from .pages import AllPage, DevicePage, NameDialog, ProfilesPage, SettingsPage
 from .store import ProfileStore, UiPrefs
@@ -285,6 +287,7 @@ class MainWindow(QMainWindow):
         self.toast_box = Toast(self.root)
 
         self.fans = FanService(manager.config)
+        self.isengard = IsengardService(self.fans, manager.config)
         self.games = GameService(manager.config.games)
         manager.engine.game = self.games
         self.games.start()
@@ -294,10 +297,12 @@ class MainWindow(QMainWindow):
         self.canvas_page = CanvasPage(self)
         self.games_page = GamesPage(self)
         self.fans_page = FansPage(self)
+        self.isengard_page = IsengardPage(self)
         self.profiles_page = ProfilesPage(self)
         self.settings_page = SettingsPage(self)
         self.device_page: DevicePage | None = None
-        for p in (self.all_page, self.canvas_page, self.games_page, self.fans_page, self.profiles_page, self.settings_page):
+        for p in (self.all_page, self.canvas_page, self.games_page, self.fans_page, self.isengard_page,
+                  self.profiles_page, self.settings_page):
             self.stack.addWidget(p)
 
         self.updates = UpdateController(self, manager.config, manager.save, self.quit)
@@ -363,6 +368,9 @@ class MainWindow(QMainWindow):
         self.dev_list.setSpacing(6)
         self.dev_empty = label("", "small")
         self.dev_list.addWidget(self.dev_empty)
+        self.isengard_item = self._nav("isengard", "SuperFrame Isengard", "fan", True)
+        self.isengard_item.setVisible(False)
+        self.dev_list.addWidget(self.isengard_item)
         self.dev_list.addStretch()
         self.track.setWidget(inner)
         lay.addWidget(self.track, 1)
@@ -405,9 +413,11 @@ class MainWindow(QMainWindow):
         for d in self.devices:
             it = self._nav(f"dev:{d.id}", self.device_name(d), self.device_icon(d), True)
             it.set_theme(self.palette)
-            self.dev_list.insertWidget(self.dev_list.count() - 1, it)
+            self.dev_list.insertWidget(self.dev_list.indexOf(self.isengard_item), it)
+        detected = bool(getattr(self, "isengard", None) and self.isengard.status().detected)
+        self.isengard_item.setVisible(detected)
         self.dev_empty.setText("Procurando…" if self.scanning else "Nenhum dispositivo encontrado.")
-        self.dev_empty.setVisible(not self.devices)
+        self.dev_empty.setVisible(not self.devices and not detected)
         self._mark_nav()
 
     # ======================================================== personalização
@@ -448,10 +458,12 @@ class MainWindow(QMainWindow):
                 self.theme_widget(self.device_page)
                 self.stack.addWidget(self.device_page)
                 self.stack.setCurrentWidget(self.device_page)
+        if key == "isengard" and not self.isengard.status().detected:
+            key = "all"
         if not key.startswith("dev:"):
             self.stack.setCurrentWidget({"all": self.all_page, "canvas": self.canvas_page, "games": self.games_page,
-                                         "fans": self.fans_page, "profiles": self.profiles_page,
-                                         "settings": self.settings_page}[key])
+                                         "fans": self.fans_page, "isengard": self.isengard_page,
+                                         "profiles": self.profiles_page, "settings": self.settings_page}[key])
         self.current = key
         self._mark_nav()
         self.stack.currentWidget().refresh()
@@ -927,7 +939,18 @@ class MainWindow(QMainWindow):
         if w is not None:
             w.tick()
 
+    def _update_isengard_nav(self) -> None:
+        status = self.isengard.status()
+        self.isengard_item.setVisible(status.detected)
+        self.isengard_item.setToolTip(
+            f"{status.port} · CH340 (VID 1A86, PID 7523)" if status.detected else ""
+        )
+        self.dev_empty.setVisible(not self.devices and not status.detected)
+        if self.current == "isengard" and not status.detected:
+            self.go("all")
+
     def _watch_state(self) -> None:
+        self._update_isengard_nav()
         if self.manager.errors:
             msg = self.manager.errors.pop(0)
             name, _, err = msg.partition(": ")
@@ -1043,6 +1066,7 @@ class MainWindow(QMainWindow):
         self._save_config()
         self.canvas_feed.stop()
         self.games.stop()
+        self.isengard.stop()
         self.fans.stop()  # devolve as fans para a placa-mãe/GPU antes de sair
         self.worker.shutdown()
         self.manager.shutdown()
@@ -1117,6 +1141,7 @@ def main(argv: list[str] | None = None) -> int:
     win = MainWindow(manager)
     manager.start()
     win.fans.start()
+    win.isengard.start()
     win.canvas_feed.apply()
     if not (args.minimized and win.tray):
         win.showMaximized()  # abre expandido, como o botão de maximizar

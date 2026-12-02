@@ -1,7 +1,7 @@
 name: Build e Release
 
 # Só Windows. Todo push: roda os testes e gera o instalador como artefato.
-# - Push na main com uma versão (prisma_rgb/__init__.py) que ainda não tem
+# - Push na main com uma versão (syntra_studio/__init__.py) que ainda não tem
 #   Release, ou tag "v1.2.3": publica a Release com o instalador, que é o
 #   que o app usa para se atualizar sozinho.
 on:
@@ -25,7 +25,7 @@ jobs:
       - name: Definir versão
         shell: pwsh
         run: |
-          $base = (Select-String -Path prisma_rgb/__init__.py -Pattern '__version__ = "(.+)"').Matches[0].Groups[1].Value
+          $base = (Select-String -Path syntra_studio/__init__.py -Pattern '__version__ = "(.+)"').Matches[0].Groups[1].Value
           $release = 'false'
           if ($env:GITHUB_REF_TYPE -eq 'tag') {
             $v = $env:GITHUB_REF_NAME.TrimStart('v')
@@ -39,7 +39,7 @@ jobs:
           }
           "VERSION=$v" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "RELEASE=$release" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          (Get-Content prisma_rgb/__init__.py) -replace '__version__ = ".*"', "__version__ = `"$v`"" | Set-Content prisma_rgb/__init__.py
+          (Get-Content syntra_studio/__init__.py) -replace '__version__ = ".*"', "__version__ = `"$v`"" | Set-Content syntra_studio/__init__.py
           Write-Host "Versão: $v"
 
       - name: Instalar dependências
@@ -116,30 +116,30 @@ jobs:
           python native/fetch_lhm.py
           if ($LASTEXITCODE -ne 0) { throw "falha ao baixar a biblioteca de sensores" }
           python packaging/windows/make_version_info.py $env:VERSION
-          pyinstaller --noconfirm --log-level WARN packaging/windows/prisma-rgb.spec
-          if (!(Test-Path dist/PrismaRGB/PrismaRGB.exe)) { throw "PrismaRGB.exe não foi gerado" }
-          if (!(Test-Path dist/PrismaRGB/_internal/prisma_openrgb.dll)) { throw "núcleo do OpenRGB não foi empacotado" }
+          pyinstaller --noconfirm --log-level WARN packaging/windows/syntra-studio.spec
+          if (!(Test-Path dist/SyntraStudio/SyntraStudio.exe)) { throw "SyntraStudio.exe não foi gerado" }
+          if (!(Test-Path dist/SyntraStudio/_internal/prisma_openrgb.dll)) { throw "núcleo do OpenRGB não foi empacotado" }
           # o OpenRGB procura os módulos do PawnIO ao lado do executável
-          Copy-Item native/out/modules/*.bin dist/PrismaRGB/
-          Copy-Item native/out/OpenRGB-LICENSE.txt dist/PrismaRGB/
-          Copy-Item LICENSE dist/PrismaRGB/LICENSE.txt
+          Copy-Item native/out/modules/*.bin dist/SyntraStudio/
+          Copy-Item native/out/OpenRGB-LICENSE.txt dist/SyntraStudio/
+          Copy-Item LICENSE dist/SyntraStudio/LICENSE.txt
 
       - name: Testar executável
         shell: pwsh
         run: |
           # sem hardware de RGB no runner: o app tem que abrir, carregar o núcleo e terminar a detecção
-          $p = Start-Process dist/PrismaRGB/PrismaRGB.exe -PassThru
-          $log = Join-Path $env:APPDATA "prisma-rgb/prisma-rgb.log"
+          $p = Start-Process dist/SyntraStudio/SyntraStudio.exe -PassThru
+          $log = Join-Path $env:APPDATA "syntra-studio/syntra-studio.log"
           $ok = $false
           for ($i = 0; $i -lt 90; $i++) {
             Start-Sleep -Seconds 1
             if ($p.HasExited) { break }
-            if ((Test-Path $log) -and (Select-String -Path $log -Pattern "prisma_rgb: dispositivos:" -Quiet)) { Start-Sleep 3; $ok = $true; break }
+            if ((Test-Path $log) -and (Select-String -Path $log -Pattern "dispositivos:" -Quiet)) { Start-Sleep 3; $ok = $true; break }
           }
           if ($p.HasExited) { Get-Content $log; throw "o app fechou sozinho (código $($p.ExitCode))" }
           Stop-Process -Id $p.Id -Force
           Get-Content $log
-          if (!(Select-String -Path $log -Pattern "Prisma RGB .* iniciando" -Quiet)) { throw "o app não iniciou corretamente" }
+          if (!(Select-String -Path $log -Pattern "Syntra Studio .* iniciando" -Quiet)) { throw "o app não iniciou corretamente" }
           if (!(Select-String -Path $log -Pattern "OpenRGB 1.1 embutido iniciado" -Quiet)) { throw "o núcleo do OpenRGB não carregou" }
           if (!$ok) { throw "o app não terminou a detecção de dispositivos" }
 
@@ -156,15 +156,15 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: PrismaRGB-Setup-${{ env.VERSION }}
-          path: dist/PrismaRGB-Setup-*.exe
+          name: SyntraStudio-Setup-${{ env.VERSION }}
+          path: dist/SyntraStudio-Setup-*.exe
 
       - name: Publicar release
         if: env.RELEASE == 'true'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ env.VERSION }}
-          name: Prisma RGB ${{ env.VERSION }}
+          name: Syntra Studio ${{ env.VERSION }}
           target_commitish: ${{ github.sha }}
-          files: dist/PrismaRGB-Setup-*.exe
+          files: dist/SyntraStudio-Setup-*.exe
           generate_release_notes: true
