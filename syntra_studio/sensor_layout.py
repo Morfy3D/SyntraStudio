@@ -18,6 +18,8 @@ def normalize_layout(raw: dict | None, available: list[str]) -> dict:
         str(k): dict(v) if isinstance(v, dict) else {}
         for k, v in components.items()
     }
+    for hardware in available:
+        layout["components"].setdefault(str(hardware), {})
 
     groups = layout.get("groups")
     if not isinstance(groups, dict):
