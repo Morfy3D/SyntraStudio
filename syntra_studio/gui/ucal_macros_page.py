@@ -199,8 +199,12 @@ class UcalMacroPanel:
             self.status.setText(f"Arquivo local de macros não pôde ser lido; gravação bloqueada: {self.file_error}")
             self._set_editor_enabled(False)
         elif not getattr(device, "macro_supported", False):
-            self.status.setText(getattr(device, "macro_status", "Modelo não identificado para macros."))
-            self._set_editor_enabled(False)
+            self.status.setText(
+                getattr(device, "macro_status", "Modelo não identificado para macros.")
+                + " Você pode preparar macros localmente; gravação e vínculos ficam bloqueados até validar o controlador."
+            )
+            self._set_editor_enabled(True)
+            self.reload_button.setEnabled(False)
         else:
             self.status.setText("Ucal Pro identificado. Macros editáveis localmente; leia as camadas antes de vincular.")
             self._set_editor_enabled(True)
@@ -235,11 +239,12 @@ class UcalMacroPanel:
         else:
             self.selected_index = -1
         self.macro_select.blockSignals(False)
-        can_edit = self.file_error is None and bool(getattr(self.device, "macro_supported", False))
-        self.add_macro_button.setEnabled(can_edit and len(self.macros) < 16)
-        self.remove_macro_button.setEnabled(can_edit and bool(self.macros) and self.keymaps is not None)
-        self.assign_button.setEnabled(can_edit and self.keymaps is not None and self.layout_verified and bool(self.macros))
-        self.write_button.setEnabled(can_edit and self.keymaps is not None and bool(self.macros))
+        can_edit_local = self.file_error is None
+        can_write = can_edit_local and bool(getattr(self.device, "macro_supported", False))
+        self.add_macro_button.setEnabled(can_edit_local and len(self.macros) < 16)
+        self.remove_macro_button.setEnabled(can_edit_local and bool(self.macros) and self.keymaps is not None)
+        self.assign_button.setEnabled(can_write and self.keymaps is not None and self.layout_verified and bool(self.macros))
+        self.write_button.setEnabled(can_write and self.keymaps is not None and self.layout_verified and bool(self.macros))
 
     def _select_macro(self, index: int) -> None:
         if index < 0:
