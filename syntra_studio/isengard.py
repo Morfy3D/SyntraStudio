@@ -84,58 +84,63 @@ class IsengardSerialTransport:
         self._serial_factory = serial_factory
         self._serial = None
         self._port = ""
+        self._lock = threading.RLock()
 
     @property
     def is_open(self) -> bool:
-        return bool(self._serial is not None and getattr(self._serial, "is_open", False))
+        with self._lock:
+            return bool(self._serial is not None and getattr(self._serial, "is_open", False))
 
     @property
     def port(self) -> str:
         return self._port
 
     def open(self, port: str) -> None:
-        if self.is_open and self._port == port:
-            return
-        self.close()
-        factory = self._serial_factory
-        if factory is None:
-            import serial
-            factory = serial.Serial
-        self._serial = factory(
-            port=port,
-            baudrate=SERIAL_BAUDRATE,
-            bytesize=8,
-            parity="N",
-            stopbits=1,
-            timeout=SERIAL_TIMEOUT,
-            write_timeout=SERIAL_WRITE_TIMEOUT,
-        )
-        self._port = port
-        if not self.is_open:
-            raise OSError(f"A porta {port} não ficou aberta.")
+        with self._lock:
+            if self.is_open and self._port == port:
+                return
+            self.close()
+            factory = self._serial_factory
+            if factory is None:
+                import serial
+                factory = serial.Serial
+            self._serial = factory(
+                port=port,
+                baudrate=SERIAL_BAUDRATE,
+                bytesize=8,
+                parity="N",
+                stopbits=1,
+                timeout=SERIAL_TIMEOUT,
+                write_timeout=SERIAL_WRITE_TIMEOUT,
+            )
+            self._port = port
+            if not self.is_open:
+                raise OSError(f"A porta {port} não ficou aberta.")
 
     def exchange(self, packet: bytes) -> bytes:
-        if not self.is_open:
-            raise OSError("A porta serial do Isengard está fechada.")
-        try:
-            self._serial.reset_input_buffer()
-            self._serial.write(packet)
-            self._serial.flush()
-            time.sleep(SERIAL_RESPONSE_DELAY)
-            return bytes(self._serial.read(SERIAL_RESPONSE_SIZE))
-        except Exception:
-            self.close()
-            raise
+        with self._lock:
+            if not self.is_open:
+                raise OSError("A porta serial do Isengard está fechada.")
+            try:
+                self._serial.reset_input_buffer()
+                self._serial.write(packet)
+                self._serial.flush()
+                time.sleep(SERIAL_RESPONSE_DELAY)
+                return bytes(self._serial.read(SERIAL_RESPONSE_SIZE))
+            except Exception:
+                self.close()
+                raise
 
     def close(self) -> None:
-        serial_port, self._serial = self._serial, None
-        self._port = ""
-        if serial_port is not None:
-            try:
-                if getattr(serial_port, "is_open", False):
-                    serial_port.close()
-            except Exception:
-                log.debug("Falha ao fechar a porta serial do Isengard.", exc_info=True)
+        with self._lock:
+            serial_port, self._serial = self._serial, None
+            self._port = ""
+            if serial_port is not None:
+                try:
+                    if getattr(serial_port, "is_open", False):
+                        serial_port.close()
+                except Exception:
+                    log.debug("Falha ao fechar a porta serial do Isengard.", exc_info=True)
 
 
 @dataclass(frozen=True)
@@ -409,23 +414,28 @@ class IsengardService:
                 continue
 
             values = selected_values(self.snapshot(), getattr(self.config, "isengard", {}) or {})
-            if any(values[key] is None for key in ("temperature", "pump_rpm", "fan_rpm")):
-                self._set_transmission_state(
-                    "Aguardando seleção/leitura dos três sensores: temperatura, bomba e fans."
-                )
-                self._stop.wait(0.25)
-                continue
-
             try:
-                if self.display_update_due():
+                all_values_ready = all(values[key] is not None for key in ("temperature", "pump_rpm", "fan_rpm"))
+                was_open = self._transport.is_open
+                if all_values_ready and self.display_update_due():
                     ack = self.write_display_update(values)
+                    if not was_open and self._transport.is_open:
+                        last_keepalive = time.monotonic()
                     self._set_transmission_state(
-                        f"Dados enviados para {status.port} · " + ("ACK recebido." if ack else "sem ACK (bytes enviados).")
+                        f"Dados enviados para {status.port} · " +
+                        ("ACK recebido." if ack else "sem ACK (bytes enviados).")
                     )
+                elif not all_values_ready:
+                    self._set_transmission_state(
+                        "Aguardando seleção/leitura dos três sensores: temperatura, bomba e fans."
+                    )
+
+                # Keepalive continua mesmo quando uma leitura selecionada fica temporariamente indisponível.
                 if self._transport.is_open and time.monotonic() - last_keepalive >= KEEPALIVE_INTERVAL:
                     response = self._transport.exchange(CMD_KEEPALIVE)
                     self._set_transmission_state(
-                        f"Keepalive enviado · " + ("ACK recebido." if ACK_WRITE in response else "sem ACK.")
+                        "Display conectado · keepalive " +
+                        ("com ACK." if ACK_WRITE in response else "enviado sem ACK.")
                     )
                     last_keepalive = time.monotonic()
             except Exception as exc:
