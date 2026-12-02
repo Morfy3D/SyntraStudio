@@ -196,6 +196,14 @@ def find_library() -> Path | None:
     return next((c for c in candidates if (c / "LibreHardwareMonitorLib.dll").is_file()), None)
 
 
+def _enable_sensor_groups(computer) -> None:
+    """Habilita também o grupo DIMM, que fornece temperaturas lidas via SPD."""
+    computer.IsMotherboardEnabled = True
+    computer.IsGpuEnabled = True
+    computer.IsCpuEnabled = True
+    computer.IsMemoryEnabled = True
+
+
 class LhmBackend:
     """Acesso à LibreHardwareMonitorLib. Só é usado na thread do serviço."""
 
@@ -215,9 +223,7 @@ class LhmBackend:
 
         self.SensorType = SensorType
         self.computer = Computer()
-        self.computer.IsMotherboardEnabled = True
-        self.computer.IsGpuEnabled = True
-        self.computer.IsCpuEnabled = True
+        _enable_sensor_groups(self.computer)
         self.computer.Open()
         self._controls = {}
         self.rpm_sensors: list[RpmSensor] = []
