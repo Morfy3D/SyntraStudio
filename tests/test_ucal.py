@@ -120,7 +120,7 @@ def test_ucal_native_mode_read_modify_write_and_backup(tmp_path, monkeypatch):
     assert io.config[0x3A] == 9
     assert io.config[0x3B] == 0x20
     assert io.colors[21:24] == bytes([10, 20, 30])
-    assert [report[1] for report in io.sent] == [0x0A, 0x04]
+    assert io.sent == [0x0A, 0x04]
     device.close()
 
 
