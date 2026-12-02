@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (
 from ..devices.ucal import default_mapping
 from ..ucal_macros import (
     MacroDefinition, MacroStep, UcalMacroStore, build_macro_blob,
-    keymap_macro_bindings, set_keymap_macro,
+    keymap_macro_bindings, set_keymap_macro, validate_ucal_keymap_layout,
 )
 from .pages import section
 from .widgets import button, label
@@ -64,6 +64,8 @@ class UcalMacroPanel:
         self.macros: list[MacroDefinition] = []
         self.selected_index = -1
         self.keymaps: list[bytes] | None = None
+        self.layout_verified = False
+        self.layout_error: str | None = None
         self.pending_assignments: dict[int, dict[int, tuple[int, str]]] = {}
         self.file_error: str | None = None
         try:
@@ -223,7 +225,7 @@ class UcalMacroPanel:
         can_edit = self.file_error is None and bool(getattr(self.device, "macro_supported", False))
         self.add_macro_button.setEnabled(can_edit and len(self.macros) < 16)
         self.remove_macro_button.setEnabled(can_edit and bool(self.macros) and self.keymaps is not None)
-        self.assign_button.setEnabled(can_edit and self.keymaps is not None and bool(self.macros))
+        self.assign_button.setEnabled(can_edit and self.keymaps is not None and self.layout_verified and bool(self.macros))
         self.write_button.setEnabled(can_edit and self.keymaps is not None and bool(self.macros))
 
     def _select_macro(self, index: int) -> None:
@@ -280,10 +282,12 @@ class UcalMacroPanel:
         macro = self._macro()
         if macro is None or self.keymaps is None:
             return
-        for layer in self.keymaps:
-            if any(index == self.selected_index for index, _repeat in keymap_macro_bindings(layer).values()):
-                self.status.setText("Esse macro está vinculado a uma tecla. Reatribua a tecla antes de excluí-lo.")
-                return
+        if any(keymap_macro_bindings(layer) for layer in self.keymaps):
+            self.status.setText(
+                "Há macros vinculados nas camadas. Primeiro remova os vínculos ou use outro macro; "
+                "excluir um item mudaria os índices armazenados no teclado."
+            )
+            return
         answer = QMessageBox.question(
             self.box, "Excluir macro",
             f"Excluir '{macro.name}' do arquivo local? O teclado receberá a nova lista somente após gravar.",
@@ -372,7 +376,15 @@ class UcalMacroPanel:
             else:
                 self.keymaps = list(result)
                 self.pending_assignments.clear()
-                self.status.setText("Camadas lidas. Os vínculos serão gravados junto com o catálogo de macros.")
+                try:
+                    validate_ucal_keymap_layout(self.keymaps[0], self.key_to_slot)
+                    self.layout_verified = True
+                    self.layout_error = None
+                    self.status.setText("Camadas lidas e geometria física confirmada.")
+                except Exception as layout_exc:
+                    self.layout_verified = False
+                    self.layout_error = str(layout_exc)
+                    self.status.setText(f"Leitura concluída, mas associação de teclas foi bloqueada: {layout_exc}")
             self._refresh_macro_list()
             self._refresh_bindings()
 
@@ -381,6 +393,10 @@ class UcalMacroPanel:
     def _refresh_bindings(self) -> None:
         if self.keymaps is None:
             self.binding_status.setText("Leia as camadas para visualizar os vínculos existentes.")
+            self.assign_button.setEnabled(False)
+            return
+        if not self.layout_verified:
+            self.binding_status.setText(self.layout_error or "Geometria do keymap não foi validada.")
             self.assign_button.setEnabled(False)
             return
         layer = int(self.layer.currentData())
@@ -416,6 +432,9 @@ class UcalMacroPanel:
             return
         if not getattr(self.device, "macro_supported", False):
             self.status.setText(getattr(self.device, "macro_status", "Modelo não validado para macros."))
+            return
+        if self.pending_assignments and not self.layout_verified:
+            self.status.setText(self.layout_error or "Keymap não validado; vínculos não serão gravados.")
             return
         try:
             snapshot = copy.deepcopy(self.macros)
