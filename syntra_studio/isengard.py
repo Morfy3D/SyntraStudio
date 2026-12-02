@@ -11,8 +11,10 @@ envia bytes ao equipamento.
 from __future__ import annotations
 
 import logging
+import math
 import sys
 import threading
+import time
 from dataclasses import dataclass
 
 from .fans import (FanService, RpmSensor, Snapshot, component_display_name,
@@ -24,6 +26,20 @@ USB_VID = 0x1A86
 USB_PID = 0x7523
 DISPLAY_NAME = "SuperFrame Isengard"
 PROTOCOL_VERIFIED = False
+DEFAULT_DISPLAY_REFRESH_INTERVAL = 1.0
+MIN_DISPLAY_REFRESH_INTERVAL = 0.5
+MAX_DISPLAY_REFRESH_INTERVAL = 10.0
+
+
+def normalize_display_refresh_interval(value) -> float:
+    """Limita o intervalo configurável para evitar atualização excessiva ou lenta."""
+    try:
+        seconds = float(value)
+    except (TypeError, ValueError):
+        seconds = DEFAULT_DISPLAY_REFRESH_INTERVAL
+    if not math.isfinite(seconds):
+        seconds = DEFAULT_DISPLAY_REFRESH_INTERVAL
+    return round(min(MAX_DISPLAY_REFRESH_INTERVAL, max(MIN_DISPLAY_REFRESH_INTERVAL, seconds)), 1)
 
 
 class ProtocolNotVerifiedError(RuntimeError):
@@ -130,6 +146,8 @@ class IsengardService:
         self.interval = max(0.5, float(interval))
         self._lock = threading.Lock()
         self._status = IsengardStatus()
+        self._display_schedule_lock = threading.Lock()
+        self._last_display_update: float | None = None
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -149,6 +167,45 @@ class IsengardService:
     def status(self) -> IsengardStatus:
         with self._lock:
             return self._status
+
+    def display_refresh_interval(self) -> float:
+        """Intervalo configurado entre atualizações do display, em segundos."""
+        settings = getattr(self.config, "isengard", {}) or {}
+        return normalize_display_refresh_interval(settings.get(
+            "display_refresh_interval", DEFAULT_DISPLAY_REFRESH_INTERVAL
+        ))
+
+    def set_display_refresh_interval(self, seconds: float) -> float:
+        """Persiste o intervalo e libera a próxima atualização para ocorrer imediatamente."""
+        value = normalize_display_refresh_interval(seconds)
+        settings = getattr(self.config, "isengard", None)
+        if not isinstance(settings, dict):
+            settings = {}
+            setattr(self.config, "isengard", settings)
+        settings["display_refresh_interval"] = value
+        with self._display_schedule_lock:
+            self._last_display_update = None
+        return value
+
+    def display_update_due(self, now: float | None = None) -> bool:
+        """Rate-limit central para o loop de transmissão, sem depender do timer da interface."""
+        current = time.monotonic() if now is None else float(now)
+        if not math.isfinite(current):
+            raise ValueError("o relógio da atualização precisa ser um número finito")
+        interval = self.display_refresh_interval()
+        with self._display_schedule_lock:
+            if (self._last_display_update is None or current < self._last_display_update or
+                    current - self._last_display_update >= interval):
+                self._last_display_update = current
+                return True
+            return False
+
+    def update_display_if_due(self, values: dict, now: float | None = None) -> bool:
+        """Envia no máximo uma atualização por intervalo; o driver continua validando o protocolo."""
+        if not self.display_update_due(now):
+            return False
+        self.write_display_update(values)
+        return True
 
     def scan(self) -> IsengardStatus:
         """Atualiza a identificação por VID/PID; não abre a porta serial."""
