@@ -258,7 +258,7 @@ def test_fans_page_modes_reach_hardware(qapp, window):
 
         def read(self):
             return ([FanChannel("/lpc/c/control/2", "System Fan #1", "placa", 1050, 40, 0, 100),
-                     FanChannel("/lpc/c/control/3", "System Fan #2", "placa", 0, 40, 0, 100)],
+                     FanChannel("/lpc/c/control/3", "System Fan #2", "placa", 650, 35, 0, 100)],
                     [Temp("/lpc/c/temperature/0", "CPU", "placa", 47.0)])
 
         def set_percent(self, cid, v):
@@ -278,7 +278,8 @@ def test_fans_page_modes_reach_hardware(qapp, window):
     win.go("fans")
     page = win.fans_page
     page.refresh()
-    assert list(page.cards) == ["/lpc/c/control/2"]  # a saída vazia (0 RPM) fica escondida
+    assert list(page.cards) == ["/lpc/c/control/2", "/lpc/c/control/3"]
+    assert list(page.fan_panels) == ["/lpc/c/control/2", "/lpc/c/control/3"]
     page.select("/lpc/c/control/2")  # clicar no card abre as opções
     row = page.rows["/lpc/c/control/2"]
     assert page.tiles and not win.grab().isNull()  # sensores em cards por componente
@@ -287,6 +288,14 @@ def test_fans_page_modes_reach_hardware(qapp, window):
     assert _wait(qapp, lambda: ("/lpc/c/control/2", 65.0) in fake.sets)
     row._mode("auto")
     assert _wait(qapp, lambda: "/lpc/c/control/2" in fake.defaults)
+
+    group = page._merge_fan_entries("/lpc/c/control/3", "/lpc/c/control/2")
+    assert group in win.manager.config.fans["fan_dashboard"]["groups"]
+    assert list(page.fan_panels) == [group]
+    page._split_fan_panel(group)
+    assert set(page.fan_panels) == {"/lpc/c/control/2", "/lpc/c/control/3"}
+    page.select("/lpc/c/control/2")
+    assert "/lpc/c/control/2" in page.rows  # as opções continuam funcionais após agrupar/separar
     win.fans.stop()
 
 
