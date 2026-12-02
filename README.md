@@ -31,7 +31,7 @@ O OpenRGB não precisa estar instalado, aberto ou executando como servidor separ
 
 O foco de distribuição e suporte do projeto é **Windows 10 e Windows 11 (64 bits)**. A presença de caminhos internos para outros sistemas não significa que exista um fluxo oficial de build, instalação ou suporte para eles.
 
-> **Versão do código:** `0.7.7` (`syntra_studio/__init__.py` e `pyproject.toml`).
+> **Versão do código:** `0.8.4` (`syntra_studio/__init__.py` e `pyproject.toml`).
 
 ## Funcionalidades
 
@@ -154,6 +154,20 @@ A integração Isengard é independente dos dispositivos RGB e aparece como um d
 - Reaproveita o snapshot do `FanService`; não inicia uma segunda instância do LibreHardwareMonitor.
 - A comunicação serial não acessa PWM, OpenRGB, iCUE ou a Commander Core XT.
 - **Validação física pendente:** o protocolo foi publicado por um projeto comunitário testado no Isengard Smart 240 mm com CH340 `1A86:7523`; a variante SF-W360B-S de 360 mm precisa ser confirmada no hardware do usuário. O Syntra exibe o estado de envio e se recebeu ACK.
+### Display ROUND5 Zephyro
+
+A integração ROUND5 é uma página nativa em PySide6 para o LCD do water cooler. Ela só aparece na navegação depois que o Syntra encontra o controlador serial USB e confirma o modelo exato pela resposta de identificação do próprio display (`TXW818-ST7701S-4.0inch`).
+
+- Identificação serial pelo VID/PID `33C3:7788` ou `33C3:7791`, seguida da consulta de identidade do painel (comando `0x06`). Um adaptador USB genérico ou outro LCD com o mesmo VID/PID não é suficiente para habilitar a página.
+- Comunicação serial 2.000.000 baud, 8N1, usando o enquadramento binário e checksum do R5ync.
+- Biblioteca local de imagens, GIFs e vídeos; os arquivos importados são copiados para a pasta de configuração do Syntra.
+- Prévia, rotação, brilho do display e envio em tempo real de quadros JPEG, limitados pela resolução, firmware e perfil identificados no controlador.
+- Para o perfil especial de 4" com firmware 3.1, o limite conservador é 30 KiB por quadro e 25 FPS. Outros firmwares usam os limites gerais do perfil R5ync.
+- Monitoramento opcional de temperatura, RPM da bomba e RPM das ventoinhas reaproveitando o único `FanService` do Syntra.
+- O serviço ROUND5 é independente do Isengard e não assume controle de PWM, bomba ou ARGB pelo protocolo do LCD. O controle térmico continua no painel Fans e o RGB continua nas integrações de dispositivos/controladores.
+
+A reprodução de vídeo usa o mecanismo multimídia do Windows (Qt Multimedia). Os formatos disponíveis dependem dos codecs instalados; MP4 com H.264 é a opção mais compatível. A validação final de transmissão depende do cooler físico conectado.
+
 ### Perfis e experiência de uso
 
 - Criação, aplicação, duplicação, renomeação e exclusão de perfis.

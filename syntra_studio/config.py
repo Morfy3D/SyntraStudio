@@ -59,6 +59,8 @@ class Config:
     fans: dict = field(default_factory=dict)
     # Fontes selecionadas para os indicadores físicos do display Isengard.
     isengard: dict = field(default_factory=dict)
+    # ROUND5: configurações locais do display, biblioteca de mídia e sensores.
+    round5: dict = field(default_factory=dict)
     # Canvas: {"source": "wave|plasma|spin|ripple|media|screen|game", "media": arquivo, "layout": {dispositivo: {zona: retângulo}}}
     canvas: dict = field(default_factory=dict)
     # Jogos: {"enabled": {id do jogo: bool}, "profiles": {id do jogo: id do perfil}}
@@ -94,6 +96,7 @@ class Config:
             global_settings=ds(raw.get("global_settings", {})),
             fans=raw.get("fans") if isinstance(raw.get("fans"), dict) else {},
             isengard=raw.get("isengard") if isinstance(raw.get("isengard"), dict) else {},
+            round5=raw.get("round5") if isinstance(raw.get("round5"), dict) else {},
             canvas=raw.get("canvas") if isinstance(raw.get("canvas"), dict) else {},
             games=raw.get("games") if isinstance(raw.get("games"), dict) else {},
             icue_enabled=bool(raw.get("icue_enabled", False)),

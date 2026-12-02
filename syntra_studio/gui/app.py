@@ -32,9 +32,11 @@ from .editor import mode_info, norm_mode, preview_frame
 from ..fans import FanService
 from ..games import GameService
 from ..isengard import IsengardService
+from ..round5 import Round5Service
 from .canvas_page import CanvasFeed, CanvasPage
 from .fans_page import FansPage
 from .isengard_page import IsengardPage
+from .round5_page import Round5Page
 from .games_page import GamesPage
 from .pages import AllPage, DevicePage, NameDialog, ProfilesPage, SettingsPage
 from .store import ProfileStore, UiPrefs
@@ -288,6 +290,7 @@ class MainWindow(QMainWindow):
 
         self.fans = FanService(manager.config)
         self.isengard = IsengardService(self.fans, manager.config)
+        self.round5 = Round5Service(manager.config)
         self.games = GameService(manager.config.games)
         manager.engine.game = self.games
         self.games.start()
@@ -301,6 +304,7 @@ class MainWindow(QMainWindow):
         self.games_page = GamesPage(self)
         self.fans_page = FansPage(self)
         self.isengard_page = IsengardPage(self)
+        self.round5_page = Round5Page(self)
         from .overlay_page import OverlayPage
         from .overlay_window import OverlayController
 
@@ -310,7 +314,7 @@ class MainWindow(QMainWindow):
         self.settings_page = SettingsPage(self)
         self.device_page: DevicePage | None = None
         for p in (self.all_page, self.canvas_page, self.games_page, self.fans_page, self.isengard_page,
-                  self.overlay_page,
+                  self.round5_page, self.overlay_page,
                   self.profiles_page, self.settings_page):
             self.stack.addWidget(p)
 
@@ -380,6 +384,9 @@ class MainWindow(QMainWindow):
         self.isengard_item = self._nav("isengard", "SuperFrame Isengard", "fan", True)
         self.isengard_item.setVisible(False)
         self.dev_list.addWidget(self.isengard_item)
+        self.round5_item = self._nav("round5", "ROUND5 Zephyro", "fan", True)
+        self.round5_item.setVisible(False)
+        self.dev_list.addWidget(self.round5_item)
         self.dev_list.addStretch()
         self.track.setWidget(inner)
         lay.addWidget(self.track, 1)
@@ -470,10 +477,12 @@ class MainWindow(QMainWindow):
                 self.stack.setCurrentWidget(self.device_page)
         if key == "isengard" and not self.isengard.status().detected:
             key = "all"
+        if key == "round5" and not self.round5.status().detected:
+            key = "all"
         if not key.startswith("dev:"):
             self.stack.setCurrentWidget({"all": self.all_page, "canvas": self.canvas_page, "games": self.games_page,
                                          "fans": self.fans_page, "isengard": self.isengard_page,
-                                         "overlay": self.overlay_page,
+                                         "round5": self.round5_page, "overlay": self.overlay_page,
                                          "profiles": self.profiles_page, "settings": self.settings_page}[key])
         self.current = key
         self._mark_nav()
@@ -956,8 +965,16 @@ class MainWindow(QMainWindow):
         self.isengard_item.setToolTip(
             f"{status.port} · CH340 (VID 1A86, PID 7523)" if status.detected else ""
         )
-        self.dev_empty.setVisible(not self.devices and not status.detected)
+        round5 = self.round5.status()
+        self.round5_item.setVisible(round5.detected)
+        self.round5_item.setToolTip(
+            f"{round5.port} · {round5.model} · {round5.width} × {round5.height}"
+            if round5.detected else ""
+        )
+        self.dev_empty.setVisible(not self.devices and not status.detected and not round5.detected)
         if self.current == "isengard" and not status.detected:
+            self.go("all")
+        if self.current == "round5" and not round5.detected:
             self.go("all")
 
     def _watch_state(self) -> None:
@@ -1078,6 +1095,7 @@ class MainWindow(QMainWindow):
         self.canvas_feed.stop()
         self.games.stop()
         self.isengard.stop()
+        self.round5.stop()
         self.overlay.shutdown()
         self.ult_watch.stop()
         self.fans.stop()  # devolve as fans para a placa-mãe/GPU antes de sair
@@ -1155,6 +1173,7 @@ def main(argv: list[str] | None = None) -> int:
     manager.start()
     win.fans.start()
     win.isengard.start()
+    win.round5.start()
     win.canvas_feed.apply()
     if not (args.minimized and win.tray):
         win.showMaximized()  # abre expandido, como o botão de maximizar

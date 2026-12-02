@@ -1,0 +1,523 @@
+"""Suporte ao display LCD ROUND5/HT Player (controlador serial 33C3:7788/7791).
+
+O modelo só é anunciado ao restante do aplicativo depois de responder ao comando
+de identificação 0x06 e apresentar o modelo TXW818-ST7701S-4.0inch.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import math
+import sys
+import threading
+import time
+from dataclasses import dataclass
+from typing import Callable
+
+log = logging.getLogger(__name__)
+
+USB_VID = 0x33C3
+USB_PIDS = frozenset({0x7788, 0x7791})
+SUPPORTED_MODEL = "TXW818-ST7701S-4.0inch"
+SERIAL_BAUDRATE = 2_000_000
+SERIAL_TIMEOUT = 0.05
+SERIAL_WRITE_TIMEOUT = 1.0
+
+PACKET_MAGIC = b"\x55\xAA"
+CMD_GET_DEVICE_INFO = 0x06
+CMD_SET_BRIGHTNESS = 0x03
+CMD_REALTIME_DISPLAY = 0x11
+STOP_IMAGE_MARKER = b"\xFF\xD9\xFF\xD9"
+
+DEFAULT_MAX_FRAME_KB = 30
+DEFAULT_LIVE_RATE = 25
+MAX_FRAME_KB = 80
+MAX_LIVE_RATE = 60
+
+
+@dataclass(frozen=True)
+class SerialCandidate:
+    device: str
+    name: str
+    vid: int | None
+    pid: int | None
+    hwid: str = ""
+
+
+@dataclass(frozen=True)
+class Round5Status:
+    detected: bool = False
+    port: str = ""
+    port_name: str = ""
+    model: str = ""
+    firmware: str = ""
+    width: int = 0
+    height: int = 0
+    max_frame_kb: int = DEFAULT_MAX_FRAME_KB
+    live_rate: int = DEFAULT_LIVE_RATE
+    state: str = "Procurando o controlador ROUND5…"
+    error: str = ""
+
+
+def normalize_version(value) -> float:
+    """Converte versões como 3.1 ou '3.1' em número; valores desconhecidos viram 0."""
+    try:
+        result = float(str(value).strip())
+    except (TypeError, ValueError):
+        return 0.0
+    return result if math.isfinite(result) else 0.0
+
+
+def device_profile(info: dict) -> tuple[int, int]:
+    """Limites conservadores do perfil especial de display LCD de 4 polegadas."""
+    model = str(info.get("model") or "").strip()
+    version = normalize_version(info.get("version"))
+    region = str(info.get("region") or "")
+    lovin_cool_regions = {"", "lm_v2", "lm_v3", "lm_v4"}
+    if model == SUPPORTED_MODEL and version == 3.1 and region in lovin_cool_regions:
+        # Perfil LOVIN_COOL_PROBLEM do R5ync (high performance): 30 KiB e 25 quadros/s.
+        return DEFAULT_MAX_FRAME_KB, DEFAULT_LIVE_RATE
+    if version > 2.8:
+        return MAX_FRAME_KB, MAX_LIVE_RATE
+    return 50, 30
+
+
+def is_supported_device(info: dict) -> bool:
+    """Não confunde outro LCD do mesmo fabricante com o ROUND5 suportado."""
+    return str(info.get("model") or "").strip() == SUPPORTED_MODEL
+
+
+def candidate_matches(candidate) -> bool:
+    try:
+        vid = int(getattr(candidate, "vid", None))
+        pid = int(getattr(candidate, "pid", None))
+    except (TypeError, ValueError):
+        return False
+    return vid == USB_VID and pid in USB_PIDS
+
+
+def build_packet(command: int, payload: bytes = b"") -> bytes:
+    """Monta o frame R5ync: 55 AA, tamanho LE, comando, payload e soma LE."""
+    payload = bytes(payload or b"")
+    total_length = len(payload) + 7
+    if total_length > 0xFFFF:
+        raise ValueError("Pacote serial maior que o limite do protocolo.")
+    frame = PACKET_MAGIC + total_length.to_bytes(2, "little") + bytes((int(command) & 0xFF,)) + payload
+    checksum = sum(frame) & 0xFFFF
+    return frame + checksum.to_bytes(2, "little")
+
+
+def parse_packet(frame: bytes) -> tuple[int, bytes]:
+    """Valida enquadramento, tamanho e checksum e devolve comando e payload."""
+    frame = bytes(frame)
+    if len(frame) < 7 or frame[:2] != PACKET_MAGIC:
+        raise ValueError("Resposta serial não contém o cabeçalho 55 AA.")
+    declared = int.from_bytes(frame[2:4], "little")
+    if declared != len(frame):
+        raise ValueError("Tamanho da resposta serial inválido.")
+    expected = sum(frame[:-2]) & 0xFFFF
+    received = int.from_bytes(frame[-2:], "little")
+    if expected != received:
+        raise ValueError("Checksum da resposta serial inválido.")
+    return frame[4], frame[5:-2]
+
+
+def parse_device_info_response(frame: bytes) -> dict:
+    command, payload = parse_packet(frame)
+    if command != CMD_GET_DEVICE_INFO:
+        raise ValueError(f"Resposta inesperada ao comando de identificação: 0x{command:02X}.")
+    try:
+        result = json.loads(payload.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError("O controlador não retornou identificação JSON válida.") from exc
+    if not isinstance(result, dict):
+        raise ValueError("A identificação retornada pelo controlador não é um objeto.")
+    result.setdefault("status", 200)
+    return result
+
+
+def encode_live_frame(jpeg: bytes, firmware: str | float) -> bytes:
+    """Empacota o JPEG para transmissão em tempo real conforme firmware do painel."""
+    jpeg = bytes(jpeg)
+    if not jpeg:
+        raise ValueError("O quadro JPEG está vazio.")
+    if normalize_version(firmware) > 2.8:
+        body = len(jpeg).to_bytes(4, "little") + jpeg
+        checksum = sum(body) & 0xFFFF
+        return body + checksum.to_bytes(2, "little")
+    return jpeg
+
+
+def enumerate_serial_ports() -> list[SerialCandidate]:
+    if sys.platform != "win32":
+        return []
+    from serial.tools import list_ports
+    return [
+        SerialCandidate(
+            device=str(port.device),
+            name=str(port.description or port.device),
+            vid=port.vid,
+            pid=port.pid,
+            hwid=str(port.hwid or ""),
+        )
+        for port in list_ports.comports()
+    ]
+
+
+class Round5SerialTransport:
+    """Transporte serial exclusivo do LCD. Não altera PWM, bomba, RGB ou OpenRGB."""
+
+    def __init__(self, serial_factory=None) -> None:
+        self._serial_factory = serial_factory
+        self._serial = None
+        self._port = ""
+        self._lock = threading.RLock()
+
+    @property
+    def is_open(self) -> bool:
+        with self._lock:
+            return bool(self._serial is not None and getattr(self._serial, "is_open", False))
+
+    @property
+    def port(self) -> str:
+        return self._port
+
+    def open(self, port: str) -> None:
+        with self._lock:
+            if self.is_open and self._port == port:
+                return
+            self.close()
+            factory = self._serial_factory
+            if factory is None:
+                import serial
+                factory = serial.Serial
+            self._serial = factory(
+                port=port,
+                baudrate=SERIAL_BAUDRATE,
+                bytesize=8,
+                parity="N",
+                stopbits=1,
+                timeout=SERIAL_TIMEOUT,
+                write_timeout=SERIAL_WRITE_TIMEOUT,
+            )
+            self._port = port
+            if not self.is_open:
+                raise OSError(f"A porta serial {port} não ficou aberta.")
+
+    def _read_exact(self, length: int, deadline: float) -> bytes:
+        result = bytearray()
+        while len(result) < length:
+            if time.monotonic() >= deadline:
+                raise TimeoutError("Tempo esgotado aguardando resposta do LCD.")
+            chunk = self._serial.read(length - len(result))
+            if chunk:
+                result.extend(chunk)
+        return bytes(result)
+
+    def read_packet(self, timeout: float = 1.5) -> bytes:
+        with self._lock:
+            if not self.is_open:
+                raise OSError("A porta serial do ROUND5 está fechada.")
+            deadline = time.monotonic() + max(0.1, float(timeout))
+            previous = 0
+            while True:
+                current = self._read_exact(1, deadline)[0]
+                if previous == 0x55 and current == 0xAA:
+                    break
+                previous = current
+            size_bytes = self._read_exact(2, deadline)
+            total_length = int.from_bytes(size_bytes, "little")
+            if total_length < 7 or total_length > 1_000_000:
+                raise ValueError(f"Tamanho de pacote serial fora do limite: {total_length}.")
+            rest = self._read_exact(total_length - 4, deadline)
+            return PACKET_MAGIC + size_bytes + rest
+
+    def command(self, command: int, payload: bytes = b"", timeout: float = 1.5) -> dict:
+        with self._lock:
+            if not self.is_open:
+                raise OSError("A porta serial do ROUND5 está fechada.")
+            try:
+                self._serial.reset_input_buffer()
+                self._serial.write(build_packet(command, payload))
+                self._serial.flush()
+                response = self.read_packet(timeout)
+                _response_command, response_payload = parse_packet(response)
+                # O R5ync valida o JSON do corpo e não exige que o byte de resposta
+                # repita o comando enviado. Mantemos a mesma compatibilidade.
+                if command == CMD_GET_DEVICE_INFO:
+                    try:
+                        data = json.loads(response_payload.decode("utf-8"))
+                    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                        raise ValueError("Identificação do LCD não é JSON válido.") from exc
+                    if not isinstance(data, dict):
+                        raise ValueError("Identificação do LCD inválida.")
+                    data.setdefault("status", 200)
+                    return data
+                return {"status": 200}
+            except Exception:
+                self.close()
+                raise
+
+    def send_command_no_wait(self, command: int, payload: bytes = b"") -> None:
+        with self._lock:
+            if not self.is_open:
+                raise OSError("A porta serial do ROUND5 está fechada.")
+            self._serial.write(build_packet(command, payload))
+            self._serial.flush()
+
+    def send_raw(self, payload: bytes) -> None:
+        with self._lock:
+            if not self.is_open:
+                raise OSError("A porta serial do ROUND5 está fechada.")
+            self._serial.write(bytes(payload))
+            self._serial.flush()
+
+    def send_jpeg(self, jpeg: bytes, firmware: str | float) -> None:
+        with self._lock:
+            if not self.is_open:
+                raise OSError("A porta serial do ROUND5 está fechada.")
+            self._serial.write(encode_live_frame(jpeg, firmware))
+            self._serial.flush()
+
+    def stop_live(self, firmware: str | float) -> None:
+        with self._lock:
+            if not self.is_open:
+                return
+            if normalize_version(firmware) >= 2.8:
+                self._serial.write(STOP_IMAGE_MARKER)
+                self._serial.flush()
+
+    def close(self) -> None:
+        with self._lock:
+            serial_port, self._serial = self._serial, None
+            self._port = ""
+            if serial_port is not None:
+                try:
+                    if getattr(serial_port, "is_open", False):
+                        serial_port.close()
+                except Exception:
+                    log.debug("Falha ao fechar a porta serial ROUND5.", exc_info=True)
+
+
+class Round5Service:
+    """Detecta o painel em segundo plano e transmite quadros JPEG ao LCD identificado."""
+
+    def __init__(self, config, port_provider=None, serial_factory=None, scan_interval: float = 2.0):
+        self.config = config
+        self._port_provider = port_provider or enumerate_serial_ports
+        self._transport = Round5SerialTransport(serial_factory=serial_factory)
+        self._scan_interval = max(1.0, float(scan_interval))
+        self._lock = threading.RLock()
+        self._status = Round5Status()
+        self._frame_lock = threading.Lock()
+        self._latest_frame: bytes | None = None
+        self._frame_pending = False
+        self._streaming = False
+        self._live_started = False
+        self._brightness_pending: int | None = None
+        self._stop = threading.Event()
+        self._wake = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._last_frame_at = 0.0
+
+    def status(self) -> Round5Status:
+        with self._lock:
+            return self._status
+
+    def _set_status(self, status: Round5Status) -> None:
+        with self._lock:
+            self._status = status
+
+    def request_scan(self) -> None:
+        self._wake.set()
+
+    def set_frame(self, jpeg: bytes) -> None:
+        if not jpeg:
+            raise ValueError("Quadro vazio.")
+        with self._frame_lock:
+            self._latest_frame = bytes(jpeg)
+            self._frame_pending = True
+        self._wake.set()
+
+    def set_streaming(self, enabled: bool) -> None:
+        with self._frame_lock:
+            self._streaming = bool(enabled)
+        self._wake.set()
+
+    def set_brightness(self, value: int) -> int:
+        value = max(0, min(100, int(value)))
+        with self._frame_lock:
+            self._brightness_pending = value
+        self._wake.set()
+        return value
+
+    def start(self) -> None:
+        if self._thread and self._thread.is_alive():
+            return
+        self._stop.clear()
+        self._wake.set()
+        self._thread = threading.Thread(target=self._run, name="syntra-round5", daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        self._wake.set()
+        if self._thread and self._thread.is_alive():
+            self._thread.join(timeout=4.0)
+        try:
+            if self._live_started:
+                self._transport.stop_live(self.status().firmware)
+        except Exception:
+            log.debug("Falha ao encerrar transmissão ROUND5.", exc_info=True)
+        self._transport.close()
+        self._live_started = False
+
+    def _normalize_candidate(self, value) -> SerialCandidate:
+        if isinstance(value, SerialCandidate):
+            return value
+        return SerialCandidate(
+            device=str(getattr(value, "device", "")),
+            name=str(getattr(value, "name", None) or getattr(value, "description", None)
+                     or getattr(value, "device", "Porta serial")),
+            vid=getattr(value, "vid", None),
+            pid=getattr(value, "pid", None),
+            hwid=str(getattr(value, "hwid", "") or ""),
+        )
+
+    def _detect(self) -> None:
+        try:
+            ports = [self._normalize_candidate(item) for item in self._port_provider()]
+        except Exception as exc:
+            self._set_status(Round5Status(state="Falha ao consultar portas seriais.", error=str(exc)))
+            return
+        candidates = [item for item in ports if candidate_matches(item)]
+        for candidate in candidates:
+            if self._stop.is_set():
+                return
+            try:
+                self._transport.open(candidate.device)
+                # Mesmo ritual usado pelo R5ync: limpa buffers de imagem pendentes antes
+                # da consulta de identidade, sem enviar comandos de atualização/firmware.
+                self._transport.send_raw(bytes((0xFF, 0xD9, 0xFF, 0xD9)))
+                time.sleep(0.2)
+                self._transport.send_raw(bytes((0x00, 0x00, 0x00, 0x00)))
+                response = self._transport.command(CMD_GET_DEVICE_INFO)
+                if int(response.get("status", 200)) != 200:
+                    raise OSError("O controlador recusou a consulta de identificação.")
+                info = response.get("data") if isinstance(response.get("data"), dict) else response
+                if not is_supported_device(info):
+                    self._transport.close()
+                    log.info("ROUND5: dispositivo serial %s ignorado (modelo %s).",
+                             candidate.device, info.get("model", "desconhecido"))
+                    continue
+                width = int(info.get("width") or 0)
+                height = int(info.get("height") or 0)
+                firmware = str(info.get("version") or "")
+                if width < 1 or height < 1 or width > 4096 or height > 4096:
+                    raise ValueError("O LCD respondeu com uma resolução inválida.")
+                max_kb, live_rate = device_profile(info)
+                state = Round5Status(
+                    detected=True,
+                    port=candidate.device,
+                    port_name=candidate.name,
+                    model=str(info.get("model") or ""),
+                    firmware=firmware,
+                    width=width,
+                    height=height,
+                    max_frame_kb=max_kb,
+                    live_rate=live_rate,
+                    state="LCD identificado e comunicação serial confirmada.",
+                )
+                self._set_status(state)
+                log.info("ROUND5 identificado em %s: %s · %sx%s · firmware %s",
+                         candidate.device, state.model, width, height, firmware)
+                self._wake.set()
+                return
+            except Exception as exc:
+                self._transport.close()
+                log.debug("ROUND5: %s não confirmou identidade: %s", candidate.device, exc)
+        self._live_started = False
+        self._transport.close()
+        self._set_status(Round5Status(
+            state="Aguardando LCD ROUND5 compatível (identificação ainda não confirmada).",
+            error="; ".join(c.device for c in candidates) if candidates else "",
+        ))
+
+    def _disconnect(self, message: str = "LCD desconectado.") -> None:
+        self._transport.close()
+        self._live_started = False
+        self._set_status(Round5Status(state=message))
+
+    def _run(self) -> None:
+        next_scan = 0.0
+        while not self._stop.is_set():
+            self._wake.clear()
+            now = time.monotonic()
+            status = self.status()
+            if not status.detected:
+                if now >= next_scan or self._wake.is_set():
+                    self._wake.clear()
+                    self._detect()
+                    next_scan = time.monotonic() + self._scan_interval
+                self._wake.wait(0.15)
+                continue
+
+            try:
+                connected_candidates = [
+                    self._normalize_candidate(p) for p in self._port_provider()
+                    if candidate_matches(self._normalize_candidate(p))
+                ]
+                if not any(candidate.device == status.port for candidate in connected_candidates):
+                    self._disconnect()
+                    next_scan = 0.0
+                    continue
+
+                with self._frame_lock:
+                    brightness = self._brightness_pending
+                    self._brightness_pending = None
+                    streaming = self._streaming
+                    frame = self._latest_frame if streaming and self._frame_pending else None
+                    if frame is not None:
+                        self._frame_pending = False
+
+                if brightness is not None:
+                    self._transport.send_command_no_wait(CMD_SET_BRIGHTNESS, bytes((brightness,)))
+
+                if frame:
+                    if not self._live_started:
+                        self._transport.send_command_no_wait(CMD_REALTIME_DISPLAY)
+                        self._live_started = True
+                        self._last_frame_at = 0.0
+                    interval = 1.0 / max(1, status.live_rate)
+                    now = time.monotonic()
+                    if now - self._last_frame_at >= interval:
+                        self._transport.send_jpeg(frame, status.firmware)
+                        self._last_frame_at = now
+                        self._set_status(Round5Status(**{
+                            **status.__dict__,
+                            "state": f"Transmitindo mídia para {status.port} · {status.live_rate} FPS máx.",
+                            "error": "",
+                        }))
+                    self._wake.wait(0.005)
+                else:
+                    if self._live_started:
+                        self._transport.stop_live(status.firmware)
+                        self._live_started = False
+                        self._set_status(Round5Status(**{
+                            **status.__dict__,
+                            "state": "Transmissão pausada; conexão com o LCD mantida.",
+                        }))
+                    self._wake.wait(0.08)
+            except Exception as exc:
+                log.warning("ROUND5: falha na comunicação serial: %s", exc)
+                self._disconnect(f"Falha na comunicação com o LCD: {exc}")
+                next_scan = time.monotonic() + self._scan_interval
+
+
+__all__ = [
+    "CMD_GET_DEVICE_INFO", "CMD_REALTIME_DISPLAY", "CMD_SET_BRIGHTNESS",
+    "Round5Service", "Round5SerialTransport", "Round5Status", "SerialCandidate",
+    "SUPPORTED_MODEL", "USB_PIDS", "USB_VID", "build_packet", "candidate_matches",
+    "device_profile", "encode_live_frame", "enumerate_serial_ports", "is_supported_device",
+    "normalize_version", "parse_device_info_response", "parse_packet",
+]
