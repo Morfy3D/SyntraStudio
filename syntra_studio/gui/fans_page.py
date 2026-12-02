@@ -1238,11 +1238,6 @@ class FansPage(QWidget):
             for f in fans:
                 card = FanCard(self, f)
                 card.clicked.connect(lambda _=False, fid=f.id: self.select(fid))
-                card.customContextMenuRequested.connect(
-                    lambda pos, fid=f.id: self._fan_dashboard_menu(
-                        self._fan_entry_for(fid), self.cards[fid].mapToGlobal(pos)
-                    )
-                )
                 card.setChecked(f.id == self.selected)
                 self.cards[f.id] = card
             self._relayout(force=True)
