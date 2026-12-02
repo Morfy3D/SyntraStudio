@@ -771,6 +771,9 @@ class GameService:
         from .chroma_wrapper import WrapperReader
 
         self._dll = WrapperReader(self.push_chroma)  # método avançado: DLL do Chroma na pasta do jogo
+        from .razer_sdk import RazerReader
+
+        self._razer = RazerReader(self.push_chroma)  # pelo serviço da Razer (Synapse), sem risco
         self._smooth = game_fx.ChromaSmoother()
 
     # -- configuração -------------------------------------------------------
@@ -805,6 +808,7 @@ class GameService:
         self._close_gsi()
         self._close_chroma()
         self._dll.stop()
+        self._razer.stop()
 
     def sync(self) -> None:
         """Liga ou desliga os servidores conforme o que está marcado."""
@@ -837,6 +841,10 @@ class GameService:
             self._dll.start()
         else:
             self._dll.stop()
+        if any(self.enabled(g.id) for g in GAMES if g.kind == "chroma"):
+            self._razer.start()  # só age com o serviço da Razer rodando
+        else:
+            self._razer.stop()
         with self._lock:
             self._snap.gsi_ok = self._gsi is not None
             self._snap.chroma_ok = self._chroma is not None
@@ -938,7 +946,7 @@ class GameService:
 
     def ult_enabled(self, game_id: str) -> bool:
         cfg = (self.config.get("ult") or {}).get(game_id) or {}
-        return bool(cfg.get("on", True) and cfg.get("ult_box"))
+        return bool(cfg.get("screen_on", False) and cfg.get("on", True) and cfg.get("ult_box"))
 
     def keys_for(self, game_id: str) -> dict:
         return dict((self.config.get("keys") or {}).get(game_id) or {})

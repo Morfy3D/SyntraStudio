@@ -57,6 +57,8 @@ def test_service_uses_ult_only_for_overwatch_when_calibrated():
     svc.ult_ready = True
     assert not svc.scene().ult  # sem calibração não pisca
     svc.ult_config("overwatch")["ult_box"] = [0.46, 0.8, 0.54, 0.94]
+    assert not svc.scene().ult  # leitura da tela desligada por padrão (experimental)
+    svc.ult_config("overwatch")["screen_on"] = True
     assert svc.scene().ult
     svc.ult_config("overwatch")["on"] = False
     assert not svc.scene().ult
@@ -70,7 +72,7 @@ def test_service_uses_ult_only_for_overwatch_when_calibrated():
 def test_dead_beats_ult_and_overwatch_state_uses_live_effects():
     svc = games.GameService({"enabled": {"overwatch": True}, "rgb_on_game": True})
     svc._snap.running = {"overwatch"}
-    svc.ult_config("overwatch")["ult_box"] = [0.46, 0.8, 0.54, 0.94]
+    svc.ult_config("overwatch").update(ult_box=[0.46, 0.8, 0.54, 0.94], screen_on=True)
     svc.ult_ready = True
     svc.push(games.GameState(game="overwatch", at=time.monotonic(), health=1.0, alive=True))
     svc.push(games.GameState(game="overwatch", at=time.monotonic(), health=0.5, alive=True))

@@ -90,6 +90,22 @@ def uninstall(game_dir: Path) -> str:
     return f"Removida de {game_dir}"
 
 
+def log_path() -> Path:
+    """Registro que a DLL escreve quando o jogo a carrega (SyntraStudioChroma.log na pasta temporária)."""
+    import tempfile
+
+    return Path(tempfile.gettempdir()) / "SyntraStudioChroma.log"
+
+
+def loaded_since(when: float) -> bool:
+    """O jogo carregou a nossa DLL depois da instalação?"""
+    p = log_path()
+    try:
+        return p.stat().st_mtime >= when - 1
+    except OSError:
+        return False
+
+
 def installed_in(game_dir: Path) -> bool:
     return is_ours(Path(game_dir) / DLL_NAME)
 

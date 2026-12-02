@@ -105,7 +105,7 @@ class UltWatcher:
         return True, msg
 
     def _hotkeys(self) -> None:
-        if sys.platform != "win32":
+        if sys.platform != "win32" or not self.cfg.get("screen_on", False):
             return
         get = ctypes.windll.user32.GetAsyncKeyState
         mods = bool(get(0x11) & 0x8000) and bool(get(0x10) & 0x8000)
@@ -123,7 +123,9 @@ class UltWatcher:
         self._hotkeys()
         games = self.win.games
         cfg = (games.config.get("ult") or {}).get(GAME) or {}
-        active = games.rgb_on_game and games.enabled(GAME) and GAME in games.snapshot().running
+        # leitura da tela é experimental e fica desligada até a pessoa ligar (falsos alarmes em teste)
+        active = (cfg.get("screen_on", False) and games.rgb_on_game and games.enabled(GAME)
+                  and GAME in games.snapshot().running)
         if not active:
             if games.ult_ready:
                 games.ult_ready = False

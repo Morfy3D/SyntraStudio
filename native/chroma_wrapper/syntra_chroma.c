@@ -110,8 +110,9 @@ static void fill(uint32_t *out, int n, uint32_t c) {
 }
 
 /* ---------------------------------------------------------------- exportadas */
-__declspec(dllexport) RZRESULT Init(void) { open_shared(); return RZ_OK; }
-__declspec(dllexport) RZRESULT InitSDK(void *appInfo) { (void)appInfo; open_shared(); return RZ_OK; }
+static void note(const char *what);
+__declspec(dllexport) RZRESULT Init(void) { open_shared(); note("init"); return RZ_OK; }
+__declspec(dllexport) RZRESULT InitSDK(void *appInfo) { (void)appInfo; open_shared(); note("init"); return RZ_OK; }
 __declspec(dllexport) RZRESULT UnInit(void) { return RZ_OK; }
 __declspec(dllexport) RZRESULT RegisterEventNotification(HWND h) { (void)h; return RZ_OK; }
 __declspec(dllexport) RZRESULT UnregisterEventNotification(void) { return RZ_OK; }
@@ -232,10 +233,29 @@ __declspec(dllexport) RZRESULT DeleteEffect(RZEFFECTID id) {
     return RZ_OK;
 }
 
+/* registro em %TEMP%\SyntraStudioChroma.log: o Syntra mostra se o jogo carregou a DLL e se mandou luz */
+static void note(const char *what) {
+    wchar_t dir[MAX_PATH], file[MAX_PATH];
+    if (!GetTempPathW(MAX_PATH, dir)) return;
+    wsprintfW(file, L"%sSyntraStudioChroma.log", dir);
+    HANDLE f = CreateFileW(file, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_ALWAYS, 0, NULL);
+    if (f == INVALID_HANDLE_VALUE) return;
+    char exe[MAX_PATH] = {0}, line[600];
+    GetModuleFileNameA(NULL, exe, MAX_PATH);
+    SYSTEMTIME t;
+    GetLocalTime(&t);
+    int n = wsprintfA(line, "%04d-%02d-%02d %02d:%02d:%02d %s %s\r\n", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute,
+                      t.wSecond, what, exe);
+    DWORD w;
+    WriteFile(f, line, (DWORD)n, &w, NULL);
+    CloseHandle(f);
+}
+
 BOOL WINAPI DllMain(HINSTANCE h, DWORD reason, LPVOID r) {
     (void)h; (void)r;
     if (reason == DLL_PROCESS_ATTACH) {
         InitializeCriticalSection(&g_lock);
+        note("carregada");
     } else if (reason == DLL_PROCESS_DETACH) {
         if (g_mem) UnmapViewOfFile(g_mem);
         if (g_map) CloseHandle(g_map);

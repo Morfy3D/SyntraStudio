@@ -232,8 +232,17 @@ class GameDetail(QWidget):
 
         self.ult_status = None
         if info.id == "overwatch":  # ultimate pronta, lida da tela
-            lay.addWidget(label("Luz que reage à partida", "h2"))
+            lay.addWidget(label("Luz que reage à partida (experimental)", "h2"))
             ucfg = self.win.games.ult_config("overwatch")
+            self.screen_on = ToggleSwitch("Ler o HUD na tela (experimental, desligado por enquanto)",
+                                          bool(ucfg.get("screen_on", False)))
+            self.screen_on.toggled.connect(self._screen_toggle)
+            self.win.theme_widget(self.screen_on)
+            lay.addWidget(self.screen_on)
+            self._screen_box = QWidget()
+            self._screen_box.setObjectName("clear")
+            outer_lay, lay = lay, QVBoxLayout(self._screen_box)
+            lay.setContentsMargins(0, 0, 0, 0)
             self.ult_on = ToggleSwitch("Ultimate pronta: todos os LEDs piscam em laranja até você usar",
                                        bool(ucfg.get("on", True)))
             self.ult_on.toggled.connect(self._ult_toggle)
@@ -260,14 +269,23 @@ class GameDetail(QWidget):
             urow.addWidget(clear)
             urow.addStretch()
             lay.addLayout(urow)
+            lay = outer_lay
+            lay.addWidget(self._screen_box)
+            self._screen_box.setVisible(bool(ucfg.get("screen_on", False)))
             lay.addSpacing(6)
 
         self.dll_status = None
         if info.kind == "chroma" and info.processes:  # método avançado: DLL do Chroma na pasta do jogo
-            lay.addWidget(label("Luz do próprio jogo (opcional)", "h2"))
+            lay.addWidget(label("Luz do próprio jogo", "h2"))
             from ..chroma_wrapper import RISK
 
-            lay.addWidget(label("ⓘ " + RISK, "muted", wrap=True))
+            lay.addWidget(label(
+                "Pelo Razer Synapse (recomendado): com o Synapse instalado, o Syntra recebe a luz que o jogo manda "
+                "para o Razer Chroma sozinho, sem mexer no jogo. Funciona mesmo sem aparelhos Razer.", "muted",
+                wrap=True))
+            self.razer_status = label("", "small", wrap=True)
+            lay.addWidget(self.razer_status)
+            lay.addWidget(label("Pela DLL (alternativa): ⓘ " + RISK, "muted", wrap=True))
             self.dll_status = label("", "small", wrap=True)
             lay.addWidget(self.dll_status)
             drow = QHBoxLayout()
@@ -423,14 +441,33 @@ class GameDetail(QWidget):
             return
         from .. import chroma_wrapper as cw
 
-        where = self.win.games.dll_installs().get(self.info.id)
+        from .. import razer_sdk
+
+        rz = self.win.games._razer
+        if rz.receiving:
+            self.razer_status.setText("Synapse: recebendo a luz do jogo ✓")
+        elif razer_sdk.service_running():
+            self.razer_status.setText("Synapse: encontrado. Abra o jogo com o RGB ON GAME e este jogo ativos.")
+        else:
+            self.razer_status.setText("Synapse: não encontrado (instale o Razer Synapse com o módulo Chroma).")
+        entry = self.win.games.dll_installs().get(self.info.id)
+        where = entry.get("dir") if isinstance(entry, dict) else entry
+        at = entry.get("at", 0.0) if isinstance(entry, dict) else 0.0
         ok = bool(where) and cw.installed_in(Path(where))
         if where and not ok:  # o jogo atualizou e apagou a DLL, ou alguém removeu
             self.win.games.dll_installs().pop(self.info.id, None)
             where = None
         reader = self.win.games._dll
-        live = f" Recebendo luz de {reader.app}." if ok and reader.app else ""
-        self.dll_status.setText((f"Instalada em {where}.{live}" if ok else "Não instalada.") +
+        if ok and reader.app:
+            live = f" Recebendo luz de {reader.app} ✓"
+        elif ok and at and not cw.loaded_since(at):
+            live = (" O jogo ainda não carregou a DLL (abra ou reinicie o jogo). Se continuar assim, o jogo só aceita "
+                    "a DLL oficial da Razer: remova esta e use o Synapse.")
+        elif ok:
+            live = " O jogo carregou a DLL, esperando ele mandar luz."
+        else:
+            live = ""
+        self.dll_status.setText((f"DLL instalada em {where}.{live}" if ok else "DLL não instalada.") +
                                 ("" if cw.bundled_dll() else " (Este build não tem a DLL.)"))
         self.dll_install.setVisible(not ok)
         self.dll_remove.setVisible(ok)
@@ -462,7 +499,9 @@ class GameDetail(QWidget):
         except OSError as exc:
             self.win.toast(f"Não foi possível instalar: {exc}", "error")
             return
-        self.win.games.dll_installs()[self.info.id] = str(folder)
+        import time as _time
+
+        self.win.games.dll_installs()[self.info.id] = {"dir": str(folder), "at": _time.time()}
         self.win.games.sync()
         self.win._save_timer.start()
         self.win.toast(msg + ". Reinicie o jogo para valer.")
@@ -471,19 +510,27 @@ class GameDetail(QWidget):
     def _dll_remove(self) -> None:
         from .. import chroma_wrapper as cw
 
-        where = self.win.games.dll_installs().pop(self.info.id, None)
+        entry = self.win.games.dll_installs().pop(self.info.id, None)
+        where = entry.get("dir") if isinstance(entry, dict) else entry
         if where:
             try:
                 self.win.toast(cw.uninstall(Path(where)) + ". Reinicie o jogo para valer.")
             except OSError as exc:
                 self.win.toast(f"Não foi possível remover (feche o jogo e tente de novo): {exc}", "error")
-                self.win.games.dll_installs()[self.info.id] = where
+                self.win.games.dll_installs()[self.info.id] = entry
         self.win.games.sync()
         self.win._save_timer.start()
         self._dll_refresh()
 
     def _ult_toggle(self, on: bool) -> None:
         self.win.games.ult_config("overwatch")["on"] = on
+        self.win._save_timer.start()
+
+    def _screen_toggle(self, on: bool) -> None:
+        self.win.games.ult_config("overwatch")["screen_on"] = on
+        self._screen_box.setVisible(on)
+        if not on:
+            self.win.games.ult_ready = False
         self.win._save_timer.start()
 
     def _hp_toggle(self, on: bool) -> None:
