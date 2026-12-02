@@ -606,8 +606,12 @@ class FansPage(QWidget):
         el.addWidget(self.error_text)
         lay.addWidget(self.error)
 
-        self.fans_box, fl = section("Fans", "Do dispositivo: a placa-mãe ou a placa de vídeo controlam sozinhas, como sem o "
-                                            "Syntra Studio. Ao fechar o app, todas voltam para esse modo.")
+        self.fans_box, fl = section(
+            "Fans",
+            "Clique numa ventoinha para abrir os controles. Arraste cartões para agrupar painéis; no menu do botão "
+            "direito você pode separar, minimizar, reorganizar, redimensionar e escolher cores individuais. "
+            "Ao fechar o Syntra, as ventoinhas voltam ao controle automático do hardware.",
+        )
         self.host = GridHost()
         self.host.setObjectName("clear")
         self.grid = QGridLayout(self.host)
