@@ -228,3 +228,12 @@ else()
 endif()
 
 set_target_properties(prisma_openrgb PROPERTIES OUTPUT_NAME prisma_openrgb PREFIX "")
+
+# DLL do método avançado "Razer Chroma" (opcional): vai para a pasta do jogo no lugar da RzChromaSDK64.dll e
+# repassa a luz para o Syntra por memória compartilhada. CRT estático: não depende do runtime estar no jogo.
+if(WIN32)
+    add_library(syntra_chroma SHARED chroma_wrapper/syntra_chroma.c)
+    set_target_properties(syntra_chroma PROPERTIES OUTPUT_NAME RzChromaSDK64 PREFIX ""
+                          MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+    target_compile_options(syntra_chroma PRIVATE /W3)
+endif()

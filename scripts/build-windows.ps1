@@ -101,6 +101,8 @@ Copy-Item "$dep/hidapi-hotplug-win/x64/hidapi-hotplug.dll" native/out/ -Force
 Copy-Item "$dep/PawnIO/PawnIOLib.dll" native/out/ -Force
 Copy-Item "$dep/PawnIO/modules/*.bin" native/out/modules/ -Force
 Copy-Item native/third_party/OpenRGB/LICENSE native/out/OpenRGB-LICENSE.txt -Force
+New-Item -ItemType Directory -Force native/out/chroma | Out-Null
+Copy-Item native/build/RelWithDebInfo/RzChromaSDK64.dll native/out/chroma/ -Force
 # Runtime do Visual C++ ao lado do núcleo: PCs sem o "VC++ Redistributable" não carregariam o OpenRGB
 $vswhereCrt = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
 $vsCrt = if (Test-Path $vswhereCrt) { & $vswhereCrt -latest -products * -property installationPath }

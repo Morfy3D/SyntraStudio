@@ -19,7 +19,8 @@ a = Analysis(
     binaries=native_bins + [(str(p), "lhm") for p in sorted((ROOT / "native" / "third_party" / "lhm").glob("*.dll"))],
     datas=[(str(ROOT / "syntra_studio" / "assets"), "syntra_studio/assets"),
            (str(ROOT / "syntra_studio" / "devices" / "ucal_pro.json"), "syntra_studio/devices"),
-           (str(ROOT / "syntra_studio" / "devices" / "corsair_detectors.json"), "syntra_studio/devices")],
+           (str(ROOT / "syntra_studio" / "devices" / "corsair_detectors.json"), "syntra_studio/devices")] +
+          [(str(p), "chroma") for p in (NATIVE / "chroma").glob("RzChromaSDK64.dll")],
     hiddenimports=["clr", "pythonnet", "clr_loader", "serial", "serial.tools.list_ports",
                    "serial.tools.list_ports_windows"],
     excludes=["tkinter", "PySide6.QtWebEngineCore", "PySide6.QtWebEngineWidgets", "PySide6.Qt3DCore",

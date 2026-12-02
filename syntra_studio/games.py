@@ -768,6 +768,9 @@ class GameService:
         self._events: list[tuple[str, float, float]] = []
         self.ult_ready = False  # atualizado pela leitura da tela (gui/ult_watch.py)
         self.ult_test_until = 0.0  # botão "Testar o efeito"
+        from .chroma_wrapper import WrapperReader
+
+        self._dll = WrapperReader(self.push_chroma)  # método avançado: DLL do Chroma na pasta do jogo
         self._smooth = game_fx.ChromaSmoother()
 
     # -- configuração -------------------------------------------------------
@@ -801,6 +804,7 @@ class GameService:
             self._thread = None
         self._close_gsi()
         self._close_chroma()
+        self._dll.stop()
 
     def sync(self) -> None:
         """Liga ou desliga os servidores conforme o que está marcado."""
@@ -828,6 +832,11 @@ class GameService:
                 self._chroma = None
         elif not want_chroma:
             self._close_chroma()
+        want_dll = bool(self.dll_installs()) and any(self.enabled(g.id) for g in GAMES if g.kind == "chroma")
+        if want_dll:
+            self._dll.start()
+        else:
+            self._dll.stop()
         with self._lock:
             self._snap.gsi_ok = self._gsi is not None
             self._snap.chroma_ok = self._chroma is not None
@@ -918,6 +927,10 @@ class GameService:
 
     def set_rgb_on_game(self, on: bool) -> None:
         self.config["rgb_on_game"] = bool(on)
+
+    def dll_installs(self) -> dict:
+        """Método avançado: {id do jogo: pasta onde a DLL do Chroma foi instalada}."""
+        return self.config.setdefault("advanced", {}).setdefault("dll", {})
 
     def ult_config(self, game_id: str = "overwatch") -> dict:
         """Leitura da tela do jogo: {"on", "ult_box", "ult_ready_ratio", "ult_charge_ratio", "hp_on", "hp_band"}."""

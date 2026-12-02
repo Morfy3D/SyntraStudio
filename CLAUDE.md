@@ -60,6 +60,8 @@ Feche o Razer Synapse e o software da Nollie antes de testar (disputam o USB).
 
 - **Overlay** (0.8.0): MSI Afterburner/RTSS são fechados. FPS por ETW em Python (`fps.py`, eventos Present_Start do DXGI/D3D9, sem injeção; precisa de admin). Sensores pela LHM (`fans.Metric`). Janela Qt transparente, clique atravessa, reafirma topmost a cada 250 ms; atalho Ctrl+Shift+O por GetAsyncKeyState. Baixar/rodar o PresentMon.exe foi bloqueado pelas permissões, por isso o ETW próprio. Com o RTSS aberto, o texto vai para a memória compartilhada documentada dele (`rtss.py`, `RTSSSharedMemoryV2`, posição 1+ porque a 0 é do Afterburner): aparece até em tela cheia exclusiva. O Qt chama os monitores pelo modelo (não `\.\DISPLAYn`): o monitor do jogo é achado pela posição.
 
+- **DLL do Chroma** (0.8.2, método avançado com risco de ban, opt-in no card do jogo): `native/chroma_wrapper/syntra_chroma.c` vira `RzChromaSDK64.dll` (CRT estático, só KERNEL32) e vai para a pasta do jogo; repassa os efeitos por `Local\SyntraStudioChroma` (a DLL cria, o Syntra elevado abre). `chroma_wrapper.install/uninstall` guardam a original como `.syntra-backup`. Só 64 bits. Jogos que conferem a assinatura da Razer ignoram a DLL.
+
 ## Ideias pendentes
 
 - "Iniciar com o Windows" como administrador (tarefa agendada) para RAM/placa-mãe via PawnIO.

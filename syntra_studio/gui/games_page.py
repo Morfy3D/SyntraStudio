@@ -262,6 +262,25 @@ class GameDetail(QWidget):
             lay.addLayout(urow)
             lay.addSpacing(6)
 
+        self.dll_status = None
+        if info.kind == "chroma" and info.processes:  # método avançado: DLL do Chroma na pasta do jogo
+            lay.addWidget(label("Luz do próprio jogo (opcional)", "h2"))
+            from ..chroma_wrapper import RISK
+
+            lay.addWidget(label("ⓘ " + RISK, "muted", wrap=True))
+            self.dll_status = label("", "small", wrap=True)
+            lay.addWidget(self.dll_status)
+            drow = QHBoxLayout()
+            self.dll_install = button("Instalar a DLL no jogo…")
+            self.dll_install.clicked.connect(self._dll_install)
+            drow.addWidget(self.dll_install)
+            self.dll_remove = button("Remover (desfazer)", "quiet")
+            self.dll_remove.clicked.connect(self._dll_remove)
+            drow.addWidget(self.dll_remove)
+            drow.addStretch()
+            lay.addLayout(drow)
+            lay.addSpacing(6)
+
         lay.addWidget(label("Teclas destacadas", "h2"))
         lay.addWidget(label("Clique nas teclas que ficam na cor escolhida enquanto o jogo está aberto. Ctrl, Shift, "
                             "Alt e os números do teclado numérico contam separados de cada lado.", "small", wrap=True))
@@ -378,6 +397,7 @@ class GameDetail(QWidget):
             self.status.setText(snap.error or "A porta do Chroma está ocupada.")
         else:
             self.status.setText("Ativo. Abra o jogo para a luz reagir.")
+        self._dll_refresh()
         if self.ult_status is not None:
             from .. import ow
 
@@ -397,6 +417,70 @@ class GameDetail(QWidget):
             else:
                 hp = "Vida: falta calibrar (Ctrl+Shift+H com a vida CHEIA)."
             self.ult_status.setText(f"{ult}{chr(10)}{hp}")
+
+    def _dll_refresh(self) -> None:
+        if self.dll_status is None:
+            return
+        from .. import chroma_wrapper as cw
+
+        where = self.win.games.dll_installs().get(self.info.id)
+        ok = bool(where) and cw.installed_in(Path(where))
+        if where and not ok:  # o jogo atualizou e apagou a DLL, ou alguém removeu
+            self.win.games.dll_installs().pop(self.info.id, None)
+            where = None
+        reader = self.win.games._dll
+        live = f" Recebendo luz de {reader.app}." if ok and reader.app else ""
+        self.dll_status.setText((f"Instalada em {where}.{live}" if ok else "Não instalada.") +
+                                ("" if cw.bundled_dll() else " (Este build não tem a DLL.)"))
+        self.dll_install.setVisible(not ok)
+        self.dll_remove.setVisible(ok)
+
+    def _dll_install(self) -> None:
+        from PySide6.QtWidgets import QMessageBox
+
+        from .. import chroma_wrapper as cw
+
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Information)
+        box.setWindowTitle("Luz do próprio jogo")
+        box.setText(f"Instalar no {self.info.name}?")
+        box.setInformativeText(cw.RISK)
+        ok_btn = box.addButton("Instalar", QMessageBox.AcceptRole)
+        box.addButton("Cancelar", QMessageBox.RejectRole)
+        box.exec()
+        if box.clickedButton() is not ok_btn:
+            return
+        folder = cw.process_dir(self.info.processes)
+        if folder is None:
+            exe, _ = QFileDialog.getOpenFileName(self, f"Onde está o executável do {self.info.name}?",
+                                                 str(Path.home()), f"Jogo ({' '.join(self.info.processes)});;*.exe")
+            if not exe:
+                return
+            folder = Path(exe).parent
+        try:
+            msg = cw.install(folder)
+        except OSError as exc:
+            self.win.toast(f"Não foi possível instalar: {exc}", "error")
+            return
+        self.win.games.dll_installs()[self.info.id] = str(folder)
+        self.win.games.sync()
+        self.win._save_timer.start()
+        self.win.toast(msg + ". Reinicie o jogo para valer.")
+        self._dll_refresh()
+
+    def _dll_remove(self) -> None:
+        from .. import chroma_wrapper as cw
+
+        where = self.win.games.dll_installs().pop(self.info.id, None)
+        if where:
+            try:
+                self.win.toast(cw.uninstall(Path(where)) + ". Reinicie o jogo para valer.")
+            except OSError as exc:
+                self.win.toast(f"Não foi possível remover (feche o jogo e tente de novo): {exc}", "error")
+                self.win.games.dll_installs()[self.info.id] = where
+        self.win.games.sync()
+        self.win._save_timer.start()
+        self._dll_refresh()
 
     def _ult_toggle(self, on: bool) -> None:
         self.win.games.ult_config("overwatch")["on"] = on
