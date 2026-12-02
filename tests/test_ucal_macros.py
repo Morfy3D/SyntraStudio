@@ -10,6 +10,7 @@ from syntra_studio.ucal_macros import (
     encode_step,
     keymap_macro_bindings,
     macro_keycode,
+    validate_ucal_keymap_layout,
     paged_macro_frames,
     set_keymap_macro,
 )
@@ -70,6 +71,24 @@ def test_keymap_macro_encoding_and_repeat_roundtrip():
     assert macro_keycode(5, "until_other_key") == bytes([3, 2, 1, 5])
     with pytest.raises(ValueError):
         set_keymap_macro(keymap, 126, 0, "once")
+
+
+def test_keymap_layout_validation_requires_matching_physical_anchors():
+    from syntra_studio.devices.ucal import default_mapping
+
+    mapping = default_mapping()
+    payload = bytearray(126 * 4)
+    for name, usage in {"Escape": 0x29, "A": 0x04, "W": 0x1A, "Enter": 0x28, "Space": 0x2C}.items():
+        slot = mapping[name]
+        start = slot * 4
+        payload[start:start + 4] = bytes([0, 0, usage, 0])
+    validate_ucal_keymap_layout(bytes(payload), mapping)
+
+    bad = bytearray(payload)
+    slot = mapping["W"]
+    bad[slot * 4 + 2] = 0x04
+    with pytest.raises(ValueError, match="posição física"):
+        validate_ucal_keymap_layout(bytes(bad), mapping)
 
 
 def test_store_roundtrip_and_backup_is_preserved(tmp_path: Path):
