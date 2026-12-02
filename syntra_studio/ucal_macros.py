@@ -84,6 +84,8 @@ def encode_step(step: MacroStep) -> bytes:
 
 def encode_macro_body(macro: MacroDefinition) -> bytes:
     macro.validate()
+    if not macro.steps:
+        raise ValueError(f"O macro '{macro.name}' precisa ter ao menos um evento.")
     body = bytearray(_encode_name(macro.name))
     for step in macro.steps:
         body.extend(encode_step(step))
@@ -141,6 +143,28 @@ def set_keymap_macro(keymap: bytes, slot: int, index: int, repeat: str) -> bytes
     start = int(slot) * KEYCODE_SIZE
     updated[start:start + KEYCODE_SIZE] = macro_keycode(index, repeat)
     return bytes(updated)
+
+
+def validate_ucal_keymap_layout(keymap: bytes, key_slots: dict[str, int]) -> None:
+    """Confirma que slots físicos do LED correspondem aos slots do keymap antes de atribuir macros."""
+    if len(keymap) != KEYMAP_SLOTS * KEYCODE_SIZE:
+        raise ValueError("Keymap incompleto; não é seguro associar teclas.")
+    anchors = {"Escape": 0x29, "A": 0x04, "W": 0x1A, "Enter": 0x28, "Space": 0x2C}
+    checked = 0
+    for name, expected_usage in anchors.items():
+        slot = key_slots.get(name)
+        if slot is None or not 0 <= int(slot) < KEYMAP_SLOTS:
+            raise ValueError(f"Posição da tecla {name} não existe no mapa físico.")
+        start = int(slot) * KEYCODE_SIZE
+        kind, modifiers, usage2, usage1 = keymap[start:start + KEYCODE_SIZE]
+        if kind != 0 or modifiers != 0 or expected_usage not in (usage1, usage2):
+            raise ValueError(
+                f"O firmware não confirmou a posição física de {name}. "
+                "Associação de macros bloqueada para evitar gravar na tecla errada."
+            )
+        checked += 1
+    if checked != len(anchors):
+        raise ValueError("Não foi possível validar a geometria completa do keymap.")
 
 
 def keymap_macro_bindings(keymap: bytes) -> dict[int, tuple[int, int]]:
