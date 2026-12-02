@@ -291,6 +291,9 @@ class MainWindow(QMainWindow):
         self.games = GameService(manager.config.games)
         manager.engine.game = self.games
         self.games.start()
+        from .ult_watch import UltWatcher
+
+        self.ult_watch = UltWatcher(self)  # ultimate do Overwatch pronta, lida da tela
         self._games_seen: set[str] = set()
         self.canvas_feed = CanvasFeed(self)
         self.all_page = AllPage(self)
@@ -298,10 +301,16 @@ class MainWindow(QMainWindow):
         self.games_page = GamesPage(self)
         self.fans_page = FansPage(self)
         self.isengard_page = IsengardPage(self)
+        from .overlay_page import OverlayPage
+        from .overlay_window import OverlayController
+
+        self.overlay = OverlayController(self)
+        self.overlay_page = OverlayPage(self)
         self.profiles_page = ProfilesPage(self)
         self.settings_page = SettingsPage(self)
         self.device_page: DevicePage | None = None
         for p in (self.all_page, self.canvas_page, self.games_page, self.fans_page, self.isengard_page,
+                  self.overlay_page,
                   self.profiles_page, self.settings_page):
             self.stack.addWidget(p)
 
@@ -376,6 +385,7 @@ class MainWindow(QMainWindow):
         lay.addWidget(self.track, 1)
         lay.addWidget(self._group("SISTEMA"))
         lay.addWidget(self._nav("fans", "Fans", "fan", False))
+        lay.addWidget(self._nav("overlay", "Overlay", "gpu", False))
         lay.addSpacing(4)
         lay.addWidget(self._hline())
         lay.addSpacing(4)
@@ -463,6 +473,7 @@ class MainWindow(QMainWindow):
         if not key.startswith("dev:"):
             self.stack.setCurrentWidget({"all": self.all_page, "canvas": self.canvas_page, "games": self.games_page,
                                          "fans": self.fans_page, "isengard": self.isengard_page,
+                                         "overlay": self.overlay_page,
                                          "profiles": self.profiles_page, "settings": self.settings_page}[key])
         self.current = key
         self._mark_nav()
@@ -1067,6 +1078,8 @@ class MainWindow(QMainWindow):
         self.canvas_feed.stop()
         self.games.stop()
         self.isengard.stop()
+        self.overlay.shutdown()
+        self.ult_watch.stop()
         self.fans.stop()  # devolve as fans para a placa-mãe/GPU antes de sair
         self.worker.shutdown()
         self.manager.shutdown()

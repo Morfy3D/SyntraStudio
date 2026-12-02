@@ -510,3 +510,54 @@ def test_canvas_gallery_picks_effect(qapp, window):
     page._kind("fx")
     assert win.manager.canvas.source == "neon_sunset"  # volta para o último efeito
     page.tick()
+
+
+def test_overlay_page_and_window(qapp, window, monkeypatch):
+    from syntra_studio import fans
+    from tests.test_overlay import M
+
+    win = window
+    monkeypatch.setattr(win.fans, "snapshot", lambda: fans.Snapshot(metrics=M))
+    monkeypatch.setattr(win.overlay.fps, "start", lambda: False)
+    win.go("overlay")
+    page = win.overlay_page
+    page.tick(force=True)
+    assert [r[0] for r in page.preview.rows][:3] == ["FPS", "GPU", "CPU"]
+    page.checks["gpu_power"].setChecked(True)
+    assert "gpu_power" in win.overlay.cfg["items"]
+    page.only.setChecked(False)  # sempre visível (fora de jogo também)
+    page.master.setChecked(True)
+    assert win.overlay.enabled and win.overlay.window.isVisible()
+    page.master.setChecked(False)
+    assert not win.overlay.window.isVisible() and not win.manager.config.overlay["enabled"]
+    page._preset("neon")
+    assert win.overlay.cfg["font"] == "Bahnschrift" and page.font.currentText() == "Bahnschrift"
+    page._move(0, 1)
+    assert win.overlay.cfg["order"][:2] == ["gpu", "fps"]
+    page._name("gpu", "RTX 3080")
+    page.tick(force=True)
+    assert page.preview.rows[0][0] == "RTX 3080"
+    page.layout_chips.set_value("horizontal")
+    page._set("layout", "horizontal")
+    page.tick(force=True)
+    assert page.preview.width() > page.preview.height() * 3  # tudo numa linha só
+
+
+def test_overwatch_ult_section_calibrates_and_tests(qapp, window, monkeypatch):
+    from tests.test_ult import READY
+
+    win = window
+    win.go("games")
+    page = win.games_page
+    page.select("overwatch")
+    _wait(qapp, lambda: page.expander.content is not None, 1000)
+    det = page.expander.content
+    assert det.ult_status is not None and "falta" in det.ult_status.text()
+    monkeypatch.setattr(win.ult_watch, "sample", lambda: list(READY))
+    assert win.ult_watch.calibrate("ready")
+    det.refresh()
+    assert "pronta ✓" in det.ult_status.text()
+    det._ult_test()
+    assert win.games.scene().ult
+    det._ult_clear()
+    assert "ready" not in win.games.ult_config("overwatch")

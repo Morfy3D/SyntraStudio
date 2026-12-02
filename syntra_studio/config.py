@@ -63,6 +63,8 @@ class Config:
     canvas: dict = field(default_factory=dict)
     # Jogos: {"enabled": {id do jogo: bool}, "profiles": {id do jogo: id do perfil}}
     games: dict = field(default_factory=dict)
+    # Overlay de desempenho: {"enabled", "position", "scale", "background", "opacity", "items", "hotkey"}
+    overlay: dict = field(default_factory=dict)
     # Aparelhos Corsair pelo iCUE SDK (o iCUE fica aberto e é quem fala com eles)
     icue_enabled: bool = False
     # Ordem das saídas trocada pela pessoa (ex.: pentes de memória): {dispositivo: [índices originais]}

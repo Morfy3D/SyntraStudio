@@ -31,6 +31,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from . import game_fx
+from . import ult as ult_mod
 from .color import BLACK, RGB
 
 log = logging.getLogger(__name__)
@@ -538,6 +539,7 @@ class Scene:
     key_color: RGB = RGB(255, 255, 255)
     theme: game_fx.Theme | None = None              # luz do jogo aberto sem dados (todos menos o CS2)
     events: list[tuple[str, float, float]] = field(default_factory=list)  # (tipo, idade, força)
+    ult: bool = False  # ultimate pronta (Overwatch, lida da tela): todos os LEDs piscam em laranja
 
     def result_now(self) -> RGB | None:
         return result_color(*self.result) if self.result is not None else None
@@ -593,6 +595,9 @@ class Scene:
         bg = self.background()
         blinded = st is not None and st.flashed > 0.3  # cegado: nem as teclas destacadas escapam do branco
         out: dict[int, list[RGB]] = {}
+        if self.ult:  # por cima de tudo, até das teclas destacadas
+            c = RGB(*ult_mod.blink(self.t))
+            return {zi: [c] * z.led_count for zi, z in enumerate(device.zones)}
         for zi, z in enumerate(device.zones):
             if st is not None and st.grid is not None:
                 leds = [game_fx.vivid(c) for c in self._chroma(z)]
@@ -761,6 +766,8 @@ class GameService:
         self._thread: threading.Thread | None = None
         self._t0 = time.monotonic()
         self._events: list[tuple[str, float, float]] = []
+        self.ult_ready = False  # atualizado pela leitura da tela (gui/ult_watch.py)
+        self.ult_test_until = 0.0  # botão "Testar o efeito"
         self._smooth = game_fx.ChromaSmoother()
 
     # -- configuração -------------------------------------------------------
@@ -912,6 +919,14 @@ class GameService:
     def set_rgb_on_game(self, on: bool) -> None:
         self.config["rgb_on_game"] = bool(on)
 
+    def ult_config(self, game_id: str = "overwatch") -> dict:
+        """{"on": bool, "ready": grade, "charging": grade, "region": [x0, y0, x1, y1]} da ultimate do jogo."""
+        return self.config.setdefault("ult", {}).setdefault(game_id, {"on": True})
+
+    def ult_enabled(self, game_id: str) -> bool:
+        cfg = (self.config.get("ult") or {}).get(game_id) or {}
+        return bool(cfg.get("on", True) and cfg.get("ready"))
+
     def keys_for(self, game_id: str) -> dict:
         return dict((self.config.get("keys") or {}).get(game_id) or {})
 
@@ -931,6 +946,8 @@ class GameService:
 
     def scene(self) -> Scene | None:
         """O que mostrar agora, ou ``None`` quando o RGB ON GAME está desligado ou nenhum jogo está aberto."""
+        if time.monotonic() < self.ult_test_until:  # teste do pisca laranja, mesmo sem jogo aberto
+            return Scene(t=time.monotonic() - self._t0, ult=True)
         if not self.rgb_on_game:
             return None
         gid = self.current_game()
@@ -956,7 +973,8 @@ class GameService:
                      bomb=now - planted if (planted is not None and st is not None) else None,
                      result=(res[0], now - res[1]) if (res is not None and st is not None) else None,
                      keys=key_set(kc.get("keys")), key_color=key_color,
-                     theme=game_fx.THEMES.get(gid), events=events)
+                     theme=game_fx.THEMES.get(gid), events=events,
+                     ult=self.ult_ready and self.ult_enabled(gid))
 
     # -- laço ---------------------------------------------------------------
     def _run(self) -> None:

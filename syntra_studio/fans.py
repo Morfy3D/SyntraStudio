@@ -69,6 +69,16 @@ class RpmSensor:
 
 
 @dataclass
+class Metric:
+    """Leitura genérica (uso, clock, memória, potência...) para o overlay."""
+    name: str
+    hardware: str
+    hw_type: str   # Cpu, GpuNvidia, GpuAmd, GpuIntel, Memory...
+    kind: str      # Load, Clock, Temperature, Data, SmallData, Power
+    value: float | None
+
+
+@dataclass
 class Snapshot:
     available: bool = False
     error: str = ""
@@ -79,6 +89,7 @@ class Snapshot:
     targets: dict[str, float] = field(default_factory=dict)
     # Todos os sensores de rotação, inclusive os somente-leitura.
     rpm_sensors: list[RpmSensor] = field(default_factory=list)
+    metrics: list[Metric] = field(default_factory=list)
 
 
 # ===================================================== lógica (testável)
@@ -237,6 +248,7 @@ class LhmBackend:
         self.computer = Computer()
         _enable_sensor_groups(self.computer)
         self.computer.Open()
+        self.metrics: list[Metric] = []
         self._controls = {}
         self.rpm_sensors: list[RpmSensor] = []
 
@@ -264,10 +276,16 @@ class LhmBackend:
         fans, temps, rpm = [], [], {}
         rpm_sensors: list[RpmSensor] = []
         controls = []
+        metrics = []
+        kinds = {st.Load: "Load", st.Clock: "Clock", st.Temperature: "Temperature", st.Data: "Data",
+                 st.SmallData: "SmallData", st.Power: "Power"}
         for hw in self._all():
             for s in hw.Sensors:
                 sid = str(s.Identifier)
                 val = None if s.Value is None else float(s.Value)
+                kind = kinds.get(s.SensorType)
+                if kind is not None:
+                    metrics.append(Metric(str(s.Name), str(hw.Name), str(hw.HardwareType), kind, val))
                 if s.SensorType == st.Temperature:
                     temps.append(Temp(sid, str(s.Name), str(hw.Name), val))
                 elif s.SensorType == st.Fan:
@@ -282,6 +300,7 @@ class LhmBackend:
             fans.append(FanChannel(sid, str(s.Name), str(hw.Name), rpm.get(sid.replace("/control/", "/fan/")), val,
                                    float(s.Control.MinSoftwareValue), float(s.Control.MaxSoftwareValue)))
         self.rpm_sensors = rpm_sensors
+        self.metrics = metrics
         return fans, temps
 
     def set_percent(self, control_id: str, value: float) -> None:
@@ -412,7 +431,7 @@ class FanService:
                     self._snap = Snapshot(
                         available=True, admin=admin, fans=fans, temps=temps, failsafe=failsafe,
                         targets={k: v for k, v in targets.items() if v is not None},
-                        rpm_sensors=rpm_sensors,
+                        rpm_sensors=rpm_sensors, metrics=list(getattr(backend, "metrics", [])),
                     )
                 self._stop.wait(self.interval)
         except Exception as exc:

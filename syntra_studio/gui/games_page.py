@@ -230,6 +230,32 @@ class GameDetail(QWidget):
         lay.addWidget(sep)
         lay.addSpacing(6)
 
+        self.ult_status = None
+        if info.id == "overwatch":  # ultimate pronta, lida da tela
+            lay.addWidget(label("Ultimate pronta", "h2"))
+            self.ult_on = ToggleSwitch("Piscar todos os LEDs em laranja quando a ultimate ficar pronta",
+                                       bool(self.win.games.ult_config("overwatch").get("on", True)))
+            self.ult_on.toggled.connect(self._ult_toggle)
+            self.win.theme_widget(self.ult_on)
+            lay.addWidget(self.ult_on)
+            lay.addWidget(label(
+                "O Overwatch não manda esse dado para fora, então o Syntra olha o medidor da ultimate na tela (embaixo, "
+                "no meio), sem tocar no jogo. Calibre uma vez dentro da partida: com a ultimate PRONTA aperte "
+                "Ctrl+Shift+U; com ela CARREGANDO aperte Ctrl+Shift+Y. Use o modo janela sem bordas (em tela cheia "
+                "exclusiva o Windows pode não deixar ler a tela).", "muted", wrap=True))
+            self.ult_status = label("", "small", wrap=True)
+            lay.addWidget(self.ult_status)
+            urow = QHBoxLayout()
+            test = button("Testar o efeito (3 s)")
+            test.clicked.connect(self._ult_test)
+            urow.addWidget(test)
+            clear = button("Apagar calibração", "quiet")
+            clear.clicked.connect(self._ult_clear)
+            urow.addWidget(clear)
+            urow.addStretch()
+            lay.addLayout(urow)
+            lay.addSpacing(6)
+
         lay.addWidget(label("Teclas destacadas", "h2"))
         lay.addWidget(label("Clique nas teclas que ficam na cor escolhida enquanto o jogo está aberto. Ctrl, Shift, "
                             "Alt e os números do teclado numérico contam separados de cada lado.", "small", wrap=True))
@@ -346,6 +372,29 @@ class GameDetail(QWidget):
             self.status.setText(snap.error or "A porta do Chroma está ocupada.")
         else:
             self.status.setText("Ativo. Abra o jogo para a luz reagir.")
+        if self.ult_status is not None:
+            cfg = self.win.games.ult_config("overwatch")
+            parts = ["pronta ✓" if cfg.get("ready") else "pronta: falta (Ctrl+Shift+U)",
+                     "carregando ✓" if cfg.get("charging") else "carregando: falta (Ctrl+Shift+Y)"]
+            now = " Agora: ULTIMATE PRONTA." if self.win.games.ult_ready else ""
+            self.ult_status.setText("Calibração: " + ", ".join(parts) + "." + now)
+
+    def _ult_toggle(self, on: bool) -> None:
+        self.win.games.ult_config("overwatch")["on"] = on
+        self.win._save_timer.start()
+
+    def _ult_test(self) -> None:
+        import time
+
+        self.win.games.ult_test_until = time.monotonic() + 3.0
+        self.win.toast("Testando: todos os LEDs piscando em laranja por 3 segundos")
+
+    def _ult_clear(self) -> None:
+        cfg = self.win.games.ult_config("overwatch")
+        cfg.pop("ready", None)
+        cfg.pop("charging", None)
+        self.win._save_timer.start()
+        self.refresh()
 
     def _toggle(self) -> None:
         svc = self.win.games

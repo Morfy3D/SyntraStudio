@@ -58,6 +58,8 @@ Feche o Razer Synapse e o software da Nollie antes de testar (disputam o USB).
 - **Sempre administrador** (0.6.0): `uac_admin=True` no spec. O instalador abre o app com `shellexec` (sem isso, erro 740). A chave Run não abre app elevado: o instalador grava um pedido nela e o app troca por tarefa agendada `/RL HIGHEST` (`autostart.migrate`).
 - Camadas do teclado (`layers.py`): teclas lidas por GetAsyncKeyState e casadas pela posição física (scan code), porque os nomes do OpenRGB seguem o teclado americano e os do Ucal as legendas ABNT2 (`zone.naming = "abnt"`).
 
+- **Overlay** (0.8.0): MSI Afterburner/RTSS são fechados. FPS por ETW em Python (`fps.py`, eventos Present_Start do DXGI/D3D9, sem injeção; precisa de admin). Sensores pela LHM (`fans.Metric`). Janela Qt transparente, clique atravessa, reafirma topmost a cada 250 ms; atalho Ctrl+Shift+O por GetAsyncKeyState. Baixar/rodar o PresentMon.exe foi bloqueado pelas permissões, por isso o ETW próprio. Com o RTSS aberto, o texto vai para a memória compartilhada documentada dele (`rtss.py`, `RTSSSharedMemoryV2`, posição 1+ porque a 0 é do Afterburner): aparece até em tela cheia exclusiva. O Qt chama os monitores pelo modelo (não `\.\DISPLAYn`): o monitor do jogo é achado pela posição.
+
 ## Ideias pendentes
 
 - "Iniciar com o Windows" como administrador (tarefa agendada) para RAM/placa-mãe via PawnIO.
