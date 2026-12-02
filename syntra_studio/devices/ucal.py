@@ -419,8 +419,11 @@ class UcalProDevice(Device):
         slots = {
             n: _quant(c) for n, c in self.slots_for(frame.get(0) or []).items()
         }
-        self.io.send(build_individual(self.t, self.base, slots))
+        reports = build_individual(self.t, self.base, slots)
+        self.io.send(reports)
         self._last_stored_slots = dict(slots)
+        self._last_stored_reports = reports
+        self._last_stored_kind = "individual"
         self._preview_slots = dict(slots)
         self._pending_global_color = None
         return len(slots)
@@ -512,16 +515,18 @@ class UcalProDevice(Device):
         return backup_path
 
     def store_custom_frame(self, frame: dict[int, list[RGB]]) -> int:
-        """Grava a imagem por tecla e seleciona o modo de desenho personalizado quando identificável."""
-        count = self.store_frame(frame)
-        if self.macro_supported:
-            config = self._read_checked_block(0x84, 0x80, 0x7E)
+        """Grava imagem por tecla, ativa modo 21 e verifica a configuração salva."""
+        config = self._read_checked_block(0x84, 0x80, 0x7E) if self.macro_supported else None
+        if config is not None:
             mutable = bytearray(config)
             mutable[0x0A] = 21
             mutable[0x09] = 1
+        count = self.store_frame(frame)
+        if config is not None:
             self._write_block(0x04, bytes(mutable))
             if self._read_checked_block(0x84, 0x80, 0x7E) != bytes(mutable):
                 raise OSError("O teclado não confirmou o modo personalizado por tecla.")
+            self._last_native_snapshot = (bytes(mutable), None)
         self._last_stored_kind = "individual"
         return count
 
