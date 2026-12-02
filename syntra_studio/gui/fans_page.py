@@ -778,7 +778,9 @@ class FansPage(QWidget):
         menu.exec(global_pos)
 
     def _rebuild_fan_dashboard(self) -> None:
-        clear_layout(self.grid)
+        old_panels = list(self.fan_panels.values())
+        while self.grid.count():
+            self.grid.takeAt(0)
         self.fan_panels = {}
         if not self.cards:
             self.grid.addWidget(self.expander, 0, 0, 1, 3)
@@ -840,12 +842,6 @@ class FansPage(QWidget):
                 fan_card = self.cards[fan_id]
                 fan_card.setMinimumWidth(150)
                 fan_card.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-                fan_card.setContextMenuPolicy(Qt.CustomContextMenu)
-                fan_card.customContextMenuRequested.connect(
-                    lambda pos, fid=fan_id: self._fan_dashboard_menu(
-                        self._fan_entry_for(fid), self.cards[fid].mapToGlobal(pos)
-                    )
-                )
                 body_layout.addWidget(fan_card, index // inner_cols, index % inner_cols)
             for c in range(inner_cols):
                 body_layout.setColumnStretch(c, 1)
@@ -863,6 +859,11 @@ class FansPage(QWidget):
         # A área de controles sempre aparece depois do painel de ventoinhas.
         self.grid.addWidget(self.expander, row + (1 if col else 0), 0, 1, 3)
         self.expander.setVisible(self.expander.content is not None)
+        # Cards já foram reparentados para os painéis novos; agora é seguro descartar os containers antigos.
+        for old_panel in old_panels:
+            old_panel.hide()
+            old_panel.setParent(None)
+            old_panel.deleteLater()
 
     def _relayout(self, force: bool = False) -> None:
         # O painel usa layout independente dos sensores; largura é recalculada pela grade responsiva.
@@ -1213,6 +1214,11 @@ class FansPage(QWidget):
             for f in fans:
                 card = FanCard(self, f)
                 card.clicked.connect(lambda _=False, fid=f.id: self.select(fid))
+                card.customContextMenuRequested.connect(
+                    lambda pos, fid=f.id: self._fan_dashboard_menu(
+                        self._fan_entry_for(fid), self.cards[fid].mapToGlobal(pos)
+                    )
+                )
                 card.setChecked(f.id == self.selected)
                 self.cards[f.id] = card
             self._relayout(force=True)
