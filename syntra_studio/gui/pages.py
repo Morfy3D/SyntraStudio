@@ -577,10 +577,10 @@ class DevicePage(QWidget):
         self._ucal_edit_sections = [sec] if getattr(d, "kind", "") == "ucal" else []
 
         if getattr(d, "static_only", False):
-            sl.addWidget(label("Este teclado grava a luz na memória dele, como o \"salvar\" do app da Redragon. "
-                               "Por isso o Syntra só grava quando você muda algo, e efeitos animados ficam como uma "
-                               "imagem parada do efeito (animar exigiria regravar sem parar, e o teclado pisca a "
-                               "cada gravação). Para animação, use os efeitos do próprio teclado (Fn + teclas).",
+            sl.addWidget(label("As alterações ficam no rascunho local. Nada é enviado ao teclado enquanto você edita. "
+                               "Use a opção Gravar na memória do teclado para aplicar tudo em uma única gravação. "
+                               "Efeitos animados viram uma imagem estática; para animação, use os efeitos internos "
+                               "do teclado (Fn + teclas).",
                                "muted", wrap=True))
         self.layers_box = None
         if has_matrix and not getattr(d, "static_only", False):  # efeito personalizado: efeito + camadas
