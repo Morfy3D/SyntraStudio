@@ -309,6 +309,24 @@ def test_profile_apply_preserves_sensor_dashboard_preferences(tmp_path):
     assert m.config.fans["components"] == {"ITE": "Controlador"}
 
 
+def test_profile_apply_preserves_both_sensor_and_fan_dashboards(tmp_path):
+    m = manager(tmp_path)
+    m.config.fans = {
+        "failsafe_temp": 80,
+        "sensor_dashboard": {"order": ["cpu"], "components": {"cpu": {"color": "#ff00aa"}}, "groups": {}},
+        "fan_dashboard": {"order": ["fan-a"], "components": {"fan-a": {"color": "#00ffaa"}}, "groups": {}},
+    }
+    store = ProfileStore(tmp_path / "profiles.json")
+    profile = store.create("Base", m)
+    profile.fans.pop("sensor_dashboard")
+    profile.fans.pop("fan_dashboard")
+    m.config.fans["sensor_dashboard"]["components"]["cpu"]["color"] = "#aabbcc"
+    m.config.fans["fan_dashboard"]["components"]["fan-a"]["color"] = "#ccbbaa"
+    ProfileStore.apply(profile, m)
+    assert m.config.fans["sensor_dashboard"]["components"]["cpu"]["color"] == "#aabbcc"
+    assert m.config.fans["fan_dashboard"]["components"]["fan-a"]["color"] == "#ccbbaa"
+
+
 def test_profile_keeps_fan_curves(tmp_path):
     m = manager(tmp_path)
     m.config.fans = {"failsafe_temp": 80, "controls": {"c/2": {"mode": "curve", "curve": [[30, 20], [70, 90]]}}}
