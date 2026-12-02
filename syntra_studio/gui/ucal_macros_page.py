@@ -209,6 +209,7 @@ class UcalMacroPanel:
             self.status.setText("Ucal Pro identificado. Macros editáveis localmente; leia as camadas antes de vincular.")
             self._set_editor_enabled(True)
             self._load_keymaps()
+        self._refresh_macro_list()
 
     def _set_editor_enabled(self, enabled: bool) -> None:
         for widget in (
