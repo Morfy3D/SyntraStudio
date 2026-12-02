@@ -28,6 +28,11 @@ PLANE_A, PLANE_B, PLANE_C, SLOTS = 8, 134, 260, 126
 CHANNEL_PLANES = {"r": PLANE_A, "g": PLANE_C, "b": PLANE_B}  # inferência condicional (ver docstring)
 TAIL = (386, 520)
 REPORT_GAP = 0.004  # pausa entre os 3 relatórios de uma transação
+UCAL_PRO_SIGNATURE = bytes.fromhex("0300000000ba")
+MACRO_PAGE_SIZE = 512
+MACRO_MAX_PAGES = 8
+KEYMAP_LAYERS = 3
+KEYMAP_PAYLOAD_SIZE = 504
 
 
 def templates() -> dict[str, bytes]:
@@ -181,10 +186,34 @@ class UcalTransport:
                 self.close()
             raise OSError("o Ucal Pro recusou o relatório")
 
+    def read_feature(self, request: bytes, attempts: int = 4) -> bytes:
+        """Solicita um Feature Report e lê a resposta. Apenas leitura, sem comandos de escrita."""
+        if len(request) != LENGTH or request[0] != 0x06 or (request[1] & 0x80) == 0:
+            raise ValueError("solicitação HID de leitura inválida")
+        with self.lock:
+            for attempt in range(attempts):
+                if self.handle is None:
+                    self.handle = self.hid.open_path(self.path)
+                    if self.handle is None:
+                        raise OSError("não foi possível abrir o Ucal Pro (desconectado ou em uso)")
+                if not self.hid.set_feature(self.handle, request):
+                    self.close()
+                    time.sleep(0.04)
+                    continue
+                time.sleep(0.05)
+                response = self.hid.get_feature(self.handle, request[0], len(request))
+                if (response is not None and len(response) == LENGTH
+                        and response[0] == request[0] and response[1] == request[1]
+                        and response[2] == request[2]):
+                    return response
+                time.sleep(0.04)
+            raise OSError(f"o Ucal Pro não respondeu à leitura HID 0x{request[1]:02X}")
+
     def close(self) -> None:
-        if self.handle is not None:
-            self.hid.close(self.handle)
-            self.handle = None
+        with self.lock:
+            if self.handle is not None:
+                self.hid.close(self.handle)
+                self.handle = None
 
 
 def _quant(c: RGB) -> RGB:
@@ -213,6 +242,94 @@ class UcalProDevice(Device):
         self._preview_slots: dict[int, RGB] = {}
         self._last_stored_slots: dict[int, RGB] | None = None
         self._pending_global_color: RGB | None = None
+        self.signature: bytes | None = None
+        self.macro_supported = False
+        self.macro_status = "Identidade do controlador ainda não verificada."
+
+    def _read_request(self, command: int, index: int, length: int) -> bytes:
+        frame = bytearray(LENGTH)
+        frame[0], frame[1], frame[2] = 0x06, command, index
+        frame[3:6] = b"\\x00\\x01\\x00"
+        frame[6:8] = int(length).to_bytes(2, "little")
+        return bytes(frame)
+
+    def probe_macro_support(self) -> bool:
+        """Só libera escrita de macros após identificar o Ucal Pro pelo código de modelo."""
+        try:
+            response = self.io.read_feature(self._read_request(0x82, 1, 6))
+            signature = response[8:14]
+            self.signature = bytes(signature) if len(signature) == 6 else None
+            self.macro_supported = self.signature == UCAL_PRO_SIGNATURE
+            self.macro_status = (
+                "Ucal Pro identificado: macros habilitados."
+                if self.macro_supported
+                else f"Modelo não validado para gravação de macros ({self.signature.hex() if self.signature else 'sem assinatura'})."
+            )
+        except Exception as exc:
+            self.signature = None
+            self.macro_supported = False
+            self.macro_status = f"Não foi possível identificar o teclado para macros: {exc}"
+        return self.macro_supported
+
+    def read_keymap_layer(self, layer: int, stable: bool = True) -> bytes:
+        if not 0 <= int(layer) < KEYMAP_LAYERS:
+            raise ValueError("camada de teclado fora de 0–2")
+        request = self._read_request(0x83, int(layer), KEYMAP_PAYLOAD_SIZE)
+        first = self.io.read_feature(request)[8:8 + KEYMAP_PAYLOAD_SIZE]
+        if len(first) != KEYMAP_PAYLOAD_SIZE:
+            raise OSError("keymap incompleto")
+        if stable:
+            second = self.io.read_feature(request)[8:8 + KEYMAP_PAYLOAD_SIZE]
+            if first != second:
+                raise OSError(f"leitura instável do keymap da camada {layer}; nada foi gravado")
+        if layer == 0 and not any(first):
+            raise OSError("camada principal veio zerada; leitura recusada por segurança")
+        return bytes(first)
+
+    def read_all_keymaps(self) -> list[bytes]:
+        if not self.macro_supported:
+            raise PermissionError(self.macro_status)
+        return [self.read_keymap_layer(layer) for layer in range(KEYMAP_LAYERS)]
+
+    def write_macro_blob(self, blob: bytes) -> int:
+        """Grava o catálogo em páginas 512 B. Não existe leitura de retorno dos macros."""
+        if not self.macro_supported:
+            raise PermissionError(self.macro_status)
+        if not blob or len(blob) > MACRO_PAGE_SIZE * MACRO_MAX_PAGES:
+            raise ValueError("bloco de macros vazio ou acima do limite seguro")
+        chunks = [blob[i:i + MACRO_PAGE_SIZE] for i in range(0, len(blob), MACRO_PAGE_SIZE)]
+        total = len(chunks)
+        for page, chunk in enumerate(chunks):
+            frame = bytearray(LENGTH)
+            frame[0:6] = bytes([0x06, 0x05, 0x00, 0x00, total, page])
+            frame[6:8] = len(chunk).to_bytes(2, "little")
+            frame[8:8 + len(chunk)] = chunk
+            self.io.send([bytes(frame)])
+            time.sleep(0.06)
+        return total
+
+    def write_keymap_layer(self, layer: int, payload: bytes) -> None:
+        """Grava camada de macros e verifica a releitura antes de declarar sucesso."""
+        if not self.macro_supported:
+            raise PermissionError(self.macro_status)
+        if not 0 <= int(layer) < KEYMAP_LAYERS:
+            raise ValueError("camada de teclado fora de 0–2")
+        if len(payload) != KEYMAP_PAYLOAD_SIZE:
+            raise ValueError(f"keymap deve ter {KEYMAP_PAYLOAD_SIZE} bytes")
+        if layer == 0 and not any(payload):
+            raise ValueError("não é permitido apagar a camada principal inteira")
+        data = bytearray(512)
+        data[:KEYMAP_PAYLOAD_SIZE] = payload
+        data[510:512] = b"\\x5a\\xa5"
+        frame = bytearray(LENGTH)
+        frame[0:8] = bytes([0x06, 0x03, int(layer), 0x00, 0x01, 0x00,
+                            KEYMAP_PAYLOAD_SIZE & 0xFF, KEYMAP_PAYLOAD_SIZE >> 8])
+        frame[8:520] = data
+        self.io.send([bytes(frame)])
+        time.sleep(0.06)
+        actual = self.read_keymap_layer(layer, stable=True)
+        if actual != payload:
+            raise OSError("o Ucal Pro não confirmou o keymap gravado; compare com o backup local")
 
     @property
     def id(self) -> str:
@@ -295,4 +412,7 @@ def detect(mapping: dict[str, int] | None = None) -> UcalProDevice | None:
     if info is None:
         return None
     log.info("Ucal Pro encontrado: %s (usage page 0x%04X, usage 0x%04X)", info.path, info.usage_page, info.usage)
-    return UcalProDevice(UcalTransport(info.path), mapping)
+    device = UcalProDevice(UcalTransport(info.path), mapping)
+    device.probe_macro_support()
+    log.info("Ucal Pro macro capability: %s", device.macro_status)
+    return device
