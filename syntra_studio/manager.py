@@ -179,6 +179,12 @@ class Manager:
         return self.config.settings_for(device.id)
 
     def apply(self, device: Device) -> None:
+        # O Ucal Pro grava cada transação na memória interna. A aplicação de perfis,
+        # a inicialização e as mudanças do editor não devem escrever no controlador:
+        # a pessoa confirma a gravação pelo botão próprio da página do teclado.
+        if getattr(device, "kind", "") == "ucal":
+            self.engine.set_job(device, None)
+            return
         s = self.settings(device)
         if getattr(s, "released", False):
             # liberado: nada é enviado, o software do fabricante assume
