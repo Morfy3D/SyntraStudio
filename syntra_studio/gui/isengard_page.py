@@ -4,7 +4,7 @@ from __future__ import annotations
 import time
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QComboBox, QDoubleSpinBox, QHBoxLayout, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QCheckBox, QComboBox, QDoubleSpinBox, QHBoxLayout, QVBoxLayout, QWidget
 
 from ..isengard import (
     fan_rpm_options,
@@ -82,9 +82,17 @@ class IsengardPage(QWidget):
         lay.addWidget(refresh_box)
 
         protocol, pr = section("Comunicação com o display")
+        self.transmission_enabled = QCheckBox("Enviar dados para o display")
+        self.transmission_enabled.setChecked(self.win.isengard.transmission_enabled())
+        self.transmission_enabled.setAccessibleName("Ativar transmissão para o display Isengard")
+        self.transmission_enabled.toggled.connect(self._set_transmission_enabled)
+        pr.addWidget(self.transmission_enabled)
+        self.transmission_status = label(self.win.isengard.status().transmission_state, "muted", wrap=True)
+        pr.addWidget(self.transmission_status)
         self.protocol_note = label(
-            "O CH340 é identificado sem abrir a porta COM. O envio de dados permanece bloqueado nesta versão "
-            "até confirmar o protocolo, a escala dos campos e o checksum. Nenhum pacote experimental será enviado.",
+            "Protocolo serial experimental: CH340 · 115200 baud · 8N1 · ACK 0x21. "
+            "O enquadramento foi publicado para o Isengard Smart 240 mm; a variante 360 mm precisa ser validada "
+            "no display físico. A transmissão não altera PWM nem RGB.",
             "warn", wrap=True,
         )
         pr.addWidget(self.protocol_note)
@@ -121,6 +129,11 @@ class IsengardPage(QWidget):
         self.win.isengard.set_display_refresh_interval(seconds)
         self.win.manager.save()
         self._last_tick = 0.0
+
+    def _set_transmission_enabled(self, enabled: bool) -> None:
+        self.win.isengard.set_transmission_enabled(enabled)
+        self.win.manager.save()
+        self.transmission_status.setText(self.win.isengard.status().transmission_state)
 
     def _save_selection(self, combo: QComboBox) -> None:
         settings = self.win.manager.config.isengard
@@ -166,6 +179,10 @@ class IsengardPage(QWidget):
 
     def refresh(self, source=None) -> None:
         status = self.win.isengard.status()
+        self.transmission_enabled.blockSignals(True)
+        self.transmission_enabled.setChecked(self.win.isengard.transmission_enabled())
+        self.transmission_enabled.blockSignals(False)
+        self.transmission_status.setText(status.transmission_state)
         if status.detected:
             extra = (f" · {len(status.candidates)} adaptadores compatíveis" if len(status.candidates) > 1 else "")
             self.connection.setText(
