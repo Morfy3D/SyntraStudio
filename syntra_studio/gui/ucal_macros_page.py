@@ -133,6 +133,12 @@ class UcalMacroPanel:
         self.add_tap_button = button("Adicionar toque")
         self.add_tap_button.clicked.connect(self._add_key_tap)
         event_row.addWidget(self.add_tap_button)
+        self.add_key_down_button = button("Pressionar", "quiet")
+        self.add_key_down_button.clicked.connect(lambda: self._add_key_event(False))
+        event_row.addWidget(self.add_key_down_button)
+        self.add_key_up_button = button("Soltar", "quiet")
+        self.add_key_up_button.clicked.connect(lambda: self._add_key_event(True))
+        event_row.addWidget(self.add_key_up_button)
         root.addLayout(event_row)
 
         mouse_row = QHBoxLayout()
@@ -143,6 +149,12 @@ class UcalMacroPanel:
         self.add_mouse_button = button("Adicionar clique do mouse")
         self.add_mouse_button.clicked.connect(self._add_mouse_tap)
         mouse_row.addWidget(self.add_mouse_button)
+        self.add_mouse_down_button = button("Pressionar botão", "quiet")
+        self.add_mouse_down_button.clicked.connect(lambda: self._add_mouse_event(False))
+        mouse_row.addWidget(self.add_mouse_down_button)
+        self.add_mouse_up_button = button("Soltar botão", "quiet")
+        self.add_mouse_up_button.clicked.connect(lambda: self._add_mouse_event(True))
+        mouse_row.addWidget(self.add_mouse_up_button)
         self.remove_step_button = button("Remover evento", "quiet")
         self.remove_step_button.clicked.connect(self._remove_step)
         self.move_up_button = button("↑", "quiet")
@@ -197,8 +209,9 @@ class UcalMacroPanel:
     def _set_editor_enabled(self, enabled: bool) -> None:
         for widget in (
             self.macro_select, self.add_macro_button, self.remove_macro_button, self.name, self.repeat,
-            self.steps, self.key_choice, self.delay, self.add_tap_button, self.mouse_choice,
-            self.add_mouse_button, self.remove_step_button, self.move_up_button, self.move_down_button,
+            self.steps, self.key_choice, self.delay, self.add_tap_button, self.add_key_down_button,
+            self.add_key_up_button, self.mouse_choice, self.add_mouse_button, self.add_mouse_down_button,
+            self.add_mouse_up_button, self.remove_step_button, self.move_up_button, self.move_down_button,
             self.layer, self.key_to_assign,
         ):
             widget.setEnabled(enabled)
@@ -326,16 +339,37 @@ class UcalMacroPanel:
             macro.repeat = str(self.repeat.itemData(index))
             self._save_local()
 
+    def _add_key_event(self, release: bool) -> None:
+        macro = self._macro()
+        if macro is None:
+            return
+        title = self.key_choice.currentText()
+        macro.steps.append(MacroStep(
+            "key", int(self.key_choice.currentData()), release,
+            int(self.delay.value()) if release else 0, title
+        ))
+        self._save_local()
+        self._refresh_macro()
+
     def _add_key_tap(self) -> None:
         macro = self._macro()
         if macro is None:
             return
-        code = int(self.key_choice.currentData())
-        title = self.key_choice.currentText()
-        macro.steps.extend([
-            MacroStep("key", code, False, 0, title),
-            MacroStep("key", code, True, int(self.delay.value()), title),
-        ])
+        title, code = self.key_choice.currentText(), int(self.key_choice.currentData())
+        macro.steps.extend([MacroStep("key", code, False, 0, title),
+                            MacroStep("key", code, True, int(self.delay.value()), title)])
+        self._save_local()
+        self._refresh_macro()
+
+    def _add_mouse_event(self, release: bool) -> None:
+        macro = self._macro()
+        if macro is None:
+            return
+        title = self.mouse_choice.currentText()
+        macro.steps.append(MacroStep(
+            "mouse", int(self.mouse_choice.currentData()), release,
+            int(self.delay.value()) if release else 0, title
+        ))
         self._save_local()
         self._refresh_macro()
 
@@ -343,12 +377,9 @@ class UcalMacroPanel:
         macro = self._macro()
         if macro is None:
             return
-        code = int(self.mouse_choice.currentData())
-        title = self.mouse_choice.currentText()
-        macro.steps.extend([
-            MacroStep("mouse", code, False, 0, title),
-            MacroStep("mouse", code, True, int(self.delay.value()), title),
-        ])
+        title, code = self.mouse_choice.currentText(), int(self.mouse_choice.currentData())
+        macro.steps.extend([MacroStep("mouse", code, False, 0, title),
+                            MacroStep("mouse", code, True, int(self.delay.value()), title)])
         self._save_local()
         self._refresh_macro()
 
