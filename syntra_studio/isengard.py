@@ -318,6 +318,13 @@ class IsengardService:
                 return True
             return False
 
+    def update_display_if_due(self, values: dict, now: float | None = None) -> bool:
+        """Executa uma escrita respeitando o intervalo configurado."""
+        if not self.display_update_due(now):
+            return False
+        self.write_display_update(values)
+        return True
+
     def scan(self) -> IsengardStatus:
         """Atualiza a identificação por VID/PID."""
         try:
