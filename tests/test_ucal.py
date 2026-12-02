@@ -23,6 +23,56 @@ def test_ucal_native_read_request_has_correct_520_byte_wire_header():
     device.close()
 
 
+def test_ucal_custom_frame_uses_safe_per_key_read_modify_write(tmp_path, monkeypatch):
+    monkeypatch.setattr(ucal, "config_dir", lambda: tmp_path)
+
+    class NativeIO(FakeIO):
+        def __init__(self):
+            super().__init__()
+            self.config = bytearray(0x80)
+            self.config[0x7E:0x80] = bytes([0x5A, 0xA5])
+            self.per_key = bytearray([0x22] * 0x17A)
+
+        def read_feature(self, request):
+            command = request[1]
+            length = int.from_bytes(request[6:8], "little")
+            source = self.config if command == 0x84 else self.per_key if command == 0x86 else None
+            if source is None:
+                raise OSError(f"unhandled read command {command:02X}")
+            frame = bytearray(520)
+            frame[:8] = request[:8]
+            frame[8:8 + length] = source[:length]
+            return bytes(frame)
+
+        def send(self, reports):
+            super().send(reports)
+            for report in reports:
+                command = report[1]
+                length = int.from_bytes(report[6:8], "little")
+                payload = report[8:8 + length]
+                if command == 0x04:
+                    self.config[:length] = payload
+                elif command == 0x06:
+                    self.per_key[:0x17A] = payload[:0x17A]
+
+    io = NativeIO()
+    device = ucal.UcalProDevice(io, {})
+    device.signature = ucal.UCAL_PRO_SIGNATURE
+    device.macro_supported = True
+    frame = {0: [RGB(80, 40, 20)] * device.zones[0].led_count}
+    assert device.store_custom_frame(frame) == 82
+    assert io.config[0x0A] == 21 and io.config[0x09] == 1
+    assert io.per_key[:126] != bytes([0x22] * 126)
+    assert (tmp_path / "ucal-rgb-backups").is_dir()
+
+    saved_per_key = bytes(io.per_key)
+    device.send_slots({1: RGB(255, 255, 255)})
+    device.restore_last_stored()
+    assert bytes(io.per_key) == saved_per_key
+    assert io.config[0x0A] == 21 and io.config[0x09] == 1
+    device.close()
+
+
 def test_ucal_native_mode_read_modify_write_and_backup(tmp_path, monkeypatch):
     monkeypatch.setattr(ucal, "config_dir", lambda: tmp_path)
 
