@@ -259,7 +259,7 @@ class UcalProDevice(Device):
     def _read_request(self, command: int, index: int, length: int) -> bytes:
         frame = bytearray(LENGTH)
         frame[0], frame[1], frame[2] = 0x06, command, index
-        frame[3:6] = b"\\x00\\x01\\x00"
+        frame[3:6] = bytes([0x00, 0x01, 0x00])
         frame[6:8] = int(length).to_bytes(2, "little")
         return bytes(frame)
 
@@ -330,7 +330,7 @@ class UcalProDevice(Device):
             raise ValueError("não é permitido apagar a camada principal inteira")
         data = bytearray(512)
         data[:KEYMAP_PAYLOAD_SIZE] = payload
-        data[510:512] = b"\\x5a\\xa5"
+        data[510:512] = bytes([0x5A, 0xA5])
         frame = bytearray(LENGTH)
         frame[0:8] = bytes([0x06, 0x03, int(layer), 0x00, 0x01, 0x00,
                             KEYMAP_PAYLOAD_SIZE & 0xFF, KEYMAP_PAYLOAD_SIZE >> 8])
