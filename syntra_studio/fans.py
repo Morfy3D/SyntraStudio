@@ -319,12 +319,16 @@ class FanService:
                 try:
                     fans, temps = backend.read()
                     rpm_sensors = list(getattr(backend, "rpm_sensors", ()) or ())
-                    if not rpm_sensors:
-                        # Backends/fakes antigos: preserva os RPM que já vinham nos canais controláveis.
-                        rpm_sensors = [
-                            RpmSensor(f.id, f.name, f.hardware, f.rpm)
-                            for f in fans if f.rpm is not None
-                        ]
+                    known_rpm_ids = {sensor.id for sensor in rpm_sensors}
+                    # Algumas versões do LHM expõem RPM diretamente e outras também o associam
+                    # ao canal /control/. Une as fontes para não perder bomba/fan nem duplicar leituras.
+                    for fan in fans:
+                        if fan.rpm is None:
+                            continue
+                        sensor_id = fan.id.replace("/control/", "/fan/")
+                        if sensor_id not in known_rpm_ids:
+                            rpm_sensors.append(RpmSensor(sensor_id, fan.name, fan.hardware, fan.rpm))
+                            known_rpm_ids.add(sensor_id)
                     misses = 0
                 except Exception as exc:  # leitura falhou uma vez: tenta de novo em vez de derrubar o controle
                     misses += 1

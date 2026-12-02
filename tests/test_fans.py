@@ -80,7 +80,9 @@ def test_service_applies_and_restores_on_stop():
         time.sleep(0.02)
     snap = svc.snapshot()
     assert ("c/2", 70.0) in fake.sets and snap.available and snap.targets == {"c/2": 70.0}
-    assert snap.rpm_sensors == fake.rpm_sensors
+    rpm_ids = {sensor.id for sensor in snap.rpm_sensors}
+    assert "rpm/read-only" in rpm_ids
+    assert {"c/0", "c/1", "c/2", "g/1"}.issubset(rpm_ids)
     cfg.fans["controls"]["c/2"]["mode"] = "auto"  # devolver ao automático em tempo real
     t0 = time.monotonic()
     while "c/2" not in fake.defaults and time.monotonic() - t0 < 3:
