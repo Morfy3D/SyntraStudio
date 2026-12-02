@@ -639,7 +639,10 @@ class DevicePage(QWidget):
 
             self.ucal = UcalCalibration(win, d, editable_sections=self._ucal_edit_sections,
                                          on_store=self._store_ucal_memory)
-            lay.addWidget(self.ucal.box)
+            # O comando de personalização fica antes dos controles de iluminação, para ser fácil de encontrar.
+            lay.insertWidget(3, self.ucal.memory_box)
+            lay.addWidget(self.ucal.calibration_box)
+            self._controlled.extend([self.ucal.memory_box, self.ucal.calibration_box])
         if getattr(d, "kind", "") == "icue":  # fans que não acendem: teste guiado com relatório
             dsec, dl = section("Diagnóstico", "As fans não acendem ou acendem errado? O teste acende de jeitos "
                                               "diferentes, pergunta o que você viu e cria um relatório para enviar.")
