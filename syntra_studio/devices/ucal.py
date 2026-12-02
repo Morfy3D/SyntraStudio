@@ -165,26 +165,41 @@ class UcalTransport:
         self.handle = None
         self.lock = threading.Lock()
 
+    def _ensure_open_unlocked(self) -> None:
+        if self.handle is None:
+            self.handle = self.hid.open_path(self.path)
+            if self.handle is None:
+                raise OSError("não foi possível abrir o Ucal Pro (desconectado ou em uso)")
+
+    def _close_unlocked(self) -> None:
+        if self.handle is not None:
+            self.hid.close(self.handle)
+            self.handle = None
+
     def send(self, reports: list[bytes]) -> None:
         with self.lock:
-            for attempt in (1, 2):  # uma reconexão se o handle caiu (teclado desconectado/reconectado)
-                if self.handle is None:
-                    self.handle = self.hid.open_path(self.path)
-                    if self.handle is None:
-                        raise OSError("não foi possível abrir o Ucal Pro (desconectado ou em uso)")
+            if not reports:
+                raise ValueError("transação HID vazia")
+            self._ensure_open_unlocked()
+            for attempt in (1, 2):
                 ok = True
+                failed_report = 0
                 for r in reports:
                     if len(r) != LENGTH or r[0] != 0x06:
                         raise ValueError("relatório fora do formato capturado")
                     if not self.hid.set_feature(self.handle, r):
                         ok = False
+                        failed_report = r[1]
                         break
-                    time.sleep(REPORT_GAP)  # o firmware perde relatórios colados um no outro
+                    time.sleep(REPORT_GAP)
                 if ok:
                     return
-                log.warning("Ucal Pro: falha ao escrever o relatório 0x%02X (tentativa %d)", r[1], attempt)
-                self.close()
+                log.warning("Ucal Pro: falha ao escrever o relatório 0x%02X (tentativa %d)", failed_report, attempt)
+                self._close_unlocked()
+                if attempt == 1:
+                    self._ensure_open_unlocked()
             raise OSError("o Ucal Pro recusou o relatório")
+
 
     def read_feature(self, request: bytes, attempts: int = 4) -> bytes:
         """Solicita um Feature Report e lê a resposta. Apenas leitura, sem comandos de escrita."""
@@ -192,12 +207,9 @@ class UcalTransport:
             raise ValueError("solicitação HID de leitura inválida")
         with self.lock:
             for attempt in range(attempts):
-                if self.handle is None:
-                    self.handle = self.hid.open_path(self.path)
-                    if self.handle is None:
-                        raise OSError("não foi possível abrir o Ucal Pro (desconectado ou em uso)")
+                self._ensure_open_unlocked()
                 if not self.hid.set_feature(self.handle, request):
-                    self.close()
+                    self._close_unlocked()
                     time.sleep(0.04)
                     continue
                 time.sleep(0.05)
@@ -211,9 +223,7 @@ class UcalTransport:
 
     def close(self) -> None:
         with self.lock:
-            if self.handle is not None:
-                self.hid.close(self.handle)
-                self.handle = None
+            self._close_unlocked()
 
 
 def _quant(c: RGB) -> RGB:
