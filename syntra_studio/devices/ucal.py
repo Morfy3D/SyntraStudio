@@ -494,6 +494,21 @@ class UcalProDevice(Device):
         path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
         return path
 
+    def capture_state_for_restore(self) -> None:
+        """Lê o estado atual antes da calibração temporária, sem escrever no teclado."""
+        if not self.macro_supported or self.signature != UCAL_PRO_SIGNATURE:
+            return
+        config = self._read_checked_block(0x84, 0x80, 0x7E)
+        per_key = self._read_raw_block(0x86, 0x17A)
+        current_effect = config[0x0A]
+        colors = None
+        if current_effect in USER_COLOR_EFFECTS:
+            colors = self._read_checked_block(0x8A, 0x200, 506)
+        self._last_native_snapshot = (config, colors)
+        self._last_perkey_snapshot = per_key
+        self._last_stored_reports = None
+        self._last_stored_kind = "native"
+
     def store_native_effect(self, effect_id: int, color: RGB | None = None,
                             brightness: float = 1.0, speed: float = 1.0) -> Path:
         """Altera modo nativo via read-modify-write, exige identidade e marcadores e confirma por releitura."""
@@ -568,9 +583,16 @@ class UcalProDevice(Device):
             config, colors = self._last_native_snapshot
             if colors is not None:
                 self._write_block(0x0A, colors)
+                check_colors = self._read_checked_block(0x8A, 0x200, 506)
+                if check_colors[:490] != colors[:490]:
+                    raise OSError("A tabela RGB original não foi restaurada.")
             if self._last_perkey_snapshot is not None:
                 self._write_block(0x06, self._last_perkey_snapshot, declared_length=0x180)
+                if self._read_raw_block(0x86, 0x17A) != self._last_perkey_snapshot:
+                    raise OSError("A iluminação por tecla original não foi restaurada.")
             self._write_block(0x04, config)
+            if self._read_checked_block(0x84, 0x80, 0x7E) != config:
+                raise OSError("O modo RGB original não foi restaurado.")
         elif self._last_stored_reports is not None:
             self.io.send(self._last_stored_reports)
         elif self._last_stored_kind == "individual":
