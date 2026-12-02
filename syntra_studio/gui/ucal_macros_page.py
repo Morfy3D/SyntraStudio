@@ -282,12 +282,24 @@ class UcalMacroPanel:
         macro = self._macro()
         if macro is None or self.keymaps is None:
             return
-        if any(keymap_macro_bindings(layer) for layer in self.keymaps):
-            self.status.setText(
-                "Há macros vinculados nas camadas. Primeiro remova os vínculos ou use outro macro; "
-                "excluir um item mudaria os índices armazenados no teclado."
-            )
-            return
+        repeat_name = {1: "once", 2: "until_other_key", 4: "while_held"}
+        for layer, original in enumerate(self.keymaps):
+            effective = bytearray(original)
+            for slot, (macro_index, repeat) in self.pending_assignments.get(layer, {}).items():
+                effective = bytearray(set_keymap_macro(bytes(effective), slot, macro_index, repeat))
+            bindings = keymap_macro_bindings(bytes(effective))
+            if any(index == self.selected_index for index, _mode in bindings.values()):
+                self.status.setText(
+                    "Este macro está associado a uma tecla. Reatribua essa tecla antes de excluí-lo."
+                )
+                return
+            for slot, (macro_index, repeat) in bindings.items():
+                if macro_index > self.selected_index:
+                    mode = repeat_name.get(repeat)
+                    if mode is None:
+                        self.status.setText("A camada contém um modo de repetição desconhecido; exclusão bloqueada.")
+                        return
+                    self.pending_assignments.setdefault(layer, {})[slot] = (macro_index - 1, mode)
         answer = QMessageBox.question(
             self.box, "Excluir macro",
             f"Excluir '{macro.name}' do arquivo local? O teclado receberá a nova lista somente após gravar.",
@@ -463,8 +475,11 @@ class UcalMacroPanel:
         assignments = copy.deepcopy(self.pending_assignments)
         store = self.store
 
+        key_slots = dict(self.key_to_slot)
+
         def job():
             keymaps = self.device.read_all_keymaps()
+            validate_ucal_keymap_layout(keymaps[0], key_slots)
             backup = store.backup_keymaps(self.device.signature, keymaps)
             pages = self.device.write_macro_blob(blob)
             written_layers = []
