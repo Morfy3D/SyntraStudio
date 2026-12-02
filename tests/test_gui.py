@@ -290,6 +290,25 @@ def test_fans_page_modes_reach_hardware(qapp, window):
     win.fans.stop()
 
 
+def test_profile_apply_preserves_sensor_dashboard_preferences(tmp_path):
+    m = manager(tmp_path)
+    current_layout = {
+        "order": ["cpu"],
+        "components": {"cpu": {"color": "#ff00aa"}},
+        "groups": {},
+    }
+    m.config.fans = {"failsafe_temp": 80, "sensor_dashboard": current_layout,
+                     "components": {"ITE": "Controlador"}}
+    store = ProfileStore(tmp_path / "profiles.json")
+    profile = store.create("Antigo", m)
+    profile.fans.pop("sensor_dashboard")
+    profile.fans.pop("components")
+    m.config.fans["sensor_dashboard"]["components"]["cpu"]["color"] = "#00ffaa"
+    ProfileStore.apply(profile, m)
+    assert m.config.fans["sensor_dashboard"]["components"]["cpu"]["color"] == "#00ffaa"
+    assert m.config.fans["components"] == {"ITE": "Controlador"}
+
+
 def test_profile_keeps_fan_curves(tmp_path):
     m = manager(tmp_path)
     m.config.fans = {"failsafe_temp": 80, "controls": {"c/2": {"mode": "curve", "curve": [[30, 20], [70, 90]]}}}

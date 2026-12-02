@@ -14,8 +14,10 @@ from PySide6.QtWidgets import (
 )
 
 from .. import __version__, autostart, elevation
+from ..color import RGB
 from ..devices.base import Device
-from .editor import LightingEditor, Target, mode_info, norm_mode, settings_target
+from ..effects import EffectState
+from .editor import LightingEditor, Target, mode_info, norm_mode, preview_frame, settings_target
 from .store import Profile
 from .widgets import (
     DEVICE_ICONS, ZONE_KINDS, ChipGroup, Section, ElidedLabel, IconBadge, KeyMap, LightBar, Stepper, ToggleSwitch, button, clear_layout,
@@ -526,6 +528,9 @@ class DevicePage(QWidget):
         hl.addWidget(self.title, 1)
         ident = button("Identificar", None, tip="Pisca o dispositivo em branco por 3 segundos para você achá-lo")
         ident.setIcon(make_icon("light", win.palette.text, 16))
+        ident.setEnabled(not getattr(d, "static_only", False))
+        if getattr(d, "static_only", False):
+            ident.setToolTip("Este teclado grava na memória interna; use o botão Gravar na memória.")
         ident.clicked.connect(lambda: win.identify(d))
         hl.addWidget(ident)
         zones = [z for z in d.zones if z.led_count]
@@ -569,12 +574,13 @@ class DevicePage(QWidget):
         sl.addWidget(self.editor)
         lay.addWidget(sec)
         self._controlled.append(sec)
+        self._ucal_edit_sections = [sec] if getattr(d, "kind", "") == "ucal" else []
 
         if getattr(d, "static_only", False):
-            sl.addWidget(label("Este teclado grava a luz na memória dele, como o \"salvar\" do app da Redragon. "
-                               "Por isso o Syntra só grava quando você muda algo, e efeitos animados ficam como uma "
-                               "imagem parada do efeito (animar exigiria regravar sem parar, e o teclado pisca a "
-                               "cada gravação). Para animação, use os efeitos do próprio teclado (Fn + teclas).",
+            sl.addWidget(label("As alterações ficam no rascunho local. Nada é enviado ao teclado enquanto você edita. "
+                               "Use a opção Gravar na memória do teclado para aplicar tudo em uma única gravação. "
+                               "Efeitos animados viram uma imagem estática; para animação, use os efeitos internos "
+                               "do teclado (Fn + teclas).",
                                "muted", wrap=True))
         self.layers_box = None
         if has_matrix and not getattr(d, "static_only", False):  # efeito personalizado: efeito + camadas
@@ -606,6 +612,8 @@ class DevicePage(QWidget):
             kl.addLayout(tools)
             lay.addWidget(ks)
             self._controlled.append(ks)
+            if getattr(d, "kind", "") == "ucal":
+                self._ucal_edit_sections.append(ks)
 
         self.zone_rows: list[ZoneRow] = []
         empty = [d.zones[zi].name for zi, _lo, _hi in d.resizable_zones() if zi < len(d.zones) and not d.zones[zi].led_count]
@@ -629,8 +637,12 @@ class DevicePage(QWidget):
         if getattr(d, "kind", "") == "ucal":  # Redragon Ucal Pro direto por USB: calibração tecla -> LED
             from .ucal_page import UcalCalibration
 
-            self.ucal = UcalCalibration(win, d)
-            lay.addWidget(self.ucal.box)
+            self.ucal = UcalCalibration(win, d, editable_sections=self._ucal_edit_sections,
+                                         on_store=self._store_ucal_memory)
+            # O comando de personalização fica antes dos controles de iluminação, para ser fácil de encontrar.
+            lay.insertWidget(3, self.ucal.memory_box)
+            lay.addWidget(self.ucal.calibration_box)
+            self._controlled.extend([self.ucal.memory_box, self.ucal.calibration_box])
         if getattr(d, "kind", "") == "icue":  # fans que não acendem: teste guiado com relatório
             dsec, dl = section("Diagnóstico", "As fans não acendem ou acendem errado? O teste acende de jeitos "
                                               "diferentes, pergunta o que você viu e cria um relatório para enviar.")
@@ -647,6 +659,32 @@ class DevicePage(QWidget):
         self._hw = mode_info(d, win.manager.settings(d).mode)["hw"]
         self.refresh()
 
+    def _store_ucal_memory(self) -> None:
+        """Grava a configuração atual uma única vez, mediante confirmação explícita."""
+        settings = self.win.manager.settings(self.device)
+        info = mode_info(self.device, settings.mode)
+        if info["hw"] and info["effect"] == "global":
+            colors = list(settings.colors) or ["#ffffff"]
+            color = RGB.from_hex(colors[0])
+            job = lambda: self.device.store_global(color)
+            success = "Cor única gravada na memória do Ucal Pro."
+        else:
+            frame = preview_frame(settings, self.device, 0.0, EffectState(), self.win.manager.canvas)
+            job = lambda: self.device.store_frame(frame)
+            success = "Personalização gravada na memória do Ucal Pro."
+        if self.ucal is not None:
+            self.ucal.set_saving()
+        def done(result, exc):
+            if exc is not None:
+                if self.ucal is not None:
+                    self.ucal.set_save_error(str(exc))
+                self.win.toast(f"Falha ao gravar no Ucal Pro: {exc}", "error")
+                return
+            if self.ucal is not None:
+                self.ucal.mark_saved()
+            self.win.toast(success)
+        self.win.worker.submit(job, done)
+
     def _set_icon(self, icon: str | None) -> None:
         self.win.prefs.set_device(self.device.id, icon=icon)
         self.win.save_prefs()
@@ -662,7 +700,12 @@ class DevicePage(QWidget):
         self.win.device_meta_changed()
 
     def _changed(self, final: bool) -> None:
-        self.win.request_apply([self.device], f"dev:{self.device.id}", final, quiet=True)
+        if getattr(self.device, "kind", "") == "ucal":
+            self.win._save_timer.start()
+            if self.ucal is not None:
+                self.ucal.mark_pending()
+        else:
+            self.win.request_apply([self.device], f"dev:{self.device.id}", final, quiet=True)
         hw = mode_info(self.device, self.win.manager.settings(self.device).mode)["hw"]
         if hw != self._hw:  # saídas com efeito próprio só valem com efeito do app
             self._hw = hw
@@ -692,16 +735,31 @@ class DevicePage(QWidget):
         custom = self._custom()
         if custom[led] != s.colors[0]:
             custom[led] = s.colors[0]
-            self.win.request_apply([self.device], f"paint:{self.device.id}", final=False, quiet=True)
+            if getattr(self.device, "kind", "") == "ucal":
+                self.win._save_timer.start()
+                if self.ucal is not None:
+                    self.ucal.mark_pending()
+            else:
+                self.win.request_apply([self.device], f"paint:{self.device.id}", final=False, quiet=True)
 
     def _fill(self) -> None:
         s = self.win.manager.settings(self.device)
         s.custom = [s.colors[0]] * len(self._custom())
-        self.win.request_apply([self.device], f"paint:{self.device.id}", final=True, quiet=True)
+        if getattr(self.device, "kind", "") == "ucal":
+            self.win._save_timer.start()
+            if self.ucal is not None:
+                self.ucal.mark_pending()
+        else:
+            self.win.request_apply([self.device], f"paint:{self.device.id}", final=True, quiet=True)
 
     def _clear(self) -> None:
         self.win.manager.settings(self.device).custom = ["#000000"] * len(self._custom())
-        self.win.request_apply([self.device], f"paint:{self.device.id}", final=True, quiet=True)
+        if getattr(self.device, "kind", "") == "ucal":
+            self.win._save_timer.start()
+            if self.ucal is not None:
+                self.ucal.mark_pending()
+        else:
+            self.win.request_apply([self.device], f"paint:{self.device.id}", final=True, quiet=True)
 
     def _toggle_control(self, on: bool) -> None:
         self.win.manager.settings(self.device).released = not on

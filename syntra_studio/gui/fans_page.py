@@ -6,14 +6,15 @@ import time
 from collections import deque
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QLinearGradient, QPainter, QPainterPath, QPen
-from PySide6.QtWidgets import (QAbstractButton, QComboBox, QFrame, QGridLayout, QHBoxLayout, QLineEdit,
-                               QSizePolicy, QSlider, QVBoxLayout, QWidget)
+from PySide6.QtCore import QMimeData, QPointF, QRectF, Qt, Signal
+from PySide6.QtGui import QColor, QDrag, QFont, QLinearGradient, QPainter, QPainterPath, QPen
+from PySide6.QtWidgets import (QAbstractButton, QApplication, QColorDialog, QComboBox, QFrame, QGridLayout,
+                               QHBoxLayout, QLineEdit, QMenu, QSizePolicy, QSlider, QVBoxLayout, QWidget)
 
 from .. import elevation
 from ..fans import (DEFAULT_FAILSAFE, PRESET_NAMES, PRESETS, FanChannel, RpmSensor, component_display_name,
                     fan_settings, rpm_sensor_name)
+from .. import sensor_layout
 from .pages import page_base, section
 from .games_page import Expander, GridHost
 from .widgets import ChipGroup, Stepper, ThemedWidget, ToggleSwitch, button, clear_layout, icon_pixmap, label
@@ -317,9 +318,9 @@ class FanRow(QFrame):
 class SensorTile(QWidget):
     """Um sensor: nome, valor grande, mínimo/máximo e um gráfico pequeno dos últimos minutos."""
 
-    def __init__(self, page: "FansPage", sid: str, name: str, kind: str) -> None:
+    def __init__(self, page: "FansPage", sid: str, name: str, kind: str, hardware: str) -> None:
         super().__init__()
-        self.page, self.sid, self.name, self.kind = page, sid, name, kind  # kind: "temp" | "rpm"
+        self.page, self.sid, self.name, self.kind, self.hardware = page, sid, name, kind, hardware
         self.setMinimumSize(150, 92)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
 
@@ -332,7 +333,7 @@ class SensorTile(QWidget):
         g.setPen(QPen(QColor(p.line), 1))
         g.setBrush(QColor(p.raised))
         g.drawRoundedRect(r, 10, 10)
-        color = QColor("#FF9A3C") if self.kind == "temp" else QColor("#4DA8FF")
+        color = QColor(self.page._component_color(self.hardware, self.kind))
         f = QFont(self.font())
         f.setPixelSize(12)
         f.setWeight(QFont.DemiBold)
@@ -445,6 +446,57 @@ class FanCard(QAbstractButton):
         super().leaveEvent(ev)
 
 
+class SensorDashboardCard(QFrame):
+    """Cartão do painel: pode ser reorganizado por arraste e solto sobre outro para agrupar."""
+
+    MIME = "application/x-syntra-sensor-card"
+
+    def __init__(self, page: "FansPage", entry_id: str) -> None:
+        super().__init__()
+        self.page, self.entry_id = page, entry_id
+        self._press_pos = None
+        self.setObjectName("zoneEditor")
+        self.setAcceptDrops(True)
+        self.setContextMenuPolicy(Qt.DefaultContextMenu)
+
+    def mousePressEvent(self, ev) -> None:
+        self._press_pos = ev.position().toPoint() if ev.button() == Qt.LeftButton else None
+        super().mousePressEvent(ev)
+
+    def mouseMoveEvent(self, ev) -> None:
+        if (self._press_pos is None or not (ev.buttons() & Qt.LeftButton) or
+                (ev.position().toPoint() - self._press_pos).manhattanLength() < QApplication.startDragDistance()):
+            return
+        drag = QDrag(self)
+        mime = QMimeData()
+        mime.setData(self.MIME, self.entry_id.encode("utf-8"))
+        drag.setMimeData(mime)
+        drag.exec(Qt.MoveAction)
+        self._press_pos = None
+
+    def dragEnterEvent(self, ev) -> None:
+        if ev.mimeData().hasFormat(self.MIME):
+            source = bytes(ev.mimeData().data(self.MIME)).decode("utf-8", "replace")
+            if source != self.entry_id:
+                ev.setDropAction(Qt.MoveAction)
+                ev.accept()
+                return
+        ev.ignore()
+
+    def dropEvent(self, ev) -> None:
+        if not ev.mimeData().hasFormat(self.MIME):
+            ev.ignore()
+            return
+        source = bytes(ev.mimeData().data(self.MIME)).decode("utf-8", "replace")
+        self.page._merge_sensor_entries(source, self.entry_id)
+        ev.setDropAction(Qt.MoveAction)
+        ev.accept()
+
+    def contextMenuEvent(self, ev) -> None:
+        self.page._sensor_card_menu(self.entry_id, ev.globalPos())
+        ev.accept()
+
+
 class FansPage(QWidget):
     def __init__(self, win: "MainWindow") -> None:
         super().__init__()
@@ -453,6 +505,7 @@ class FansPage(QWidget):
         self.rows: dict[str, FanRow] = {}  # só a fan aberta
         self.cards: dict[str, FanCard] = {}
         self.tiles: list[SensorTile] = []
+        self.sensor_cards: dict[str, SensorDashboardCard] = {}
         self.hist: dict[str, deque] = {}
         self.selected: str | None = None
         self._ids: tuple = ()
@@ -497,7 +550,11 @@ class FansPage(QWidget):
         fl.addWidget(self.empty_toggle)
         lay.addWidget(self.fans_box)
 
-        self.temps_box, tl = section("Sensores")
+        self.temps_box, tl = section(
+            "Sensores",
+            "Arraste um cartão sobre outro para agrupar componentes. Clique com o botão direito para separar, "
+            "minimizar, mudar a largura, reorganizar ou escolher uma cor para cada componente.",
+        )
         self.sensor_grid = QGridLayout()
         self.sensor_grid.setHorizontalSpacing(14)
         self.sensor_grid.setVerticalSpacing(14)
@@ -644,6 +701,157 @@ class FansPage(QWidget):
         if getattr(self.win, "isengard_page", None) is not None:
             self.win.isengard_page.refresh()
 
+    def _dashboard_layout(self) -> dict:
+        cfg = self.win.manager.config.fans
+        raw = cfg.get("sensor_dashboard")
+        available = list(self._sensors(self.win.fans.snapshot()))
+        normalized = sensor_layout.normalize_layout(raw, available)
+        if raw != normalized:
+            cfg["sensor_dashboard"] = normalized
+            self.win.manager.save()
+        return normalized
+
+    def _component_color(self, hardware: str, kind: str = "temp") -> str:
+        cfg = self.win.manager.config.fans
+        layout = cfg.get("sensor_dashboard") or {}
+        custom = ((layout.get("components") or {}).get(hardware) or {}).get("color")
+        if isinstance(custom, str):
+            chosen = QColor(custom)
+            if chosen.isValid():
+                return chosen.name()
+        return "#FF9A3C" if kind == "temp" else "#4DA8FF"
+
+    def _save_dashboard(self, rebuild: bool = True) -> None:
+        self.win.manager.save()
+        if rebuild:
+            self._rebuild_sensors(self.win.fans.snapshot(), force=True)
+
+    def _choose_component_color(self, hardware: str, reset: bool = False) -> None:
+        cfg = self.win.manager.config.fans
+        layout = cfg.setdefault("sensor_dashboard", sensor_layout.normalize_layout({}, list(self._sensors(
+            self.win.fans.snapshot()
+        ))))
+        if reset:
+            sensor_layout.set_component_color(layout, hardware, None)
+        else:
+            current = self._component_color(hardware)
+            color = QColorDialog.getColor(QColor(current), self, f"Cor de {component_display_name(cfg, hardware)}")
+            if not color.isValid():
+                return
+            sensor_layout.set_component_color(layout, hardware, color.name())
+        self._save_dashboard()
+
+    def _set_card_collapsed(self, entry_id: str, collapsed: bool) -> None:
+        cfg = self.win.manager.config.fans
+        layout = cfg.setdefault("sensor_dashboard", self._dashboard_layout())
+        sensor_layout.set_card_collapsed(layout, entry_id, collapsed)
+        self._save_dashboard()
+
+    def _set_card_span(self, entry_id: str, span: int) -> None:
+        cfg = self.win.manager.config.fans
+        layout = cfg.setdefault("sensor_dashboard", self._dashboard_layout())
+        sensor_layout.set_card_span(layout, entry_id, span)
+        self._save_dashboard()
+
+    def _merge_sensor_entries(self, source_id: str, target_id: str) -> None:
+        cfg = self.win.manager.config.fans
+        layout = cfg.setdefault("sensor_dashboard", self._dashboard_layout())
+        group_id = sensor_layout.merge_entries(layout, source_id, target_id)
+        if group_id != target_id:
+            self.win.toast("Componentes agrupados. Use o menu do cartão para separar.")
+            self._save_dashboard()
+
+    def _split_sensor_group(self, group_id: str) -> None:
+        cfg = self.win.manager.config.fans
+        layout = cfg.setdefault("sensor_dashboard", self._dashboard_layout())
+        members = sensor_layout.split_group(layout, group_id)
+        if members:
+            self.win.toast("Componentes separados.")
+            self._save_dashboard()
+
+    def _sensor_card_menu(self, entry_id: str, global_pos) -> None:
+        layout = self._dashboard_layout()
+        components = sensor_layout.components_for(layout, entry_id)
+        if not components:
+            return
+        menu = QMenu(self)
+        collapsed = bool(sensor_layout.entry_settings(layout, entry_id).get("collapsed", False))
+        menu.addAction("Expandir" if collapsed else "Minimizar", lambda: self._set_card_collapsed(entry_id, not collapsed))
+        colors = menu.addMenu("Cor personalizada")
+        for hardware in components:
+            title = component_display_name(self.win.manager.config.fans, hardware)
+            colors.addAction(title, lambda h=hardware: self._choose_component_color(h))
+            colors.addAction(f"Restaurar cor de {title}", lambda h=hardware: self._choose_component_color(h, reset=True))
+        width = menu.addMenu("Largura do cartão")
+        span = int(sensor_layout.entry_settings(layout, entry_id).get("span", 1))
+        for n, title in ((1, "1 coluna"), (2, "2 colunas"), (3, "3 colunas / largura total")):
+            action = width.addAction(title)
+            action.setCheckable(True)
+            action.setChecked(span == n)
+            action.triggered.connect(lambda _=False, n=n: self._set_card_span(entry_id, n))
+        menu.addSeparator()
+        move = menu.addMenu("Mover")
+        move.addAction("Para a esquerda / antes", lambda: self._move_sensor_entry(entry_id, -1))
+        move.addAction("Para a direita / depois", lambda: self._move_sensor_entry(entry_id, 1))
+        groups = layout.get("groups") or {}
+        if entry_id in groups:
+            menu.addSeparator()
+            menu.addAction("Separar componentes", lambda: self._split_sensor_group(entry_id))
+            targets = menu.addMenu("Adicionar outro cartão ao grupo")
+            for other in layout.get("order", []):
+                if other == entry_id:
+                    continue
+                names = " + ".join(component_display_name(self.win.manager.config.fans, h)
+                                   for h in sensor_layout.components_for(layout, other))
+                targets.addAction(names or other, lambda _=False, o=other: self._merge_sensor_entries(o, entry_id))
+        else:
+            others = menu.addMenu("Agrupar com...")
+            for other in layout.get("order", []):
+                if other == entry_id:
+                    continue
+                names = " + ".join(component_display_name(self.win.manager.config.fans, h)
+                                   for h in sensor_layout.components_for(layout, other))
+                others.addAction(names or other, lambda _=False, o=other: self._merge_sensor_entries(entry_id, o))
+        menu.exec(global_pos)
+
+    def _move_sensor_entry(self, entry_id: str, delta: int) -> None:
+        cfg = self.win.manager.config.fans
+        layout = cfg.setdefault("sensor_dashboard", self._dashboard_layout())
+        sensor_layout.move_entry(layout, entry_id, delta)
+        self._save_dashboard()
+
+    def _component_widget(self, hardware: str, display: str, items: list[tuple[str, str, str]],
+                          show_heading: bool = True) -> QWidget:
+        body = QWidget()
+        body.setObjectName("clear")
+        bl = QVBoxLayout(body)
+        bl.setContentsMargins(0, 0, 0, 0)
+        bl.setSpacing(8)
+        if show_heading:
+            head = QHBoxLayout()
+            head.addWidget(label("Componente", "field"))
+            component_editor = QLineEdit(display)
+            component_editor.setObjectName("inline")
+            component_editor.setAccessibleName(f"Nome do componente {hardware}")
+            component_editor.setToolTip(f"Nome compartilhado do componente {hardware} em todas as abas")
+            component_editor.editingFinished.connect(
+                lambda h=hardware, editor=component_editor: self._save_component_name(h, editor)
+            )
+            head.addWidget(component_editor, 1)
+            color_button = button("●", "icon", tip=f"Escolher cor de {display}")
+            color_button.setStyleSheet(f"color: {self._component_color(hardware)};")
+            color_button.clicked.connect(lambda _=False, h=hardware: self._choose_component_color(h))
+            head.addWidget(color_button)
+            bl.addLayout(head)
+        grid = QGridLayout()
+        grid.setSpacing(10)
+        for i, (sid, name, kind) in enumerate(items):
+            tile = SensorTile(self, sid, name, kind, hardware)
+            self.tiles.append(tile)
+            grid.addWidget(tile, i // 2, i % 2)
+        bl.addLayout(grid)
+        return body
+
     def _rebuild_sensors(self, snap, force: bool = False) -> None:
         groups = self._sensors(snap)
         signature = tuple(
@@ -655,34 +863,95 @@ class FansPage(QWidget):
         self._sensor_ids = signature
         clear_layout(self.sensor_grid)
         self.tiles = []
+        self.sensor_cards = {}
         cfg = self.win.manager.config.fans
-        for gi, (hardware, (display, items)) in enumerate(groups.items()):
-            box = QFrame()
-            box.setObjectName("zoneEditor")
-            bl = QVBoxLayout(box)
-            bl.setContentsMargins(16, 14, 16, 16)
-            bl.setSpacing(10)
-            head = QHBoxLayout()
-            title = label("Componente", "field")
-            head.addWidget(title)
-            component_editor = QLineEdit(display)
-            component_editor.setObjectName("inline")
-            component_editor.setAccessibleName(f"Nome do componente {hardware}")
-            component_editor.setToolTip(f"Nome compartilhado do componente {hardware} em todas as abas")
-            component_editor.editingFinished.connect(
-                lambda h=hardware, editor=component_editor: self._save_component_name(h, editor)
-            )
-            head.addWidget(component_editor, 1)
-            bl.addLayout(head)
-            grid = QGridLayout()
-            grid.setSpacing(10)
-            for i, (sid, name, kind) in enumerate(items):
-                tile = SensorTile(self, sid, name, kind)
-                self.tiles.append(tile)
-                grid.addWidget(tile, i // 2, i % 2)
-            bl.addLayout(grid)
-            bl.addStretch()
-            self.sensor_grid.addWidget(box, gi // 3, gi % 3, Qt.AlignTop)
+        layout = sensor_layout.normalize_layout(cfg.get("sensor_dashboard"), list(groups))
+        if cfg.get("sensor_dashboard") != layout:
+            cfg["sensor_dashboard"] = layout
+            self.win.manager.save()
+
+        row = col = 0
+        for entry_id in layout.get("order", []):
+            hardware_ids = [h for h in sensor_layout.components_for(layout, entry_id) if h in groups]
+            if not hardware_ids:
+                continue
+            prefs = sensor_layout.entry_settings(layout, entry_id)
+            span = max(1, min(3, int(prefs.get("span", 1))))
+            if col + span > 3:
+                row, col = row + 1, 0
+
+            card = SensorDashboardCard(self, entry_id)
+            self.sensor_cards[entry_id] = card
+            card_layout = QVBoxLayout(card)
+            card_layout.setContentsMargins(16, 14, 16, 16)
+            card_layout.setSpacing(10)
+            is_group = entry_id in (layout.get("groups") or {})
+            collapsed = bool(prefs.get("collapsed", False))
+
+            if is_group:
+                head = QHBoxLayout()
+                head.addWidget(label("Grupo", "field"))
+                group_name = QLineEdit(str(prefs.get("name") or "Grupo de sensores"))
+                group_name.setObjectName("inline")
+                group_name.setAccessibleName("Nome do grupo de sensores")
+                group_name.editingFinished.connect(
+                    lambda e=entry_id, editor=group_name: self._rename_sensor_group(e, editor)
+                )
+                head.addWidget(group_name, 1)
+                card_layout.addLayout(head)
+                content = QWidget()
+                content.setObjectName("clear")
+                inner = QVBoxLayout(content)
+                inner.setContentsMargins(0, 0, 0, 0)
+                inner.setSpacing(14)
+                for index, hardware in enumerate(hardware_ids):
+                    display, items = groups[hardware]
+                    if index:
+                        separator = QFrame()
+                        separator.setFrameShape(QFrame.HLine)
+                        separator.setObjectName("line")
+                        inner.addWidget(separator)
+                    inner.addWidget(self._component_widget(hardware, display, items, show_heading=True))
+                card_layout.addWidget(content)
+            else:
+                hardware = hardware_ids[0]
+                display, items = groups[hardware]
+                head = QHBoxLayout()
+                head.addWidget(label("Componente", "field"))
+                component_editor = QLineEdit(display)
+                component_editor.setObjectName("inline")
+                component_editor.setAccessibleName(f"Nome do componente {hardware}")
+                component_editor.setToolTip(f"Nome compartilhado do componente {hardware} em todas as abas")
+                component_editor.editingFinished.connect(
+                    lambda h=hardware, editor=component_editor: self._save_component_name(h, editor)
+                )
+                head.addWidget(component_editor, 1)
+                color_button = button("●", "icon", tip=f"Escolher cor de {display}")
+                color_button.setStyleSheet(f"color: {self._component_color(hardware)};")
+                color_button.clicked.connect(lambda _=False, h=hardware: self._choose_component_color(h))
+                head.addWidget(color_button)
+                card_layout.addLayout(head)
+                content = self._component_widget(hardware, display, items, show_heading=False)
+                card_layout.addWidget(content)
+
+            if collapsed:
+                if is_group:
+                    content.setVisible(False)
+                else:
+                    content.setVisible(False)
+            card_layout.addStretch()
+            self.sensor_grid.addWidget(card, row, col, 1, span, Qt.AlignTop)
+            col += span
+            if col >= 3:
+                row, col = row + 1, 0
+        for c in range(3):
+            self.sensor_grid.setColumnStretch(c, 1)
+
+    def _rename_sensor_group(self, group_id: str, editor: QLineEdit) -> None:
+        cfg = self.win.manager.config.fans
+        layout = cfg.get("sensor_dashboard") or self._dashboard_layout()
+        sensor_layout.set_group_name(layout, group_id, editor.text())
+        self.win.manager.save()
 
     # -- atualização ----------------------------------------------------------
     def _rebuild(self, force: bool = False) -> None:
