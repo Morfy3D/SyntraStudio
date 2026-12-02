@@ -1,0 +1,168 @@
+"""Página individual do display SuperFrame Isengard."""
+from __future__ import annotations
+
+import time
+
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QComboBox, QHBoxLayout, QVBoxLayout, QWidget
+
+from ..isengard import (
+    fan_rpm_options,
+    pump_rpm_options,
+    selected_values,
+    temperature_options,
+)
+from .pages import page_base, section
+from .widgets import button, label
+
+
+class IsengardPage(QWidget):
+    """Personaliza três fontes independentes, mantendo temperatura e RPM separados."""
+
+    def __init__(self, win) -> None:
+        super().__init__()
+        self.win = win
+        self._last_tick = 0.0
+
+        page, lay = page_base(
+            label("SuperFrame Isengard", "h1"),
+            "Display de monitoramento · fontes de temperatura e rotação",
+        )
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.addWidget(page)
+
+        conn, cl = section("Conexão USB")
+        self.connection = label("Procurando adaptador CH340…", "muted", wrap=True)
+        cl.addWidget(self.connection)
+        row = QHBoxLayout()
+        retry = button("Procurar novamente")
+        retry.clicked.connect(self._scan)
+        row.addWidget(retry)
+        row.addStretch()
+        cl.addLayout(row)
+        lay.addWidget(conn)
+
+        info, il = section(
+            "Indicadores do display",
+            "Cada campo aceita somente sensores da mesma categoria. A posição e a função dos indicadores físicos não mudam.",
+        )
+        self.temperature = self._sensor_row(il, "Temperatura", "Selecione um sensor térmico")
+        self.pump_rpm = self._sensor_row(il, "Velocidade da bomba", "Selecione um sensor RPM de bomba")
+        self.fan_rpm = self._sensor_row(il, "Velocidade das fans", "Selecione um sensor RPM de fan")
+        lay.addWidget(info)
+
+        preview, pl = section("Leituras selecionadas", "Valores atuais fornecidos pelo monitoramento do Syntra.")
+        self.temperature_value = label("— °C", "value")
+        self.pump_value = label("— RPM", "value")
+        self.fan_value = label("— RPM", "value")
+        self._preview_row(pl, "Temperatura", self.temperature_value)
+        self._preview_row(pl, "Bomba", self.pump_value)
+        self._preview_row(pl, "Fans", self.fan_value)
+        lay.addWidget(preview)
+
+        protocol, pr = section("Comunicação com o display")
+        self.protocol_note = label(
+            "O CH340 é identificado sem abrir a porta COM. O envio de dados permanece bloqueado nesta versão "
+            "até confirmar o protocolo, a escala dos campos e o checksum. Nenhum pacote experimental será enviado.",
+            "warn", wrap=True,
+        )
+        pr.addWidget(self.protocol_note)
+        lay.addWidget(protocol)
+        lay.addStretch()
+        self.refresh()
+
+    def _sensor_row(self, parent_layout, title: str, placeholder: str) -> QComboBox:
+        row = QHBoxLayout()
+        row.addWidget(label(title, "field"))
+        combo = QComboBox()
+        combo.setMinimumWidth(280)
+        combo.setAccessibleName(title)
+        combo.addItem(placeholder, "")
+        combo.currentIndexChanged.connect(lambda *_args, c=combo: self._save_selection(c))
+        row.addWidget(combo, 1)
+        parent_layout.addLayout(row)
+        return combo
+
+    @staticmethod
+    def _preview_row(parent_layout, title: str, value_widget) -> None:
+        row = QHBoxLayout()
+        row.addWidget(label(title, "field"))
+        row.addStretch()
+        row.addWidget(value_widget)
+        parent_layout.addLayout(row)
+
+    def _scan(self) -> None:
+        self.win.isengard.scan()
+        self.refresh()
+        self.win._update_isengard_nav()
+
+    def _save_selection(self, combo: QComboBox) -> None:
+        settings = self.win.manager.config.isengard
+        if combo is self.temperature:
+            key = "temperature_sensor"
+        elif combo is self.pump_rpm:
+            key = "pump_rpm_sensor"
+        else:
+            key = "fan_rpm_sensor"
+        settings[key] = str(combo.currentData() or "")
+        self.win.manager.save()
+        self._update_preview()
+
+    def _sync_combo(self, combo: QComboBox, options: list[tuple[str, str]], key: str, placeholder: str) -> None:
+        settings = self.win.manager.config.isengard
+        selected = str(settings.get(key) or "")
+        signature = (tuple(options), selected)
+        attr = f"_signature_{key}"
+        if getattr(self, attr, None) == signature:
+            return
+        setattr(self, attr, signature)
+        combo.blockSignals(True)
+        combo.clear()
+        combo.addItem(placeholder, "")
+        ids = {sensor_id for sensor_id, _name in options}
+        if selected and selected not in ids:
+            combo.addItem("Sensor salvo indisponível", selected)
+        for sensor_id, name in options:
+            combo.addItem(name, sensor_id)
+        index = combo.findData(selected)
+        combo.setCurrentIndex(index if index >= 0 else 0)
+        combo.blockSignals(False)
+
+    def _update_preview(self) -> None:
+        snap = self.win.fans.snapshot()
+        values = selected_values(snap, self.win.manager.config.isengard)
+        temp = values["temperature"]
+        pump = values["pump_rpm"]
+        fan = values["fan_rpm"]
+        self.temperature_value.setText("— °C" if temp is None else f"{temp:.1f} °C")
+        self.pump_value.setText("— RPM" if pump is None else f"{pump:.0f} RPM")
+        self.fan_value.setText("— RPM" if fan is None else f"{fan:.0f} RPM")
+
+    def refresh(self, source=None) -> None:
+        status = self.win.isengard.status()
+        if status.detected:
+            extra = (f" · {len(status.candidates)} adaptadores compatíveis" if len(status.candidates) > 1 else "")
+            self.connection.setText(
+                f"Adaptador USB-Serial CH340 detectado em {status.port} ({status.port_name}){extra}."
+            )
+        elif status.error:
+            self.connection.setText(f"Não foi possível consultar as portas seriais: {status.error}")
+        else:
+            self.connection.setText("Aguardando CH340 compatível (VID 1A86 · PID 7523).")
+
+        snap = self.win.fans.snapshot()
+        self._sync_combo(self.temperature, temperature_options(snap), "temperature_sensor",
+                         "Selecione um sensor de temperatura…")
+        self._sync_combo(self.pump_rpm, pump_rpm_options(snap), "pump_rpm_sensor",
+                         "Nenhum sensor de bomba identificado")
+        self._sync_combo(self.fan_rpm, fan_rpm_options(snap), "fan_rpm_sensor",
+                         "Nenhum sensor de fan identificado")
+        self._update_preview()
+
+    def tick(self) -> None:
+        now = time.monotonic()
+        if now - self._last_tick < 1.0:
+            return
+        self._last_tick = now
+        self.refresh()

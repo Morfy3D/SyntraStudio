@@ -1,0 +1,220 @@
+"""Detecção e mapeamento de sensores para o display SuperFrame Isengard.
+
+O display é tratado como um periférico de telemetria independente, não como
+um dispositivo RGB do OpenRGB. A identificação USB usa o CH340 observado no
+computador do usuário (QinHeng VID:PID 1A86:7523).
+
+IMPORTANTE: o protocolo de escrita ainda não foi confirmado. Esta versão
+detecta o adaptador e prepara as fontes de dados, mas nunca abre a COM nem
+envia bytes ao equipamento.
+"""
+from __future__ import annotations
+
+import logging
+import sys
+import threading
+from dataclasses import dataclass
+
+from .fans import FanService, RpmSensor, Snapshot
+
+log = logging.getLogger(__name__)
+
+USB_VID = 0x1A86
+USB_PID = 0x7523
+DISPLAY_NAME = "SuperFrame Isengard"
+PROTOCOL_VERIFIED = False
+
+
+class ProtocolNotVerifiedError(RuntimeError):
+    """A escrita no display está bloqueada enquanto o protocolo não for validado."""
+
+
+@dataclass(frozen=True)
+class PortCandidate:
+    device: str
+    name: str
+    vid: int | None
+    pid: int | None
+    hwid: str = ""
+
+
+@dataclass(frozen=True)
+class IsengardStatus:
+    detected: bool = False
+    port: str = ""
+    port_name: str = ""
+    candidates: tuple[PortCandidate, ...] = ()
+    error: str = ""
+    protocol_ready: bool = PROTOCOL_VERIFIED
+
+
+def enumerate_serial_ports() -> list[PortCandidate]:
+    """Lista portas seriais USB no Windows sem abrir nenhuma delas."""
+    if sys.platform != "win32":
+        return []
+    from serial.tools import list_ports
+
+    return [
+        PortCandidate(
+            device=str(port.device),
+            name=str(port.description or port.device),
+            vid=port.vid,
+            pid=port.pid,
+            hwid=str(port.hwid or ""),
+        )
+        for port in list_ports.comports()
+    ]
+
+
+def _matches_any(text: str, terms: tuple[str, ...]) -> bool:
+    value = text.casefold()
+    return any(term in value for term in terms)
+
+
+def temperature_options(snapshot: Snapshot) -> list[tuple[str, str]]:
+    """Retorna exclusivamente sensores térmicos."""
+    return [
+        (sensor.id, f"{sensor.name} · {sensor.hardware}")
+        for sensor in snapshot.temps
+    ]
+
+
+def pump_rpm_options(snapshot: Snapshot) -> list[tuple[str, str]]:
+    """Retorna somente sensores identificados como bomba/AIO pump."""
+    terms = ("pump", "bomba", "water pump", "aio pump")
+    out = []
+    for sensor in snapshot.rpm_sensors:
+        name = f"{sensor.name} {sensor.hardware}"
+        if _matches_any(name, terms):
+            out.append((sensor.id, f"{sensor.name} · {sensor.hardware}"))
+    return out
+
+
+def fan_rpm_options(snapshot: Snapshot) -> list[tuple[str, str]]:
+    """Retorna sensores de fans e exclui explicitamente sensores de bomba."""
+    pump_terms = ("pump", "bomba", "water pump", "aio pump")
+    fan_terms = ("fan", "ventoinha", "radiator")
+    out = []
+    for sensor in snapshot.rpm_sensors:
+        name = f"{sensor.name} {sensor.hardware}"
+        if _matches_any(name, pump_terms):
+            continue
+        if _matches_any(name, fan_terms):
+            out.append((sensor.id, f"{sensor.name} · {sensor.hardware}"))
+    return out
+
+
+def selected_values(snapshot: Snapshot, settings: dict) -> dict[str, float | None]:
+    """Resolve as três fontes salvas sem misturar unidades ou categorias."""
+    temp_id = str(settings.get("temperature_sensor") or "")
+    pump_id = str(settings.get("pump_rpm_sensor") or "")
+    fan_id = str(settings.get("fan_rpm_sensor") or "")
+
+    temps = {sensor.id: sensor.value for sensor in snapshot.temps}
+    rpms = {sensor.id: sensor.rpm for sensor in snapshot.rpm_sensors}
+    return {
+        "temperature": temps.get(temp_id),
+        "pump_rpm": rpms.get(pump_id) if any(k == pump_id for k, _ in pump_rpm_options(snapshot)) else None,
+        "fan_rpm": rpms.get(fan_id) if any(k == fan_id for k, _ in fan_rpm_options(snapshot)) else None,
+    }
+
+
+class IsengardService:
+    """Detecta o adaptador CH340 e fornece estado para a página individual.
+
+    O serviço não toma posse da COM. Isso evita disputar a porta com o programa
+    original e impede que um protocolo ainda não confirmado envie comandos.
+    """
+
+    def __init__(self, fan_service: FanService, config, port_provider=None, interval: float = 2.0) -> None:
+        self.fan_service = fan_service
+        self.config = config
+        self._port_provider = port_provider or enumerate_serial_ports
+        self.interval = max(0.5, float(interval))
+        self._lock = threading.Lock()
+        self._status = IsengardStatus()
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    @staticmethod
+    def _normalize_port(port) -> PortCandidate:
+        if isinstance(port, PortCandidate):
+            return port
+        return PortCandidate(
+            device=str(getattr(port, "device", "")),
+            name=str(getattr(port, "name", None) or getattr(port, "description", None) or
+                     getattr(port, "device", "Porta serial")),
+            vid=getattr(port, "vid", None),
+            pid=getattr(port, "pid", None),
+            hwid=str(getattr(port, "hwid", "") or ""),
+        )
+
+    def status(self) -> IsengardStatus:
+        with self._lock:
+            return self._status
+
+    def scan(self) -> IsengardStatus:
+        """Atualiza a identificação por VID/PID; não abre a porta serial."""
+        try:
+            ports = [self._normalize_port(p) for p in self._port_provider()]
+            candidates = tuple(sorted(
+                (p for p in ports if p.vid == USB_VID and p.pid == USB_PID),
+                key=lambda p: p.device.casefold(),
+            ))
+            saved_port = str((getattr(self.config, "isengard", {}) or {}).get("port") or "")
+            chosen = next((p for p in candidates if p.device == saved_port), None)
+            if chosen is None and candidates:
+                chosen = candidates[0]
+            status = IsengardStatus(
+                detected=chosen is not None,
+                port=chosen.device if chosen else "",
+                port_name=chosen.name if chosen else "",
+                candidates=candidates,
+            )
+        except Exception as exc:
+            log.warning("Isengard: falha ao procurar CH340: %s", exc)
+            status = IsengardStatus(error=str(exc))
+        with self._lock:
+            previous = self._status
+            self._status = status
+        if (previous.detected, previous.port) != (status.detected, status.port):
+            if status.detected:
+                log.info("Isengard: adaptador USB-serial compatível detectado em %s (%s)",
+                         status.port, status.port_name)
+            else:
+                log.info("Isengard: adaptador USB-serial não encontrado")
+        return status
+
+    def select_port(self, device: str) -> None:
+        """Persiste a porta escolhida quando houver mais de um CH340 conectado."""
+        status = self.status()
+        if device and device not in {p.device for p in status.candidates}:
+            raise ValueError("a porta selecionada não corresponde a um CH340 detectado")
+        self.config.isengard["port"] = device
+        self.scan()
+
+    def start(self) -> None:
+        if self._thread and self._thread.is_alive():
+            return
+        self._stop.clear()
+        self.scan()
+        self._thread = threading.Thread(target=self._run, name="syntra-isengard-detect", daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        if self._thread and self._thread.is_alive():
+            self._thread.join(timeout=3.0)
+
+    def _run(self) -> None:
+        while not self._stop.wait(self.interval):
+            self.scan()
+
+    def snapshot(self) -> Snapshot:
+        return self.fan_service.snapshot()
+
+    def write_display_update(self, _values: dict) -> None:
+        """Bloqueio explícito até a captura confirmar enquadramento, escala e checksum."""
+        raise ProtocolNotVerifiedError(
+            "A escrita no Isengard está bloqueada: o protocolo serial ainda não foi validado."
+        )

@@ -31,7 +31,7 @@ O OpenRGB não precisa estar instalado, aberto ou executando como servidor separ
 
 O foco de distribuição e suporte do projeto é **Windows 10 e Windows 11 (64 bits)**. A presença de caminhos internos para outros sistemas não significa que exista um fluxo oficial de build, instalação ou suporte para eles.
 
-> **Versão do código:** `0.7.0` (`syntra_studio/__init__.py`). O campo de versão do pacote em `pyproject.toml` ainda informa `0.1.0`; para a versão distribuída, o build usa a versão do módulo principal.
+> **Versão do código:** `0.7.1` (`syntra_studio/__init__.py` e `pyproject.toml`).
 
 ## Funcionalidades
 
@@ -137,6 +137,15 @@ O monitoramento e o controle térmico são implementados por integração com **
 
 A disponibilidade depende da placa-mãe, GPU, firmware, drivers e permissões do Windows. Alguns controladores exigem execução como administrador e o driver **PawnIO**. Nem todo sensor detectado oferece um controle de ventoinha gravável.
 
+### Display SuperFrame Isengard
+
+A integração Isengard é independente dos dispositivos RGB e aparece como um dispositivo próprio na navegação quando o adaptador USB-Serial CH340 esperado é detectado (`VID_1A86`, `PID_7523`).
+
+- Página individual com seleção separada de temperatura, RPM da bomba e RPM das fans.
+- O campo de temperatura aceita apenas sensores térmicos; bomba e fans usam listas separadas de sensores RPM.
+- Reaproveita o snapshot do `FanService`; não inicia uma segunda instância do LibreHardwareMonitor.
+- Não acessa OpenRGB, iCUE ou a Commander Core XT.
+- **Limitação da versão 0.7.1:** a detecção e a seleção das fontes estão implementadas, mas a escrita serial permanece bloqueada até validar protocolo, escala dos campos e checksum. Nenhum pacote experimental é enviado.
 ### Perfis e experiência de uso
 
 - Criação, aplicação, duplicação, renomeação e exclusão de perfis.
@@ -330,6 +339,7 @@ SyntraStudio/
 | USB HID | Comunicação direta com o Redragon Ucal Pro |
 | Corsair iCUE SDK v4 | Integração com dispositivos Corsair |
 | LibreHardwareMonitor | Sensores e controle de ventoinhas |
+| pyserial | Detecção de portas seriais USB (sem abrir a COM do Isengard) |
 | pythonnet | Interoperação com a biblioteca .NET |
 | PyInstaller | Empacotamento do aplicativo |
 | Inno Setup 6 | Instalador Windows |

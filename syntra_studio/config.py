@@ -57,6 +57,8 @@ class Config:
     global_settings: DeviceSettings = field(default_factory=DeviceSettings)
     # Fans: {"failsafe_temp": 85, "controls": {id do controle: {"mode", "fixed", "curve", "source", "name", "floor"}}}
     fans: dict = field(default_factory=dict)
+    # Fontes selecionadas para os indicadores físicos do display Isengard.
+    isengard: dict = field(default_factory=dict)
     # Canvas: {"source": "wave|plasma|spin|ripple|media|screen|game", "media": arquivo, "layout": {dispositivo: {zona: retângulo}}}
     canvas: dict = field(default_factory=dict)
     # Jogos: {"enabled": {id do jogo: bool}, "profiles": {id do jogo: id do perfil}}
@@ -89,6 +91,7 @@ class Config:
             devices={k: ds(v) for k, v in raw.get("devices", {}).items()},
             global_settings=ds(raw.get("global_settings", {})),
             fans=raw.get("fans") if isinstance(raw.get("fans"), dict) else {},
+            isengard=raw.get("isengard") if isinstance(raw.get("isengard"), dict) else {},
             canvas=raw.get("canvas") if isinstance(raw.get("canvas"), dict) else {},
             games=raw.get("games") if isinstance(raw.get("games"), dict) else {},
             icue_enabled=bool(raw.get("icue_enabled", False)),

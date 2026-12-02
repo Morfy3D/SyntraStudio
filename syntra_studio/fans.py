@@ -60,6 +60,15 @@ class FanChannel:
 
 
 @dataclass
+class RpmSensor:
+    """Leitura de RPM, sem pressupor que exista um canal de controle gravável."""
+    id: str
+    name: str
+    hardware: str
+    rpm: float | None
+
+
+@dataclass
 class Snapshot:
     available: bool = False
     error: str = ""
@@ -68,6 +77,8 @@ class Snapshot:
     temps: list[Temp] = field(default_factory=list)
     failsafe: bool = False
     targets: dict[str, float] = field(default_factory=dict)
+    # Todos os sensores de rotação, inclusive os somente-leitura.
+    rpm_sensors: list[RpmSensor] = field(default_factory=list)
 
 
 # ===================================================== lógica (testável)
@@ -182,6 +193,7 @@ class LhmBackend:
         self.computer.IsCpuEnabled = True
         self.computer.Open()
         self._controls = {}
+        self.rpm_sensors: list[RpmSensor] = []
 
     @staticmethod
     def _items(coll) -> list:
@@ -205,6 +217,7 @@ class LhmBackend:
     def read(self) -> tuple[list[FanChannel], list[Temp]]:
         st = self.SensorType
         fans, temps, rpm = [], [], {}
+        rpm_sensors: list[RpmSensor] = []
         controls = []
         for hw in self._all():
             for s in hw.Sensors:
@@ -214,6 +227,7 @@ class LhmBackend:
                     temps.append(Temp(sid, str(s.Name), str(hw.Name), val))
                 elif s.SensorType == st.Fan:
                     rpm[sid] = val
+                    rpm_sensors.append(RpmSensor(sid, str(s.Name), str(hw.Name), val))
                 elif s.SensorType == st.Control and s.Control is not None:
                     controls.append((s, hw, val))
         self._controls = {}
@@ -222,6 +236,7 @@ class LhmBackend:
             self._controls[sid] = s.Control
             fans.append(FanChannel(sid, str(s.Name), str(hw.Name), rpm.get(sid.replace("/control/", "/fan/")), val,
                                    float(s.Control.MinSoftwareValue), float(s.Control.MaxSoftwareValue)))
+        self.rpm_sensors = rpm_sensors
         return fans, temps
 
     def set_percent(self, control_id: str, value: float) -> None:
@@ -303,6 +318,17 @@ class FanService:
                 dt, last = now - last, now
                 try:
                     fans, temps = backend.read()
+                    rpm_sensors = list(getattr(backend, "rpm_sensors", ()) or ())
+                    known_rpm_ids = {sensor.id for sensor in rpm_sensors}
+                    # Algumas versões do LHM expõem RPM diretamente e outras também o associam
+                    # ao canal /control/. Une as fontes para não perder bomba/fan nem duplicar leituras.
+                    for fan in fans:
+                        if fan.rpm is None:
+                            continue
+                        sensor_id = fan.id.replace("/control/", "/fan/")
+                        if sensor_id not in known_rpm_ids:
+                            rpm_sensors.append(RpmSensor(sensor_id, fan.name, fan.hardware, fan.rpm))
+                            known_rpm_ids.add(sensor_id)
                     misses = 0
                 except Exception as exc:  # leitura falhou uma vez: tenta de novo em vez de derrubar o controle
                     misses += 1
@@ -338,8 +364,11 @@ class FanService:
                 if failsafe:
                     log.warning("fans: modo de segurança (temperatura alta ou sensor sem leitura)")
                 with self._lock:
-                    self._snap = Snapshot(True, "", admin, fans, temps, failsafe,
-                                          {k: v for k, v in targets.items() if v is not None})
+                    self._snap = Snapshot(
+                        available=True, admin=admin, fans=fans, temps=temps, failsafe=failsafe,
+                        targets={k: v for k, v in targets.items() if v is not None},
+                        rpm_sensors=rpm_sensors,
+                    )
                 self._stop.wait(self.interval)
         except Exception as exc:
             log.exception("laço das fans falhou: %s", exc)

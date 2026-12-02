@@ -1,3 +1,3 @@
-﻿"""Syntra Studio â€” controle de RGB e fans (tudo pelo nÃºcleo do OpenRGB embutido)."""
+"""Syntra Studio — controle de RGB, ventoinhas e periféricos."""
 
-__version__ = "0.7.0"
+__version__ = "0.7.1"
