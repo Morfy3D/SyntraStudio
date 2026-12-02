@@ -41,7 +41,8 @@ def to_tags(rows: list[tuple], cfg: dict) -> str:
             else:
                 txt += " "
         parts.append(txt.rstrip())
-    return f"<S={size}>" + sep.join(parts) + "<S>"
+    # a fonte do RivaTuner não tem o travessão: sem leitura vira "-"
+    return (f"<S={size}>" + sep.join(parts) + "<S>").replace("—", "-")
 
 
 RTSS_PATHS = (r"C:\Program Files (x86)\RivaTuner Statistics Server\RTSS.exe",
@@ -71,10 +72,59 @@ def installed() -> bool:
     return exe_path() is not None
 
 
+def _set_ini(path, section: str, key: str, value: str, transform=None) -> bool:
+    """Troca uma chave de um .ini do RivaTuner sem mexer no resto (formato dele: sem espaços)."""
+    try:
+        lines = path.read_text(encoding="latin-1").splitlines()
+    except OSError:
+        return False
+    out, sec, done = [], "", False
+    for ln in lines:
+        if ln.startswith("[") and ln.endswith("]"):
+            if sec == section and not done:
+                out.append(f"{key}={value}")
+                done = True
+            sec = ln[1:-1]
+        elif sec == section and ln.split("=", 1)[0] == key:
+            old = ln.split("=", 1)[1]
+            new = transform(old) if transform else value
+            done = True
+            if new == old:
+                return False
+            ln = f"{key}={new}"
+        out.append(ln)
+    if not done:
+        if sec != section:
+            out.append(f"[{section}]")
+        out.append(f"{key}={value}")
+    path.write_text("\r\n".join(out) + "\r\n", encoding="latin-1")
+    return True
+
+
+def configure() -> None:
+    """Deixa o RivaTuner pronto para o overlay em qualquer PC: mostrar o OSD ligado, suporte a OSD e captura dos
+    jogos ligados. Só com ele fechado (ele regrava os arquivos ao sair)."""
+    p = exe_path()
+    if p is None or running():
+        return
+    prof = p.parent / "Profiles"
+    try:
+        changed = _set_ini(prof / "Global", "OSD", "EnableOSD", "1")
+        changed |= _set_ini(prof / "Global", "Hooking", "EnableHooking", "1")
+        # [Shared] Flags, bit 0 = "Show On-Screen Display"
+        changed |= _set_ini(prof / "Config", "Shared", "Flags", "00000001",
+                            lambda v: f"{(int(v or '0', 16) | 1):08X}")
+        if changed:
+            log.info("RivaTuner configurado pelo Syntra (OSD ligado)")
+    except (OSError, ValueError) as exc:
+        log.warning("não consegui configurar o RivaTuner: %s", exc)
+
+
 def launch() -> bool:
     """Abre o RivaTuner (o Syntra já é administrador, que é o que ele pede)."""
     import subprocess
 
+    configure()
     p = exe_path()
     if p is None:
         return False
@@ -203,6 +253,17 @@ class RtssOsd:
             frame.value = (frame.value + 1) & 0xFFFFFFFF
             self.active, self.error = True, ""
             return True
+        finally:
+            self._close(h, addr)
+
+    def hooked_pids(self) -> set[int]:
+        """Processos em que o RivaTuner está desenhando agora (lista de apps da memória dele)."""
+        h, addr = self._open()
+        if addr is None:
+            return set()
+        try:
+            size, off, n = self._u32(addr, 8), self._u32(addr, 12), self._u32(addr, 16)
+            return {p for p in (ctypes.c_uint32.from_address(addr + off + i * size).value for i in range(n)) if p}
         finally:
             self._close(h, addr)
 

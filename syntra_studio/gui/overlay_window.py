@@ -241,6 +241,10 @@ class OverlayController:
     def start(self) -> None:
         if not self.fps.running and not self.fps.start():
             log.info("overlay sem FPS: %s", self.fps.error)
+        # abre o RivaTuner já ao ligar (ou ao abrir o app): ele só entra nos jogos abertos depois dele
+        if self.cfg.get("use_rtss", True) and rtss.installed() and not rtss.running():
+            self._rtss_launch = time.monotonic()
+            rtss.launch()
         self.timer.start(max(100, int(self.cfg.get("interval", 250))))
         self.refresh()
 
@@ -287,7 +291,9 @@ class OverlayController:
         game = self.in_game()
         # com jogo na frente, o RivaTuner desenha dentro dele; fora de jogo (com "só nos jogos" desligado) a janela
         # própria aparece, porque o RivaTuner só mostra em programas 3D
-        if self._rtss_available() and (game or self.cfg.get("only_games", True)):
+        # o RivaTuner nem sempre entra no jogo (ex.: aberto depois dele, anti-cheat): aí usa a janela própria
+        rtss_in_game = not game or foreground_pid() in self.rtss.hooked_pids()
+        if self._rtss_available() and rtss_in_game and (game or self.cfg.get("only_games", True)):
             self.window.hide()
             self.via_rtss = self.rtss.update(rtss.to_tags(rows, self.cfg))
             if self.via_rtss:

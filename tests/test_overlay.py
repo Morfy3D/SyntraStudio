@@ -184,3 +184,18 @@ def test_overlay_design_survives_restart(tmp_path):
     c.save(tmp_path / "c.json")
     back = Config.load(tmp_path / "c.json").overlay
     assert back["font"] == "Bahnschrift" and back["position"] == "br" and back["colors"]["fps"] == "#123456"
+
+
+def test_rtss_is_configured_to_show_osd(tmp_path, monkeypatch):
+    from syntra_studio import rtss
+
+    prof = tmp_path / "Profiles"
+    prof.mkdir()
+    (prof / "Global").write_text("[OSD]\r\nEnableOSD=0\r\n[Hooking]\r\nEnableHooking=0\r\n", encoding="latin-1")
+    (prof / "Config").write_text("[Settings]\r\nFirstRun=0\r\n[Shared]\r\nFlags=00000000\r\n", encoding="latin-1")
+    monkeypatch.setattr(rtss, "exe_path", lambda: tmp_path / "RTSS.exe")
+    monkeypatch.setattr(rtss, "running", lambda: False)
+    rtss.configure()
+    g = (prof / "Global").read_text(encoding="latin-1")
+    c = (prof / "Config").read_text(encoding="latin-1")
+    assert "EnableOSD=1" in g and "EnableHooking=1" in g and "Flags=00000001" in c and "FirstRun=0" in c
