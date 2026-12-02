@@ -76,6 +76,8 @@ A lista de modos disponíveis também depende das capacidades reportadas pelo fi
 - Controle global e individual de LEDs usando relatórios HID baseados em templates capturados.
 - Layout visual do teclado para calibrar a associação entre teclas e slots físicos.
 - O mapa calibrado é salvo localmente.
+- A iluminação é editada em rascunho e só é enviada ao controlador ao clicar em **Gravar na memória do teclado**. Não há gravação automática ao abrir o programa, alterar controles ou atualizar a prévia.
+- O comando de gravação grava uma imagem estática na memória do controlador; efeitos animados são convertidos em uma imagem. Para animações, use os efeitos internos do teclado.
 
 > A integração Ucal Pro é específica para o protocolo/layout implementado no código. Não representa suporte genérico a todos os teclados Redragon.
 
@@ -127,6 +129,7 @@ A integração Razer Chroma usa uma interface local compatível com o protocolo 
 O monitoramento e o controle térmico são implementados por integração com **LibreHardwareMonitor**, carregada via pythonnet.
 
 - Leitura de temperaturas e rotações (RPM) expostas pelo hardware, incluindo módulos DIMM com sensor térmico acessível via SPD.
+- Painel de sensores personalizável: arraste cartões para agrupar componentes, separe grupos, minimize cartões, ajuste a largura e escolha uma cor independente por componente. O layout fica salvo localmente.
 - Controle por velocidade fixa ou curva de temperatura.
 - Perfis predefinidos: silencioso, equilibrado, desempenho e máximo.
 - Curvas personalizadas e seleção da fonte de temperatura.
