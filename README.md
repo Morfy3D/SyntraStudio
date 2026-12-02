@@ -31,7 +31,7 @@ O OpenRGB não precisa estar instalado, aberto ou executando como servidor separ
 
 O foco de distribuição e suporte do projeto é **Windows 10 e Windows 11 (64 bits)**. A presença de caminhos internos para outros sistemas não significa que exista um fluxo oficial de build, instalação ou suporte para eles.
 
-> **Versão do código:** `0.8.4` (`syntra_studio/__init__.py` e `pyproject.toml`).
+> **Versão do código:** `0.8.5` (`syntra_studio/__init__.py` e `pyproject.toml`).
 
 ## Funcionalidades
 
@@ -158,7 +158,7 @@ A integração Isengard é independente dos dispositivos RGB e aparece como um d
 
 A integração ROUND5 é uma página nativa em PySide6 para o LCD do water cooler. Ela só aparece na navegação depois que o Syntra encontra o controlador serial USB e confirma o modelo exato pela resposta de identificação do próprio display (`TXW818-ST7701S-4.0inch`).
 
-- Identificação serial pelo VID/PID `33C3:7788` ou `33C3:7791`, seguida da consulta de identidade do painel (comando `0x06`). Um adaptador USB genérico ou outro LCD com o mesmo VID/PID não é suficiente para habilitar a página.
+- Identificação serial pela família VID/PID `33C3:7788` e `33C3:7791–7810`, seguida da consulta de identidade do painel (comando `0x06`). Um adaptador USB genérico ou outro LCD com o mesmo VID/PID não é suficiente para habilitar a página.
 - Comunicação serial 2.000.000 baud, 8N1, usando o enquadramento binário e checksum do R5ync.
 - Biblioteca local de imagens, GIFs e vídeos; os arquivos importados são copiados para a pasta de configuração do Syntra.
 - Prévia, rotação, brilho do display e envio em tempo real de quadros JPEG, limitados pela resolução, firmware e perfil identificados no controlador.

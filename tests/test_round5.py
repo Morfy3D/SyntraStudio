@@ -59,6 +59,26 @@ def test_detects_only_known_round5_serial_vid_pid_pairs():
     assert not candidate_matches(SerialCandidate("COM6", "other", 0x1234, 0x7788))
     assert not candidate_matches(SerialCandidate("COM7", "other", USB_VID, 0x9999))
 
+@pytest.mark.parametrize("pid", [0x7791, 0x7792, 0x77A0, 0x7800, 0x7810])
+def test_detects_all_documented_hongtai_oem_pid_range(pid):
+    assert candidate_matches(SerialCandidate("COM10", "HONGTAI MONITOR", USB_VID, pid))
+
+
+def test_detects_hongtai_when_windows_only_exposes_the_hwid_string():
+    candidate = SerialCandidate("COM11", "HONGTAI MONITOR", None, None,
+                                "USB VID:PID=33C3:7792 SER=ABCD")
+    assert candidate_matches(candidate)
+
+    candidate = SerialCandidate("COM12", "HONGTAI MONITOR", None, None,
+                                "USB\\\\VID_33C3&PID_7810\\\\ABCD")
+    assert candidate_matches(candidate)
+
+
+def test_rejects_other_vendor_and_pids_outside_hongtai_range():
+    assert not candidate_matches(SerialCandidate("COM13", "other", 0x1234, 0x7792))
+    assert not candidate_matches(SerialCandidate("COM14", "other", USB_VID, 0x7790))
+    assert not candidate_matches(SerialCandidate("COM15", "other", USB_VID, 0x7811))
+
 
 def test_known_four_inch_panel_uses_conservative_r5ync_frame_profile():
     assert device_profile({"model": SUPPORTED_MODEL, "version": "3.1"}) == (30, 25)

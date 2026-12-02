@@ -963,6 +963,8 @@ class SettingsPage(QWidget):
                         "O Syntra Studio reconhece seus dispositivos sozinho: não é preciso instalar nenhum outro programa.")
         self.status = label("", None)
         sl.addWidget(self.status)
+        self.round5_usb_status = label("", "small", wrap=True)
+        sl.addWidget(self.round5_usb_status)
         row = QHBoxLayout()
         self.rescan = button("Procurar dispositivos")
         self.rescan.clicked.connect(lambda: win.scan(rescan=True))
@@ -1075,6 +1077,15 @@ class SettingsPage(QWidget):
         self.upd_notes.setVisible(bool(self.upd_notes.text()))
         _kind, text = self.win.openrgb_state()
         self.status.setText(text)
+        round5 = self.win.round5.status()
+        if round5.detected:
+            self.round5_usb_status.setText(
+                f"ROUND5: identificado em {round5.port} · {round5.model} · "
+                f"{round5.width}×{round5.height} · firmware {round5.firmware}"
+            )
+        else:
+            detail = f" · {round5.error}" if round5.error else ""
+            self.round5_usb_status.setText(f"ROUND5: {round5.state}{detail}")
         self.rescan.setEnabled(not self.win.scanning)
         self.rescan.setText("Procurando…" if self.win.scanning else "Procurar dispositivos")
         if not self.icue_state.text().startswith(("Baixando", "Não foi")):

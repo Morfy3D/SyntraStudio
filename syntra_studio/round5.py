@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import logging
 import math
+import re
 import sys
 import threading
 import time
@@ -17,7 +18,10 @@ from typing import Callable
 log = logging.getLogger(__name__)
 
 USB_VID = 0x33C3
-USB_PIDS = frozenset({0x7788, 0x7791})
+# VID/PID OEM da família Hongtai: referência 7788 e SKUs 7791..7810.
+# A identidade do modelo ainda é validada pelo comando 0x06 antes de anunciar ROUND5.
+USB_PIDS = frozenset({0x7788, *range(0x7791, 0x7811)})
+PIPELINE_RESET = bytes.fromhex("FF D9 FF D9 00 00 00 00")
 SUPPORTED_MODEL = "TXW818-ST7701S-4.0inch"
 SERIAL_BAUDRATE = 2_000_000
 SERIAL_TIMEOUT = 0.05
@@ -88,11 +92,23 @@ def is_supported_device(info: dict) -> bool:
 
 
 def candidate_matches(candidate) -> bool:
+    """Aceita a família USB OEM Hongtai, inclusive HWIDs do Windows sem vid/pid separados."""
     try:
-        vid = int(getattr(candidate, "vid", None))
-        pid = int(getattr(candidate, "pid", None))
+        vid = getattr(candidate, "vid", None)
+        pid = getattr(candidate, "pid", None)
+        vid = int(vid) if vid is not None else None
+        pid = int(pid) if pid is not None else None
     except (TypeError, ValueError):
-        return False
+        vid = pid = None
+
+    if vid is None or pid is None:
+        hwid = str(getattr(candidate, "hwid", "") or "")
+        match = re.search(r"VID:PID=([0-9A-F]{4}):([0-9A-F]{4})", hwid, re.IGNORECASE)
+        if not match:
+            match = re.search(r"VID_([0-9A-F]{4})&PID_([0-9A-F]{4})", hwid, re.IGNORECASE)
+        if match:
+            vid, pid = (int(value, 16) for value in match.groups())
+
     return vid == USB_VID and pid in USB_PIDS
 
 
@@ -390,25 +406,32 @@ class Round5Service:
         except Exception as exc:
             self._set_status(Round5Status(state="Falha ao consultar portas seriais.", error=str(exc)))
             return
+        port_summary = ", ".join(
+            f"{item.device} ({item.name}, {item.vid!s}:{item.pid!s}, {item.hwid})"
+            for item in ports
+        ) or "nenhuma porta serial COM/USB foi enumerada"
+        log.info("ROUND5: portas seriais enumeradas: %s", port_summary)
         candidates = [item for item in ports if candidate_matches(item)]
+        failures: list[str] = []
         for candidate in candidates:
             if self._stop.is_set():
                 return
             try:
                 self._transport.open(candidate.device)
-                # Mesmo ritual usado pelo R5ync: limpa buffers de imagem pendentes antes
-                # da consulta de identidade, sem enviar comandos de atualização/firmware.
-                self._transport.send_raw(bytes((0xFF, 0xD9, 0xFF, 0xD9)))
+                # Handshake do R5ync/Hongtai: aguarda a CDC estabilizar, envia
+                # o reset de pipeline em UMA escrita e aguarda antes do comando 0x06.
                 time.sleep(0.2)
-                self._transport.send_raw(bytes((0x00, 0x00, 0x00, 0x00)))
+                self._transport.send_raw(PIPELINE_RESET)
+                time.sleep(0.2)
                 response = self._transport.command(CMD_GET_DEVICE_INFO)
                 if int(response.get("status", 200)) != 200:
                     raise OSError("O controlador recusou a consulta de identificação.")
                 info = response.get("data") if isinstance(response.get("data"), dict) else response
                 if not is_supported_device(info):
+                    model = str(info.get("model") or "desconhecido")
+                    failures.append(f"{candidate.device}: modelo identificado como {model}")
                     self._transport.close()
-                    log.info("ROUND5: dispositivo serial %s ignorado (modelo %s).",
-                             candidate.device, info.get("model", "desconhecido"))
+                    log.info("ROUND5: dispositivo serial %s ignorado (modelo %s).", candidate.device, model)
                     continue
                 width = int(info.get("width") or 0)
                 height = int(info.get("height") or 0)
@@ -434,13 +457,22 @@ class Round5Service:
                 self._wake.set()
                 return
             except Exception as exc:
+                failures.append(f"{candidate.device}: {exc}")
                 self._transport.close()
-                log.debug("ROUND5: %s não confirmou identidade: %s", candidate.device, exc)
+                log.warning("ROUND5: %s não confirmou identidade: %s", candidate.device, exc)
         self._live_started = False
         self._transport.close()
+        if not candidates:
+            detail = (
+                "Nenhuma porta COM da família Hongtai (VID 33C3, PID 7788 ou 7791–7810). "
+                f"Portas seriais vistas: {port_summary}"
+            )
+        else:
+            detail = "Controlador USB encontrado, mas a identificação do painel falhou: " + "; ".join(failures)
+        log.info("ROUND5: %s", detail)
         self._set_status(Round5Status(
             state="Aguardando LCD ROUND5 compatível (identificação ainda não confirmada).",
-            error="; ".join(c.device for c in candidates) if candidates else "",
+            error=detail,
         ))
 
     def _disconnect(self, message: str = "LCD desconectado.") -> None:
