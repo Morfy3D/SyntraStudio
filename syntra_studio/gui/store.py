@@ -291,9 +291,16 @@ class ProfileStore:
         report = ApplyReport()
         cfg.sync_all = profile.sync_all
         cfg.global_settings = _settings_from(profile.global_settings)
-        if profile.fans:  # no lugar: o serviço das fans lê config.fans a cada segundo
+        if profile.fans:  # o serviço das fans lê config.fans a cada segundo
+            # Preferências da interface do painel de sensores não pertencem a perfis de iluminação.
+            persistent = {
+                key: copy.deepcopy(cfg.fans[key])
+                for key in ("components", "sensor_dashboard")
+                if key in cfg.fans
+            }
             cfg.fans.clear()
             cfg.fans.update(copy.deepcopy(profile.fans))
+            cfg.fans.update(persistent)
         present = {d.id: d for d in manager.devices}
         for dev_id, saved in profile.devices.items():
             d = present.get(dev_id)
