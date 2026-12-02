@@ -277,6 +277,7 @@ class UcalProDevice(Device):
         self.macro_status = "Identidade do controlador ainda não verificada."
         self._last_stored_kind = ""
         self._last_native_snapshot: tuple[bytes, bytes | None] | None = None
+        self._last_perkey_snapshot: bytes | None = None
         self._last_stored_reports: list[bytes] | None = None
 
     def _read_request(self, command: int, index: int, length: int) -> bytes:
@@ -415,31 +416,56 @@ class UcalProDevice(Device):
         }
 
     def store_frame(self, frame: dict[int, list[RGB]]) -> int:
-        """Grava uma imagem personalizada na memória do controlador em uma única transação."""
-        slots = {
-            n: _quant(c) for n, c in self.slots_for(frame.get(0) or []).items()
-        }
-        reports = build_individual(self.t, self.base, slots)
-        self.io.send(reports)
+        """Grava uma imagem por tecla sem substituir campos desconhecidos da configuração."""
+        slots = {n: _quant(c) for n, c in self.slots_for(frame.get(0) or []).items()}
+        if self.macro_supported:
+            config = self._read_checked_block(0x84, 0x80, 0x7E)
+            old_per_key = self._read_raw_block(0x86, 0x17A)
+            backup = self._backup_native_state(config, None, old_per_key)
+            per_key = bytearray(0x17A)
+            for n, c in slots.items():
+                per_key[n] = c.r
+                per_key[0x7E + n] = c.g
+                per_key[0xFC + n] = c.b
+            self._write_block(0x06, bytes(per_key), declared_length=0x180)
+            if self._read_raw_block(0x86, 0x17A) != bytes(per_key):
+                raise OSError(f"O teclado não confirmou a imagem por tecla; backup salvo em {backup.name}.")
+            mutable_config = bytearray(config)
+            mutable_config[0x0A] = 21
+            mutable_config[0x09] = 1
+            self._write_block(0x04, bytes(mutable_config))
+            if self._read_checked_block(0x84, 0x80, 0x7E) != bytes(mutable_config):
+                raise OSError(f"O teclado não confirmou o modo por tecla; backup salvo em {backup.name}.")
+            self._last_native_snapshot = (bytes(mutable_config), None)
+            self._last_perkey_snapshot = bytes(per_key)
+            self._last_stored_reports = None
+            self._last_stored_kind = "native"
+        else:
+            reports = build_individual(self.t, self.base, slots)
+            self.io.send(reports)
+            self._last_stored_reports = reports
+            self._last_stored_kind = "individual"
         self._last_stored_slots = dict(slots)
-        self._last_stored_reports = reports
-        self._last_stored_kind = "individual"
         self._preview_slots = dict(slots)
         self._pending_global_color = None
         return len(slots)
 
-    def _read_checked_block(self, command: int, length: int, marker_offset: int | None = None) -> bytes:
+    def _read_raw_block(self, command: int, length: int) -> bytes:
         request = self._read_request(command, 0, length)
         first = self.io.read_feature(request)[8:8 + length]
         second = self.io.read_feature(request)[8:8 + length]
         if len(first) != length or first != second:
             raise OSError(f"Leitura instável do bloco HID 0x{command:02X}; nada foi gravado.")
-        if not any(first):
+        return bytes(first)
+
+    def _read_checked_block(self, command: int, length: int, marker_offset: int | None = None) -> bytes:
+        data = self._read_raw_block(command, length)
+        if not any(data):
             raise OSError(f"Bloco HID 0x{command:02X} veio zerado; gravação bloqueada.")
         if marker_offset is not None:
-            if first[marker_offset:marker_offset + 2] != bytes([0x5A, 0xA5]):
+            if data[marker_offset:marker_offset + 2] != bytes([0x5A, 0xA5]):
                 raise OSError(f"Assinatura do bloco HID 0x{command:02X} não confere; gravação bloqueada.")
-        return bytes(first)
+        return data
 
     def _write_block(self, command: int, data: bytes, declared_length: int | None = None) -> None:
         if len(data) > LENGTH - 8:
@@ -453,7 +479,7 @@ class UcalProDevice(Device):
         self.io.send([bytes(frame)])
         time.sleep(0.06)
 
-    def _backup_native_state(self, config: bytes, colors: bytes | None) -> Path:
+    def _backup_native_state(self, config: bytes, colors: bytes | None, per_key: bytes | None = None) -> Path:
         directory = config_dir() / "ucal-rgb-backups"
         directory.mkdir(parents=True, exist_ok=True)
         path = directory / f"ucal-rgb-{datetime.now():%Y%m%d-%H%M%S-%f}.json"
@@ -463,6 +489,7 @@ class UcalProDevice(Device):
             "created_at": datetime.now().isoformat(timespec="seconds"),
             "config_hex": config.hex(),
             "color_table_hex": colors.hex() if colors is not None else None,
+            "per_key_hex": per_key.hex() if per_key is not None else None,
         }
         path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
         return path
@@ -476,6 +503,7 @@ class UcalProDevice(Device):
             raise ValueError(f"Modo nativo {effect_id} não está validado para este firmware.")
 
         config = self._read_checked_block(0x84, 0x80, 0x7E)
+        per_key = self._read_raw_block(0x86, 0x17A)
         name, offset, has_color = NATIVE_EFFECTS[effect_id]
         color_table = None
         old_color_table = None
@@ -498,11 +526,12 @@ class UcalProDevice(Device):
             color_nibble = 0 if has_color else (7 if effect_id == 3 else 0)
             mutable_config[offset + 1] = (speed_level << 4) | color_nibble
 
-        backup_path = self._backup_native_state(config, old_color_table)
+        backup_path = self._backup_native_state(config, old_color_table, per_key)
         if color_table is not None and color_table != old_color_table:
             self._write_block(0x0A, color_table)
             check_colors = self._read_checked_block(0x8A, 0x200, 506)
-            if check_colors != color_table:
+            if (check_colors[:490] != color_table[:490]
+                    or check_colors[506:508] != bytes([0x5A, 0xA5])):
                 raise OSError("O teclado não confirmou a gravação da tabela RGB; consulte o backup local.")
         self._write_block(0x04, bytes(mutable_config))
         check_config = self._read_checked_block(0x84, 0x80, 0x7E)
@@ -510,28 +539,22 @@ class UcalProDevice(Device):
             raise OSError("O teclado não confirmou o modo RGB gravado; consulte o backup local.")
 
         self._last_native_snapshot = (bytes(mutable_config), color_table or old_color_table)
+        self._last_perkey_snapshot = per_key
+        self._last_stored_reports = None
         self._last_stored_kind = "native"
         self._pending_native_effect = f"native_{effect_id}"
         return backup_path
 
     def store_custom_frame(self, frame: dict[int, list[RGB]]) -> int:
-        """Grava imagem por tecla, ativa modo 21 e verifica a configuração salva."""
-        config = self._read_checked_block(0x84, 0x80, 0x7E) if self.macro_supported else None
-        if config is not None:
-            mutable = bytearray(config)
-            mutable[0x0A] = 21
-            mutable[0x09] = 1
-        count = self.store_frame(frame)
-        if config is not None:
-            self._write_block(0x04, bytes(mutable))
-            if self._read_checked_block(0x84, 0x80, 0x7E) != bytes(mutable):
-                raise OSError("O teclado não confirmou o modo personalizado por tecla.")
-            self._last_native_snapshot = (bytes(mutable), None)
-        self._last_stored_kind = "individual"
-        return count
+        """Grava o desenho personalizado por tecla na memória não volátil."""
+        return self.store_frame(frame)
 
     def store_global(self, color: RGB) -> None:
-        """Grava a cor única pelo comando global capturado do software da Redragon."""
+        """Cor única persistida como o modo nativo fixo, quando a identificação foi confirmada."""
+        if self.macro_supported:
+            self.store_native_effect(1, color, brightness=1.0, speed=0.0)
+            self._pending_global_color = color
+            return
         reports = build_global(self.t, color)
         self.io.send(reports)
         self._pending_global_color = color
@@ -545,6 +568,8 @@ class UcalProDevice(Device):
             config, colors = self._last_native_snapshot
             if colors is not None:
                 self._write_block(0x0A, colors)
+            if self._last_perkey_snapshot is not None:
+                self._write_block(0x06, self._last_perkey_snapshot, declared_length=0x180)
             self._write_block(0x04, config)
         elif self._last_stored_reports is not None:
             self.io.send(self._last_stored_reports)
