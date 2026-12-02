@@ -144,6 +144,7 @@ A integração Isengard é independente dos dispositivos RGB e aparece como um d
 - Página individual com seleção separada de temperatura, RPM da bomba e RPM das fans.
 - O campo de temperatura aceita apenas sensores térmicos; os campos de bomba e fans listam todo o inventário RPM para permitir selecionar uma bomba que o LibreHardwareMonitor classifique como `Fan`.
 - Os nomes personalizados de fans e componentes são compartilhados entre a página Fans, os cartões de sensores e a página Isengard.
+- Intervalo de atualização configurável entre 0,5 e 10 segundos, com padrão de 1 segundo; a preferência fica salva localmente.
 - Reaproveita o snapshot do `FanService`; não inicia uma segunda instância do LibreHardwareMonitor.
 - Não acessa OpenRGB, iCUE ou a Commander Core XT.
 - **Limitação da versão 0.7.2:** a detecção e a seleção das fontes estão implementadas, mas a escrita serial permanece bloqueada até validar protocolo, escala dos campos e checksum. Nenhum pacote experimental é enviado.
