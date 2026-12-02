@@ -15,7 +15,8 @@ import sys
 import threading
 from dataclasses import dataclass
 
-from .fans import FanService, RpmSensor, Snapshot
+from .fans import (FanService, RpmSensor, Snapshot, component_display_name,
+                   rpm_sensor_name)
 
 log = logging.getLogger(__name__)
 
@@ -66,42 +67,37 @@ def enumerate_serial_ports() -> list[PortCandidate]:
     ]
 
 
-def _matches_any(text: str, terms: tuple[str, ...]) -> bool:
-    value = text.casefold()
-    return any(term in value for term in terms)
-
-
-def temperature_options(snapshot: Snapshot) -> list[tuple[str, str]]:
-    """Retorna exclusivamente sensores térmicos."""
+def temperature_options(snapshot: Snapshot, fan_config: dict | None = None) -> list[tuple[str, str]]:
+    """Retorna exclusivamente temperaturas, aplicando apelidos globais de componentes."""
+    cfg = fan_config or {}
     return [
-        (sensor.id, f"{sensor.name} · {sensor.hardware}")
+        (sensor.id, f"{sensor.name} · {component_display_name(cfg, sensor.hardware)}")
         for sensor in snapshot.temps
     ]
 
 
-def pump_rpm_options(snapshot: Snapshot) -> list[tuple[str, str]]:
-    """Retorna somente sensores identificados como bomba/AIO pump."""
-    terms = ("pump", "bomba", "water pump", "aio pump")
-    out = []
-    for sensor in snapshot.rpm_sensors:
-        name = f"{sensor.name} {sensor.hardware}"
-        if _matches_any(name, terms):
-            out.append((sensor.id, f"{sensor.name} · {sensor.hardware}"))
-    return out
+def _all_rpm_options(snapshot: Snapshot, fan_config: dict | None = None) -> list[tuple[str, str]]:
+    """Inventário completo de RPM. O usuário decide qual leitura é bomba ou fan."""
+    cfg = fan_config or {}
+    options = [
+        (
+            sensor.id,
+            f"{rpm_sensor_name(cfg, sensor.id, sensor.name)} · "
+            f"{component_display_name(cfg, sensor.hardware)}",
+        )
+        for sensor in snapshot.rpm_sensors
+    ]
+    return sorted(options, key=lambda item: item[1].casefold())
 
 
-def fan_rpm_options(snapshot: Snapshot) -> list[tuple[str, str]]:
-    """Retorna sensores de fans e exclui explicitamente sensores de bomba."""
-    pump_terms = ("pump", "bomba", "water pump", "aio pump")
-    fan_terms = ("fan", "ventoinha", "radiator")
-    out = []
-    for sensor in snapshot.rpm_sensors:
-        name = f"{sensor.name} {sensor.hardware}"
-        if _matches_any(name, pump_terms):
-            continue
-        if _matches_any(name, fan_terms):
-            out.append((sensor.id, f"{sensor.name} · {sensor.hardware}"))
-    return out
+def pump_rpm_options(snapshot: Snapshot, fan_config: dict | None = None) -> list[tuple[str, str]]:
+    """Todas as leituras RPM: algumas bombas são reportadas pelo LHM como SensorType.Fan."""
+    return _all_rpm_options(snapshot, fan_config)
+
+
+def fan_rpm_options(snapshot: Snapshot, fan_config: dict | None = None) -> list[tuple[str, str]]:
+    """Todas as leituras RPM; a atribuição a fan é feita pelo usuário, não pelo nome do LHM."""
+    return _all_rpm_options(snapshot, fan_config)
 
 
 def selected_values(snapshot: Snapshot, settings: dict) -> dict[str, float | None]:
@@ -112,10 +108,11 @@ def selected_values(snapshot: Snapshot, settings: dict) -> dict[str, float | Non
 
     temps = {sensor.id: sensor.value for sensor in snapshot.temps}
     rpms = {sensor.id: sensor.rpm for sensor in snapshot.rpm_sensors}
+    valid_rpm_ids = set(rpms)
     return {
         "temperature": temps.get(temp_id),
-        "pump_rpm": rpms.get(pump_id) if any(k == pump_id for k, _ in pump_rpm_options(snapshot)) else None,
-        "fan_rpm": rpms.get(fan_id) if any(k == fan_id for k, _ in fan_rpm_options(snapshot)) else None,
+        "pump_rpm": rpms.get(pump_id) if pump_id in valid_rpm_ids else None,
+        "fan_rpm": rpms.get(fan_id) if fan_id in valid_rpm_ids else None,
     }
 
 

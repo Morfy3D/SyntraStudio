@@ -106,6 +106,33 @@ def fan_settings(cfg: dict, control: FanChannel) -> dict:
     return c
 
 
+def rpm_control_identifier(sensor_id: str) -> str:
+    """Converte o ID de leitura /fan/ para o ID de controle /control/ correspondente."""
+    sid = str(sensor_id)
+    if sid.endswith("#rpm"):
+        sid = sid[:-4]
+    return sid.replace("/fan/", "/control/")
+
+
+def rpm_sensor_name(cfg: dict, sensor_id: str, default: str) -> str:
+    """Nome personalizado do RPM, compartilhado entre cards, sensores e Isengard."""
+    controls = cfg.get("controls") or {}
+    candidates = (str(sensor_id), rpm_control_identifier(sensor_id))
+    for control_id in candidates:
+        settings = controls.get(control_id) or {}
+        custom = str(settings.get("name") or "").strip()
+        if custom:
+            return custom
+    return default
+
+
+def component_display_name(cfg: dict, hardware: str) -> str:
+    """Apelido global do componente de hardware, independente da página."""
+    raw = str(hardware or "Outros")
+    custom = str((cfg.get("components") or {}).get(raw) or "").strip()
+    return custom or raw
+
+
 def curve_value(points: list, temp: float) -> float:
     """Interpola a curva (temperatura -> %). Fora da faixa usa o ponto mais próximo."""
     pts = sorted((float(t), float(p)) for t, p in points)

@@ -45,11 +45,11 @@ class IsengardPage(QWidget):
 
         info, il = section(
             "Indicadores do display",
-            "Cada campo aceita somente sensores da mesma categoria. A posição e a função dos indicadores físicos não mudam.",
+            "Temperatura aceita apenas sensores térmicos. Bomba e fans aceitam qualquer RPM detectado: o LibreHardwareMonitor pode chamar a bomba de Fan. Escolha manualmente o sensor correto para cada indicador.",
         )
         self.temperature = self._sensor_row(il, "Temperatura", "Selecione um sensor térmico")
-        self.pump_rpm = self._sensor_row(il, "Velocidade da bomba", "Selecione um sensor RPM de bomba")
-        self.fan_rpm = self._sensor_row(il, "Velocidade das fans", "Selecione um sensor RPM de fan")
+        self.pump_rpm = self._sensor_row(il, "Velocidade da bomba", "Selecione a leitura RPM da bomba…")
+        self.fan_rpm = self._sensor_row(il, "Velocidade das fans", "Selecione a leitura RPM das fans…")
         lay.addWidget(info)
 
         preview, pl = section("Leituras selecionadas", "Valores atuais fornecidos pelo monitoramento do Syntra.")
@@ -152,12 +152,12 @@ class IsengardPage(QWidget):
             self.connection.setText("Aguardando CH340 compatível (VID 1A86 · PID 7523).")
 
         snap = self.win.fans.snapshot()
-        self._sync_combo(self.temperature, temperature_options(snap), "temperature_sensor",
+        self._sync_combo(self.temperature, temperature_options(snap, self.win.manager.config.fans), "temperature_sensor",
                          "Selecione um sensor de temperatura…")
-        self._sync_combo(self.pump_rpm, pump_rpm_options(snap), "pump_rpm_sensor",
-                         "Nenhum sensor de bomba identificado")
-        self._sync_combo(self.fan_rpm, fan_rpm_options(snap), "fan_rpm_sensor",
-                         "Nenhum sensor de fan identificado")
+        self._sync_combo(self.pump_rpm, pump_rpm_options(snap, self.win.manager.config.fans), "pump_rpm_sensor",
+                         "Nenhum sensor RPM detectado")
+        self._sync_combo(self.fan_rpm, fan_rpm_options(snap, self.win.manager.config.fans), "fan_rpm_sensor",
+                         "Nenhum sensor RPM detectado")
         self._update_preview()
 
     def tick(self) -> None:

@@ -60,11 +60,13 @@ def test_sensor_lists_never_mix_temperature_pump_and_fan_categories():
     )
 
     assert {key for key, _ in temperature_options(snapshot)} == {"cpu-temp", "gpu-temp"}
-    assert {key for key, _ in pump_rpm_options(snapshot)} == {"pump"}
-    assert {key for key, _ in fan_rpm_options(snapshot)} == {"fan1", "fan2"}
+    # Both RPM fields expose the full inventory. LHM can report the pump as "Fan".
+    expected_rpm = {"pump", "fan1", "fan2"}
+    assert {key for key, _ in pump_rpm_options(snapshot)} == expected_rpm
+    assert {key for key, _ in fan_rpm_options(snapshot)} == expected_rpm
 
 
-def test_selected_values_reject_ids_from_the_wrong_sensor_category():
+def test_selected_values_reject_temperature_ids_in_rpm_fields_but_accept_generic_fan_as_pump():
     snapshot = Snapshot(
         available=True,
         temps=[Temp("cpu-temp", "CPU Package", "CPU", 42.0)],
@@ -80,7 +82,8 @@ def test_selected_values_reject_ids_from_the_wrong_sensor_category():
         "fan_rpm_sensor": "pump",
     })
 
-    assert values == {"temperature": None, "pump_rpm": None, "fan_rpm": None}
+    # A SensorType.Fan entry may physically be the pump; it remains a valid RPM choice.
+    assert values == {"temperature": None, "pump_rpm": 1100, "fan_rpm": 1800}
 
 
 def test_valid_selected_sources_return_their_own_units():
@@ -107,3 +110,20 @@ def test_serial_write_is_blocked_until_protocol_is_verified():
 
     with pytest.raises(ProtocolNotVerifiedError):
         service.write_display_update({"temperature": 42.0, "pump_rpm": 1800, "fan_rpm": 1100})
+
+
+def test_custom_fan_and_component_names_are_reflected_in_both_rpm_selectors():
+    snapshot = Snapshot(
+        available=True,
+        rpm_sensors=[RpmSensor("/lpc/nct/fan/1", "Fan #1", "SuperFrame Controller", 1800)],
+    )
+    fan_config = {
+        "controls": {"/lpc/nct/control/1": {"name": "Bomba do Water Cooler"}},
+        "components": {"SuperFrame Controller": "Water Cooler"},
+    }
+
+    pump = dict(pump_rpm_options(snapshot, fan_config))
+    fans = dict(fan_rpm_options(snapshot, fan_config))
+
+    assert pump == fans
+    assert pump["/lpc/nct/fan/1"] == "Bomba do Water Cooler · Water Cooler"

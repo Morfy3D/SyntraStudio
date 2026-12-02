@@ -31,7 +31,7 @@ O OpenRGB não precisa estar instalado, aberto ou executando como servidor separ
 
 O foco de distribuição e suporte do projeto é **Windows 10 e Windows 11 (64 bits)**. A presença de caminhos internos para outros sistemas não significa que exista um fluxo oficial de build, instalação ou suporte para eles.
 
-> **Versão do código:** `0.7.1` (`syntra_studio/__init__.py` e `pyproject.toml`).
+> **Versão do código:** `0.7.2` (`syntra_studio/__init__.py` e `pyproject.toml`).
 
 ## Funcionalidades
 
@@ -142,10 +142,11 @@ A disponibilidade depende da placa-mãe, GPU, firmware, drivers e permissões do
 A integração Isengard é independente dos dispositivos RGB e aparece como um dispositivo próprio na navegação quando o adaptador USB-Serial CH340 esperado é detectado (`VID_1A86`, `PID_7523`).
 
 - Página individual com seleção separada de temperatura, RPM da bomba e RPM das fans.
-- O campo de temperatura aceita apenas sensores térmicos; bomba e fans usam listas separadas de sensores RPM.
+- O campo de temperatura aceita apenas sensores térmicos; os campos de bomba e fans listam todo o inventário RPM para permitir selecionar uma bomba que o LibreHardwareMonitor classifique como `Fan`.
+- Os nomes personalizados de fans e componentes são compartilhados entre a página Fans, os cartões de sensores e a página Isengard.
 - Reaproveita o snapshot do `FanService`; não inicia uma segunda instância do LibreHardwareMonitor.
 - Não acessa OpenRGB, iCUE ou a Commander Core XT.
-- **Limitação da versão 0.7.1:** a detecção e a seleção das fontes estão implementadas, mas a escrita serial permanece bloqueada até validar protocolo, escala dos campos e checksum. Nenhum pacote experimental é enviado.
+- **Limitação da versão 0.7.2:** a detecção e a seleção das fontes estão implementadas, mas a escrita serial permanece bloqueada até validar protocolo, escala dos campos e checksum. Nenhum pacote experimental é enviado.
 ### Perfis e experiência de uso
 
 - Criação, aplicação, duplicação, renomeação e exclusão de perfis.
