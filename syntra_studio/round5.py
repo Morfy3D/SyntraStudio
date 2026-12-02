@@ -328,8 +328,10 @@ class Round5Service:
         self._frame_lock = threading.Lock()
         self._latest_frame: bytes | None = None
         self._frame_pending = False
+        self._frame_revision = 0
         self._streaming = False
         self._live_started = False
+        self._next_keepalive_at = 0.0
         self._brightness_pending: int | None = None
         self._stop = threading.Event()
         self._wake = threading.Event()
@@ -352,12 +354,17 @@ class Round5Service:
             raise ValueError("Quadro vazio.")
         with self._frame_lock:
             self._latest_frame = bytes(jpeg)
+            self._frame_revision += 1
             self._frame_pending = True
         self._wake.set()
 
     def set_streaming(self, enabled: bool) -> None:
         with self._frame_lock:
             self._streaming = bool(enabled)
+            if not enabled:
+                # Não deixa um quadro antigo reaparecer ao iniciar a próxima mídia.
+                self._latest_frame = None
+                self._frame_pending = False
         self._wake.set()
 
     def set_brightness(self, value: int) -> int:
@@ -452,6 +459,9 @@ class Round5Service:
                     state="LCD identificado e comunicação serial confirmada.",
                 )
                 self._set_status(state)
+                with self._frame_lock:
+                    if self._streaming and self._latest_frame is not None:
+                        self._frame_pending = True
                 log.info("ROUND5 identificado em %s: %s · %sx%s · firmware %s",
                          candidate.device, state.model, width, height, firmware)
                 self._wake.set()
@@ -480,6 +490,71 @@ class Round5Service:
         self._live_started = False
         self._set_status(Round5Status(state=message))
 
+    def _stream_cycle(self, status: Round5Status, now: float | None = None) -> float:
+        """Avança a transmissão sem desligar o LCD entre quadros consecutivos.
+
+        O R5ync mantém o modo 0x11 ativo durante toda a mídia e reenvia esse
+        comando como keepalive: primeiro após 2 s e depois a cada 1,5 s.
+        """
+        current = time.monotonic() if now is None else float(now)
+        with self._frame_lock:
+            brightness = self._brightness_pending
+            self._brightness_pending = None
+            streaming = self._streaming
+            frame = self._latest_frame if streaming and self._frame_pending else None
+            revision = self._frame_revision
+
+        if brightness is not None:
+            self._transport.send_command_no_wait(CMD_SET_BRIGHTNESS, bytes((brightness,)))
+
+        if not streaming:
+            if self._live_started:
+                # O marcador FF D9 FF D9 é somente para Parar/trocar de mídia,
+                # nunca para os intervalos normais entre os quadros do GIF/vídeo.
+                self._transport.stop_live(status.firmware)
+                self._live_started = False
+                self._next_keepalive_at = 0.0
+                self._set_status(Round5Status(**{
+                    **status.__dict__,
+                    "state": "Transmissão parada; conexão com o LCD mantida.",
+                    "error": "",
+                }))
+            return 0.08
+
+        if not self._live_started:
+            self._transport.send_command_no_wait(CMD_REALTIME_DISPLAY)
+            self._live_started = True
+            self._last_frame_at = float("-inf")
+            self._next_keepalive_at = current + 2.0
+
+        frame_interval = 1.0 / max(1, status.live_rate)
+        if frame is not None and current - self._last_frame_at >= frame_interval:
+            # Envia o JPEG (com prefixo de tamanho e checksum para firmware > 2.8).
+            self._transport.send_jpeg(frame, status.firmware)
+            self._last_frame_at = current
+            with self._frame_lock:
+                # Se chegou um quadro novo durante a escrita serial, ele continua pendente.
+                if self._frame_revision == revision:
+                    self._frame_pending = False
+            self._set_status(Round5Status(**{
+                **status.__dict__,
+                "state": f"Transmitindo mídia para {status.port} · {status.live_rate} FPS máx.",
+                "error": "",
+            }))
+
+        if current >= self._next_keepalive_at:
+            self._transport.send_command_no_wait(CMD_REALTIME_DISPLAY)
+            self._next_keepalive_at = current + 1.5
+
+        # Dorme até o próximo quadro/keepalive, mas acorda imediatamente quando
+        # set_frame() publica um novo JPEG.
+        waits = [0.08, max(0.005, self._next_keepalive_at - current)]
+        with self._frame_lock:
+            has_pending_frame = self._streaming and self._frame_pending
+        if has_pending_frame:
+            waits.append(max(0.005, self._last_frame_at + frame_interval - current))
+        return min(waits)
+
     def _run(self) -> None:
         next_scan = 0.0
         while not self._stop.is_set():
@@ -504,42 +579,8 @@ class Round5Service:
                     next_scan = 0.0
                     continue
 
-                with self._frame_lock:
-                    brightness = self._brightness_pending
-                    self._brightness_pending = None
-                    streaming = self._streaming
-                    frame = self._latest_frame if streaming and self._frame_pending else None
-                    if frame is not None:
-                        self._frame_pending = False
-
-                if brightness is not None:
-                    self._transport.send_command_no_wait(CMD_SET_BRIGHTNESS, bytes((brightness,)))
-
-                if frame:
-                    if not self._live_started:
-                        self._transport.send_command_no_wait(CMD_REALTIME_DISPLAY)
-                        self._live_started = True
-                        self._last_frame_at = 0.0
-                    interval = 1.0 / max(1, status.live_rate)
-                    now = time.monotonic()
-                    if now - self._last_frame_at >= interval:
-                        self._transport.send_jpeg(frame, status.firmware)
-                        self._last_frame_at = now
-                        self._set_status(Round5Status(**{
-                            **status.__dict__,
-                            "state": f"Transmitindo mídia para {status.port} · {status.live_rate} FPS máx.",
-                            "error": "",
-                        }))
-                    self._wake.wait(0.005)
-                else:
-                    if self._live_started:
-                        self._transport.stop_live(status.firmware)
-                        self._live_started = False
-                        self._set_status(Round5Status(**{
-                            **status.__dict__,
-                            "state": "Transmissão pausada; conexão com o LCD mantida.",
-                        }))
-                    self._wake.wait(0.08)
+                delay = self._stream_cycle(status)
+                self._wake.wait(delay)
             except Exception as exc:
                 log.warning("ROUND5: falha na comunicação serial: %s", exc)
                 self._disconnect(f"Falha na comunicação com o LCD: {exc}")

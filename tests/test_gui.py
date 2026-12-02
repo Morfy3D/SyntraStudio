@@ -568,3 +568,29 @@ def test_overwatch_ult_section_calibrates_and_tests(qapp, window, monkeypatch):
     assert win.games.scene().ult
     det._ult_clear()
     assert "ready" not in win.games.ult_config("overwatch")
+
+
+
+def test_round5_preview_size_stays_fixed_and_video_player_is_set_to_loop(qapp, window):
+    from PySide6.QtCore import QSize
+    from PySide6.QtGui import QImage
+    from PySide6.QtWidgets import QSizePolicy
+
+    page = window.round5_page
+    assert page.preview.sizePolicy().horizontalPolicy() == QSizePolicy.Ignored
+    assert page.preview.sizePolicy().verticalPolicy() == QSizePolicy.Ignored
+    assert page.player.loops() == page.player.Loops.Infinite
+
+    frame = QImage(480, 480, QImage.Format.Format_RGB32)
+    frame.fill(0xFF336699)
+    page._preview_frame = frame
+    page._render_preview()
+    qapp.processEvents()
+    first_size = page.preview.size()
+
+    for _ in range(12):
+        page._render_preview()
+        qapp.processEvents()
+
+    assert page.preview.size() == first_size
+    assert isinstance(first_size, QSize)

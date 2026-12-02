@@ -204,3 +204,89 @@ def test_round5_service_does_not_show_sidebar_device_for_another_lcd_model():
 
     assert not service.status().detected
     service.stop()
+
+
+
+class FakeRound5Transport:
+    def __init__(self):
+        self.commands = []
+        self.frames = []
+        self.stopped = []
+
+    def send_command_no_wait(self, command, payload=b""):
+        self.commands.append((command, bytes(payload)))
+
+    def send_jpeg(self, frame, firmware):
+        self.frames.append((bytes(frame), str(firmware)))
+
+    def stop_live(self, firmware):
+        self.stopped.append(str(firmware))
+
+
+def _streaming_service():
+    from syntra_studio.round5 import Round5Service, Round5Status
+
+    service = Round5Service(config=type("Config", (), {"round5": {}})())
+    transport = FakeRound5Transport()
+    service._transport = transport
+    status = Round5Status(
+        detected=True, port="COM9", firmware="3.1", live_rate=25,
+        width=480, height=480, max_frame_kb=30, state="connected",
+    )
+    return service, transport, status
+
+
+def test_stream_keeps_lcd_live_between_frames_and_sends_r5ync_keepalive():
+    service, transport, status = _streaming_service()
+    service.set_streaming(True)
+    service.set_frame(b"first-jpeg")
+
+    service._stream_cycle(status, now=100.0)
+    assert transport.commands == [(0x11, b"")]
+    assert transport.frames == [(b"first-jpeg", "3.1")]
+    assert transport.stopped == []
+
+    # Sem quadro pendente não significa parar o display: o painel deve manter a imagem.
+    service._stream_cycle(status, now=100.01)
+    assert transport.stopped == []
+    assert transport.commands == [(0x11, b"")]
+
+    # R5ync: primeiro keepalive 2 s após iniciar; depois a cada 1,5 s.
+    service._stream_cycle(status, now=102.0)
+    assert transport.commands == [(0x11, b""), (0x11, b"")]
+    service._stream_cycle(status, now=103.5)
+    assert transport.commands == [(0x11, b""), (0x11, b""), (0x11, b"")]
+
+    service.set_streaming(False)
+    service._stream_cycle(status, now=103.6)
+    assert transport.stopped == ["3.1"]
+
+
+def test_stream_does_not_drop_a_new_frame_before_the_configured_frame_interval():
+    service, transport, status = _streaming_service()
+    service.set_streaming(True)
+    service.set_frame(b"frame-1")
+    service._stream_cycle(status, now=10.0)
+    assert [frame for frame, _fw in transport.frames] == [b"frame-1"]
+
+    service.set_frame(b"frame-2")
+    service._stream_cycle(status, now=10.01)
+    assert [frame for frame, _fw in transport.frames] == [b"frame-1"]
+    assert service._frame_pending
+
+    service._stream_cycle(status, now=10.041)
+    assert [frame for frame, _fw in transport.frames] == [b"frame-1", b"frame-2"]
+    assert not service._frame_pending
+    assert transport.stopped == []
+
+
+def test_stopping_stream_clears_the_queued_frame_so_it_cannot_reappear():
+    service, transport, status = _streaming_service()
+    service.set_streaming(True)
+    service.set_frame(b"queued-jpeg")
+    service.set_streaming(False)
+    service._stream_cycle(status, now=50.0)
+
+    assert transport.frames == []
+    assert transport.stopped == []
+    assert not service._frame_pending

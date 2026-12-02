@@ -31,7 +31,7 @@ O OpenRGB não precisa estar instalado, aberto ou executando como servidor separ
 
 O foco de distribuição e suporte do projeto é **Windows 10 e Windows 11 (64 bits)**. A presença de caminhos internos para outros sistemas não significa que exista um fluxo oficial de build, instalação ou suporte para eles.
 
-> **Versão do código:** `0.8.5` (`syntra_studio/__init__.py` e `pyproject.toml`).
+> **Versão do código:** `0.8.6` (`syntra_studio/__init__.py` e `pyproject.toml`).
 
 ## Funcionalidades
 
@@ -167,6 +167,16 @@ A integração ROUND5 é uma página nativa em PySide6 para o LCD do water coole
 - O serviço ROUND5 é independente do Isengard e não assume controle de PWM, bomba ou ARGB pelo protocolo do LCD. O controle térmico continua no painel Fans e o RGB continua nas integrações de dispositivos/controladores.
 
 A reprodução de vídeo usa o mecanismo multimídia do Windows (Qt Multimedia). Os formatos disponíveis dependem dos codecs instalados; MP4 com H.264 é a opção mais compatível. A validação final de transmissão depende do cooler físico conectado.
+
+### Correções de mídia ROUND5 (0.8.6)
+
+- Mantém o modo de imagem ativo entre quadros: não envia o marcador de parada durante os intervalos de GIF/vídeo ou após uma imagem estática.
+- Reenvia o comando de atualização do LCD como keepalive, conforme o fluxo do R5ync: após 2 segundos e depois a cada 1,5 segundo.
+- MP4 e demais vídeos configurados repetem continuamente; GIFs com contagem finita são reiniciados enquanto a transmissão estiver ativa.
+- Pausar mantém o último quadro no display; Parar encerra a transmissão e limpa o quadro enfileirado.
+- Prévia redimensionada a partir de um quadro-fonte imutável, com política de tamanho independente do pixmap, evitando crescimento cumulativo.
+- Quadros recebidos do decodificador de vídeo são copiados antes do processamento; a fila de envio respeita o máximo de FPS do firmware sem descartar silenciosamente o último quadro pendente.
+- Recupera o último quadro após reconexão USB e evita restaurar prévias antigas ao remover mídia da biblioteca.
 
 ### Perfis e experiência de uso
 

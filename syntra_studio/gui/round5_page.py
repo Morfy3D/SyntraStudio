@@ -7,12 +7,12 @@ import uuid
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import QByteArray, QBuffer, QIODevice, Qt, QUrl
+from PySide6.QtCore import QByteArray, QBuffer, QIODevice, Qt, QTimer, QUrl
 from PySide6.QtGui import QColor, QImage, QMovie, QPainter, QPixmap, QTransform
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer, QVideoSink
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QFileDialog, QHBoxLayout, QListWidget, QListWidgetItem,
-    QMessageBox, QSlider, QTabWidget, QVBoxLayout, QWidget,
+    QMessageBox, QSizePolicy, QSlider, QTabWidget, QVBoxLayout, QWidget,
 )
 
 from .. import config as config_module
@@ -37,8 +37,10 @@ class Round5Page(QWidget):
         self._last_tick = 0.0
         self._last_sensor_sync = 0.0
         self._sending = False
+        self._paused = False
         self._movie: QMovie | None = None
         self._source_image = QImage()
+        self._preview_frame = QImage()
         self._selected_path: Path | None = None
 
         page, lay = page_base(
@@ -80,6 +82,7 @@ class Round5Page(QWidget):
         self.player.setVideoSink(self.video_sink)
         self.video_sink.videoFrameChanged.connect(self._video_frame)
         self.player.errorOccurred.connect(self._player_error)
+        self.player.setLoops(QMediaPlayer.Loops.Infinite)
         self.refresh()
 
     def _build_display_tab(self) -> None:
@@ -94,6 +97,10 @@ class Round5Page(QWidget):
         self.preview = label("Nenhuma mídia selecionada", "muted")
         self.preview.setAlignment(Qt.AlignCenter)
         self.preview.setMinimumSize(340, 300)
+        # QLabel inclui o tamanho do pixmap no sizeHint por padrão. Ignorá-lo
+        # impede que a prévia aumente a cada atualização de frame.
+        self.preview.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
+        self.preview.setScaledContents(False)
         self.preview.setObjectName("zoneEditor")
         preview_layout.addWidget(self.preview)
         layout.addWidget(preview_box, 1)
@@ -239,6 +246,12 @@ class Round5Page(QWidget):
         return [str(item) for item in entries if str(item).strip()]
 
     def _library_refresh(self, select_path: str | None = None) -> None:
+        # Não reinicie GIF/vídeo só porque outra página pediu refresh().
+        current_item = self.media_list.currentItem()
+        current_path = str(current_item.data(Qt.UserRole)) if current_item else None
+        preferred = select_path or current_path or (
+            str(self._selected_path) if self._selected_path else self._round5_config().get("last_media")
+        )
         self.media_list.blockSignals(True)
         self.media_list.clear()
         selected_row = -1
@@ -246,18 +259,27 @@ class Round5Page(QWidget):
             path = Path(path_text)
             item = QListWidgetItem(f"{path.stem}  ·  {path.suffix.lstrip('.').upper()}")
             item.setData(Qt.UserRole, str(path))
-            if select_path and str(path) == select_path:
+            if preferred and str(path) == str(preferred):
                 selected_row = self.media_list.count()
             if not path.is_file():
                 item.setText(f"{path.name}  ·  arquivo indisponível")
                 item.setToolTip("O arquivo foi removido ou movido.")
             self.media_list.addItem(item)
+        if selected_row < 0 and self.media_list.count() and self._selected_path is None:
+            selected_row = 0
+        self.media_list.setCurrentRow(selected_row)
         self.media_list.blockSignals(False)
-        if selected_row >= 0:
-            self.media_list.setCurrentRow(selected_row)
-        elif self.media_list.count() and self.media_list.currentRow() < 0:
-            self.media_list.setCurrentRow(0)
 
+        if selected_row >= 0:
+            selected_text = str(self.media_list.item(selected_row).data(Qt.UserRole))
+            if selected_text != str(self._selected_path or ""):
+                self._media_selected(selected_row)
+        elif self._selected_path is not None:
+            self._stop()
+            self._selected_path = None
+            self._source_image = QImage()
+            self._preview_frame = QImage()
+            self.preview.setText("Nenhuma mídia selecionada")
     def _add_media(self) -> None:
         filters = (
             "Mídias suportadas (*.png *.jpg *.jpeg *.bmp *.webp *.gif "
@@ -304,6 +326,7 @@ class Round5Page(QWidget):
             self._stop()
             self._selected_path = None
             self._source_image = QImage()
+            self._preview_frame = QImage()
             self.preview.setText("Nenhuma mídia selecionada")
         self.win.manager.save()
         self._library_refresh()
@@ -316,26 +339,36 @@ class Round5Page(QWidget):
         if not path.is_file():
             self.preview.setText("Arquivo indisponível")
             return
+
         self._stop()
         self._selected_path = path
+        self._source_image = QImage()
+        self._preview_frame = QImage()
         suffix = path.suffix.lower()
+
         if suffix == ".gif":
             self._movie = QMovie(str(path), parent=self)
             self._movie.setCacheMode(QMovie.CacheAll)
+            if not self._movie.isValid():
+                self._movie.deleteLater()
+                self._movie = None
+                self.preview.setText("Não foi possível decodificar este GIF.")
+                return
             self._movie.frameChanged.connect(self._gif_frame)
+            self._movie.finished.connect(self._gif_finished)
             self._movie.jumpToFrame(0)
             self._gif_frame(self._movie.currentFrameNumber())
         elif suffix in {".mp4", ".mkv", ".mov", ".m2v", ".avi", ".webm"}:
-            self._source_image = QImage()
-            self.preview.setText("Vídeo carregado. Clique em Enviar para reproduzir.")
+            self.preview.setText("Vídeo carregado. Clique em Enviar para reproduzir em loop.")
             self.player.setSource(QUrl.fromLocalFile(str(path)))
         else:
             image = QImage(str(path))
             if image.isNull():
                 self.preview.setText("Não foi possível abrir esta imagem.")
                 return
-            self._source_image = image
+            self._source_image = image.copy()
             self._display_image(image, send=False)
+
         self._round5_config()["last_media"] = str(path)
         self.win.manager.save()
 
@@ -347,31 +380,63 @@ class Round5Page(QWidget):
         if not status.detected:
             QMessageBox.warning(self, "ROUND5", "O controlador ainda não foi identificado.")
             return
+
+        if self._sending:
+            if self._paused:
+                self._pause()
+            return
+
         self._sending = True
+        self._paused = False
+        self.pause_btn.setText("Pausar")
         self.win.round5.set_streaming(True)
         suffix = self._selected_path.suffix.lower()
+
         if suffix == ".gif":
             if self._movie is None:
                 self._media_selected(self.media_list.currentRow())
             if self._movie is not None:
                 self._movie.start()
         elif suffix in {".mp4", ".mkv", ".mov", ".m2v", ".avi", ".webm"}:
+            self.player.setLoops(QMediaPlayer.Loops.Infinite)
+            if self.player.source().toLocalFile() != str(self._selected_path):
+                self.player.setSource(QUrl.fromLocalFile(str(self._selected_path)))
+            self.player.setPosition(0)
             self.player.play()
         elif not self._source_image.isNull():
             self._display_image(self._source_image, send=True)
 
     def _pause(self) -> None:
-        if self._movie is not None and self._movie.state() == QMovie.Running:
-            self._movie.setPaused(True)
-        if self.player.playbackState() == QMediaPlayer.PlayingState:
-            self.player.pause()
+        if not self._sending:
+            return
+        self._paused = not self._paused
+        if self._paused:
+            if self._movie is not None:
+                self._movie.setPaused(True)
+            if self.player.playbackState() == QMediaPlayer.PlayingState:
+                self.player.pause()
+            # Mantém o último quadro no LCD; não envia marcador de parada.
+            self.pause_btn.setText("Retomar")
+        else:
+            if self._movie is not None:
+                self._movie.setPaused(False)
+                if self._movie.state() != QMovie.Running:
+                    self._movie.start()
+            if self._selected_path and self._selected_path.suffix.lower() in {
+                ".mp4", ".mkv", ".mov", ".m2v", ".avi", ".webm"
+            }:
+                self.player.play()
+            self.pause_btn.setText("Pausar")
 
     def _stop(self) -> None:
         self._sending = False
+        self._paused = False
         if self._movie is not None:
             self._movie.stop()
+            self._movie.deleteLater()
             self._movie = None
         self.player.stop()
+        self.pause_btn.setText("Pausar")
         self.win.round5.set_streaming(False)
 
     def _gif_frame(self, _frame_number: int) -> None:
@@ -379,14 +444,25 @@ class Round5Page(QWidget):
             return
         image = self._movie.currentImage()
         if not image.isNull():
-            self._display_image(image, send=self._sending)
+            self._display_image(image, send=self._sending and not self._paused)
+
+    def _gif_finished(self) -> None:
+        # Alguns GIFs têm loopCount finito ou nenhum metadado de repetição.
+        if self._sending and not self._paused and self._movie is not None:
+            QTimer.singleShot(0, self._restart_gif)
+
+    def _restart_gif(self) -> None:
+        if self._sending and not self._paused and self._movie is not None:
+            self._movie.jumpToFrame(0)
+            self._movie.start()
 
     def _video_frame(self, frame) -> None:
         if not frame.isValid():
             return
         image = frame.toImage()
         if not image.isNull():
-            self._display_image(image, send=self._sending)
+            # QVideoFrame pode reutilizar seu buffer assim que o slot retorna.
+            self._display_image(image.copy(), send=self._sending and not self._paused)
 
     def _player_error(self, *_args) -> None:
         detail = self.player.errorString().strip()
@@ -397,26 +473,55 @@ class Round5Page(QWidget):
         status = self.win.round5.status()
         if not status.detected or source.isNull():
             return
-        image = source.copy()
-        self._source_image = image.copy()
+
+        # Guarda o quadro original, antes de rotação/crop/overlay. Isso evita
+        # que transformações sejam acumuladas sobre o frame anterior.
+        raw = source.copy()
+        self._source_image = raw.copy()
+        image = raw
         angle = int(self.rotation.currentData() or 0)
         if angle:
             image = image.transformed(QTransform().rotate(angle), Qt.SmoothTransformation)
+
         target_w, target_h = status.width, status.height
-        scaled = image.scaled(target_w, target_h, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
+        if target_w <= 0 or target_h <= 0:
+            return
+        scaled = image.scaled(
+            target_w, target_h, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation
+        )
         left = max(0, (scaled.width() - target_w) // 2)
         top = max(0, (scaled.height() - target_h) // 2)
         image = scaled.copy(left, top, target_w, target_h)
+
         if self.show_overlay.isChecked():
             self._paint_overlay(image)
-        pixmap = QPixmap.fromImage(image).scaled(
-            self.preview.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation
-        )
-        self.preview.setPixmap(pixmap)
+
+        self._preview_frame = image.copy()
+        self._render_preview()
         if send:
             jpeg = self._encode_jpeg(image, status.max_frame_kb * 1024)
-            if jpeg:
+            if jpeg is None:
+                self.connection.setText(
+                    f"Quadro maior que o limite de {status.max_frame_kb} KiB; "
+                    "não foi enviado."
+                )
+            else:
                 self.win.round5.set_frame(jpeg)
+
+    def _render_preview(self) -> None:
+        if self._preview_frame.isNull():
+            return
+        bounds = self.preview.contentsRect().size()
+        if bounds.width() <= 0 or bounds.height() <= 0:
+            return
+        pixmap = QPixmap.fromImage(self._preview_frame).scaled(
+            bounds, Qt.KeepAspectRatio, Qt.SmoothTransformation
+        )
+        self.preview.setPixmap(pixmap)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._render_preview()
 
     def _paint_overlay(self, image: QImage) -> None:
         values = selected_values(self.win.fans.snapshot(), self._round5_config())
@@ -437,7 +542,9 @@ class Round5Page(QWidget):
 
     @staticmethod
     def _encode_jpeg(image: QImage, max_bytes: int) -> bytes | None:
-        for quality in range(90, 9, -5):
+        # Mesma estratégia do R5ync: reduz qualidade em passos de 2 até
+        # caber no tamanho máximo aceito pelo controlador.
+        for quality in range(100, 0, -2):
             array = QByteArray()
             buffer = QBuffer(array)
             if not buffer.open(QIODevice.WriteOnly):
@@ -467,13 +574,13 @@ class Round5Page(QWidget):
         self._round5_config()["show_overlay"] = bool(enabled)
         self.win.manager.save()
         if not self._source_image.isNull():
-            self._display_image(self._source_image, send=self._sending)
+            self._display_image(self._source_image, send=self._sending and not self._paused)
 
     def _save_sensor(self, combo: QComboBox, key: str) -> None:
         self._round5_config()[key] = str(combo.currentData() or "")
         self.win.manager.save()
         if not self._source_image.isNull():
-            self._display_image(self._source_image, send=self._sending)
+            self._display_image(self._source_image, send=self._sending and not self._paused)
 
     def _sync_combo(self, combo: QComboBox, options: list[tuple[str, str]], key: str, placeholder: str) -> None:
         selected = str(self._round5_config().get(key) or "")
