@@ -33,11 +33,12 @@ def test_ucal_native_mode_read_modify_write_and_backup(tmp_path, monkeypatch):
             self.config[0x7E:0x80] = bytes([0x5A, 0xA5])
             self.colors = bytearray(0x200)
             self.colors[506:508] = bytes([0x5A, 0xA5])
+            self.per_key = bytearray(0x17A)
 
         def read_feature(self, request):
             command = request[1]
             length = int.from_bytes(request[6:8], "little")
-            source = self.config if command == 0x84 else self.colors if command == 0x8A else None
+            source = self.config if command == 0x84 else self.colors if command == 0x8A else self.per_key if command == 0x86 else None
             if source is None:
                 raise OSError(f"unhandled read command {command:02X}")
             frame = bytearray(520)
@@ -55,6 +56,8 @@ def test_ucal_native_mode_read_modify_write_and_backup(tmp_path, monkeypatch):
                     self.config[:length] = payload
                 elif command == 0x0A:
                     self.colors[:length] = payload
+                elif command == 0x06:
+                    self.per_key[:0x17A] = payload[:0x17A]
 
     io = NativeIO()
     device = ucal.UcalProDevice(io, {})
