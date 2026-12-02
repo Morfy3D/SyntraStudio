@@ -165,9 +165,9 @@ def move_entry(layout: dict, entry_id: str, delta: int) -> None:
         index = order.index(entry_id)
     except ValueError:
         return
-    target = max(0, min(len(order) - 1, index + int(delta)))
-    if target != index:
-        order[index], order[target] = order[target], order[index]
+    item = order.pop(index)
+    target = max(0, min(len(order), index + int(delta)))
+    order.insert(target, item)
 
 
 def set_component_color(layout: dict, component: str, color: str | None) -> None:
