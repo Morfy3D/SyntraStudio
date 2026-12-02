@@ -595,7 +595,7 @@ class Scene:
         bg = self.background()
         blinded = st is not None and st.flashed > 0.3  # cegado: nem as teclas destacadas escapam do branco
         out: dict[int, list[RGB]] = {}
-        if self.ult:  # por cima de tudo, até das teclas destacadas
+        if self.ult and (st is None or st.alive):  # por cima de tudo (menos da morte), até das teclas destacadas
             c = RGB(*ult_mod.blink(self.t))
             return {zi: [c] * z.led_count for zi, z in enumerate(device.zones)}
         for zi, z in enumerate(device.zones):
@@ -920,12 +920,12 @@ class GameService:
         self.config["rgb_on_game"] = bool(on)
 
     def ult_config(self, game_id: str = "overwatch") -> dict:
-        """{"on": bool, "ready": grade, "charging": grade, "region": [x0, y0, x1, y1]} da ultimate do jogo."""
+        """Leitura da tela do jogo: {"on", "ult_box", "ult_ready_ratio", "ult_charge_ratio", "hp_on", "hp_band"}."""
         return self.config.setdefault("ult", {}).setdefault(game_id, {"on": True})
 
     def ult_enabled(self, game_id: str) -> bool:
         cfg = (self.config.get("ult") or {}).get(game_id) or {}
-        return bool(cfg.get("on", True) and cfg.get("ready"))
+        return bool(cfg.get("on", True) and cfg.get("ult_box"))
 
     def keys_for(self, game_id: str) -> dict:
         return dict((self.config.get("keys") or {}).get(game_id) or {})

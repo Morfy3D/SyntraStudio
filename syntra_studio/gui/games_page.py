@@ -232,17 +232,23 @@ class GameDetail(QWidget):
 
         self.ult_status = None
         if info.id == "overwatch":  # ultimate pronta, lida da tela
-            lay.addWidget(label("Ultimate pronta", "h2"))
-            self.ult_on = ToggleSwitch("Piscar todos os LEDs em laranja quando a ultimate ficar pronta",
-                                       bool(self.win.games.ult_config("overwatch").get("on", True)))
+            lay.addWidget(label("Luz que reage à partida", "h2"))
+            ucfg = self.win.games.ult_config("overwatch")
+            self.ult_on = ToggleSwitch("Ultimate pronta: todos os LEDs piscam em laranja até você usar",
+                                       bool(ucfg.get("on", True)))
             self.ult_on.toggled.connect(self._ult_toggle)
             self.win.theme_widget(self.ult_on)
             lay.addWidget(self.ult_on)
+            self.hp_on = ToggleSwitch("Vida: barra no teclado, pulsa em vermelho com vida baixa, clarão no dano, "
+                                      "verde na cura, escurece na morte", bool(ucfg.get("hp_on", True)))
+            self.hp_on.toggled.connect(self._hp_toggle)
+            self.win.theme_widget(self.hp_on)
+            lay.addWidget(self.hp_on)
             lay.addWidget(label(
-                "O Overwatch não manda esse dado para fora, então o Syntra olha o medidor da ultimate na tela (embaixo, "
-                "no meio), sem tocar no jogo. Calibre uma vez dentro da partida: com a ultimate PRONTA aperte "
-                "Ctrl+Shift+U; com ela CARREGANDO aperte Ctrl+Shift+Y. Use o modo janela sem bordas (em tela cheia "
-                "exclusiva o Windows pode não deixar ler a tela).", "muted", wrap=True))
+                "O Overwatch não manda esses dados para fora, então o Syntra lê o HUD na tela, sem tocar no jogo. "
+                "Calibre uma vez dentro da partida, em modo janela sem bordas: Ctrl+Shift+U com a ultimate PRONTA "
+                "(botão branco), Ctrl+Shift+Y com ela CARREGANDO e Ctrl+Shift+H com a vida CHEIA.", "muted",
+                wrap=True))
             self.ult_status = label("", "small", wrap=True)
             lay.addWidget(self.ult_status)
             urow = QHBoxLayout()
@@ -373,14 +379,31 @@ class GameDetail(QWidget):
         else:
             self.status.setText("Ativo. Abra o jogo para a luz reagir.")
         if self.ult_status is not None:
+            from .. import ow
+
             cfg = self.win.games.ult_config("overwatch")
-            parts = ["pronta ✓" if cfg.get("ready") else "pronta: falta (Ctrl+Shift+U)",
-                     "carregando ✓" if cfg.get("charging") else "carregando: falta (Ctrl+Shift+Y)"]
-            now = " Agora: ULTIMATE PRONTA." if self.win.games.ult_ready else ""
-            self.ult_status.setText("Calibração: " + ", ".join(parts) + "." + now)
+            w = self.win.ult_watch
+            if cfg.get("ult_box"):
+                thr = ow.ult_threshold(cfg.get("ult_ready_ratio"), cfg.get("ult_charge_ratio"))
+                ult = "Ultimate: calibrada ✓" + ("" if cfg.get("ult_charge_ratio") is not None else
+                                                 " (falta CARREGANDO, Ctrl+Shift+Y, para ficar mais precisa)")
+                if w.last_ratio is not None:
+                    ult += f". Agora {w.last_ratio:.0%} branco, dispara com {thr:.0%}"
+                    ult += " → PRONTA, piscando." if self.win.games.ult_ready else "."
+            else:
+                ult = "Ultimate: falta calibrar (Ctrl+Shift+U com ela PRONTA)."
+            if cfg.get("hp_band"):
+                hp = "Vida: calibrada ✓" + (f". Agora {w.last_health:.0%}." if w.last_health is not None else ".")
+            else:
+                hp = "Vida: falta calibrar (Ctrl+Shift+H com a vida CHEIA)."
+            self.ult_status.setText(f"{ult}{chr(10)}{hp}")
 
     def _ult_toggle(self, on: bool) -> None:
         self.win.games.ult_config("overwatch")["on"] = on
+        self.win._save_timer.start()
+
+    def _hp_toggle(self, on: bool) -> None:
+        self.win.games.ult_config("overwatch")["hp_on"] = on
         self.win._save_timer.start()
 
     def _ult_test(self) -> None:
@@ -391,8 +414,8 @@ class GameDetail(QWidget):
 
     def _ult_clear(self) -> None:
         cfg = self.win.games.ult_config("overwatch")
-        cfg.pop("ready", None)
-        cfg.pop("charging", None)
+        for k in ("ready", "charging", "ult_box", "ult_ready_ratio", "ult_charge_ratio", "hp_band"):
+            cfg.pop(k, None)
         self.win._save_timer.start()
         self.refresh()
 

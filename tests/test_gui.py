@@ -544,8 +544,6 @@ def test_overlay_page_and_window(qapp, window, monkeypatch):
 
 
 def test_overwatch_ult_section_calibrates_and_tests(qapp, window, monkeypatch):
-    from tests.test_ult import READY
-
     win = window
     win.go("games")
     page = win.games_page
@@ -553,10 +551,19 @@ def test_overwatch_ult_section_calibrates_and_tests(qapp, window, monkeypatch):
     _wait(qapp, lambda: page.expander.content is not None, 1000)
     det = page.expander.content
     assert det.ult_status is not None and "falta" in det.ult_status.text()
-    monkeypatch.setattr(win.ult_watch, "sample", lambda: list(READY))
-    assert win.ult_watch.calibrate("ready")
+    from tests.test_ow import WHITE, img
+
+    shot = img(192, 120)
+    for y in range(60, 90):
+        for x in range(90, 110):
+            shot[y][x] = WHITE
+    monkeypatch.setattr(win.ult_watch, "read", lambda region, w, h: shot if w == 192 else img(w, h) if w == 220
+                        else [[WHITE] * w] * h)
+    ok, msg = win.ult_watch.calibrate("ult_ready")
+    assert ok and win.games.ult_config("overwatch")["ult_box"]
+    assert not win.ult_watch.calibrate("health")[0]  # não tem barra nessa imagem: avisa em vez de calibrar errado
     det.refresh()
-    assert "pronta ✓" in det.ult_status.text()
+    assert "Ultimate: calibrada ✓" in det.ult_status.text() and "Vida: falta" in det.ult_status.text()
     det._ult_test()
     assert win.games.scene().ult
     det._ult_clear()

@@ -30,6 +30,63 @@ def test_frame_counter_fps_frametime_and_low1():
     assert c.stats(42, now=t + 10) is None  # parou de desenhar
 
 
+def test_fps_uses_frame_time_not_arrival_time():
+    """O ETW entrega em lotes (até 1 por segundo): o FPS vem da hora de cada quadro, medido até o último quadro."""
+    c = fps.FrameCounter()
+    frames = [10.0 + i / 60 for i in range(120)]  # 60 FPS de verdade por 2 s
+    for t in frames:
+        c.add(5, t)
+    st = c.stats(5, now=frames[-1] + 0.9)  # o lote chegou 0,9 s depois
+    assert 59 < st["fps"] < 61
+
+
+def test_fps_counts_the_main_swapchain_only():
+    c = fps.FrameCounter()
+    for i in range(120):
+        c.add(9, 20.0 + i / 120, chain=1)   # jogo a 120 FPS
+        if i % 4 == 0:
+            c.add(9, 20.0 + i / 120, chain=2)  # HUD/segunda cadeia a 30 FPS
+    assert 118 < c.stats(9, now=21.0)["fps"] < 122
+
+
+def test_etw_callback_skips_test_presents_and_reads_chain():
+    import ctypes
+
+    mon = fps.FpsMonitor()
+    g = fps.GUID.parse(fps.DXGI)
+    mon._ids[bytes(g)] = 42
+    mon._freq = 1000.0
+
+    def event(ts, chain, flags):
+        rec = fps.EVENT_RECORD()
+        rec.EventHeader.ProviderId = g
+        rec.EventHeader.EventDescriptor.Id = 42
+        rec.EventHeader.ProcessId = 77
+        rec.EventHeader.TimeStamp = ts
+        data = (ctypes.c_ubyte * 16)()
+        ctypes.c_uint64.from_buffer(data).value = chain
+        ctypes.c_uint32.from_buffer(data, 8).value = flags
+        rec.UserData = ctypes.addressof(data)
+        rec.UserDataLength = 16
+        mon._on_event(ctypes.pointer(rec))
+        return data
+
+    keep = [event(1000 + i * 10, 0xABC, 0) for i in range(30)]  # 100 FPS
+    keep += [event(1005 + i * 10, 0xABC, 1) for i in range(30)]  # DXGI_PRESENT_TEST: não conta
+    st = mon.counter.stats(77, now=1.3)
+    assert st is not None and 99 < st["fps"] < 101 and list(mon.counter.frames) == [(77, 0xABC)]
+
+
+def test_ram_comes_from_windows_and_never_from_virtual_memory():
+    virt = [Metric("Memory Used", "Virtual Memory", "Memory", "Data", 25.0),
+            Metric("Memory Available", "Virtual Memory", "Memory", "Data", 15.0)]
+    rd = overlay.readings(virt + M)
+    assert rd.ram == 12.4 and rd.ram_total == 32  # ignora a "Virtual Memory" da biblioteca
+    assert overlay.readings(M, (10.5, 15.9)).ram == 10.5  # leitura do Windows tem prioridade
+    real = overlay.system_ram()
+    assert real is None or (0 < real[0] < real[1])
+
+
 def test_readings_pick_dedicated_gpu_and_cpu_values():
     rd = overlay.readings(M)
     assert rd.gpu["name"].startswith("NVIDIA") and rd.gpu["load"] == 97 and rd.gpu["vram"] == 7372.8

@@ -56,7 +56,7 @@ def test_service_uses_ult_only_for_overwatch_when_calibrated():
     svc._snap.running = {"overwatch"}
     svc.ult_ready = True
     assert not svc.scene().ult  # sem calibração não pisca
-    svc.ult_config("overwatch")["ready"] = READY
+    svc.ult_config("overwatch")["ult_box"] = [0.46, 0.8, 0.54, 0.94]
     assert svc.scene().ult
     svc.ult_config("overwatch")["on"] = False
     assert not svc.scene().ult
@@ -65,3 +65,23 @@ def test_service_uses_ult_only_for_overwatch_when_calibrated():
     assert svc.scene() is None
     svc.ult_test_until = time.monotonic() + 3  # botão "Testar": pisca mesmo sem jogo
     assert svc.scene().ult
+
+
+def test_dead_beats_ult_and_overwatch_state_uses_live_effects():
+    svc = games.GameService({"enabled": {"overwatch": True}, "rgb_on_game": True})
+    svc._snap.running = {"overwatch"}
+    svc.ult_config("overwatch")["ult_box"] = [0.46, 0.8, 0.54, 0.94]
+    svc.ult_ready = True
+    svc.push(games.GameState(game="overwatch", at=time.monotonic(), health=1.0, alive=True))
+    svc.push(games.GameState(game="overwatch", at=time.monotonic(), health=0.5, alive=True))
+    sc = svc.scene()
+    assert sc.state.health == 0.5 and {e[0] for e in sc.events} == {"damage"}  # levou dano: clarão vermelho
+    kb = Zone("Teclado", 4, (1, 4), ["1", "2", "3", "4"], ["1", "2", "3", "4"])
+
+    class D:
+        zones = [kb]
+
+    assert sc.apply(D(), {0: [RGB(0, 0, 0)] * 4})[0] == [RGB(*ult.blink(sc.t))] * 4  # ultimate pisca
+    svc.push(games.GameState(game="overwatch", at=time.monotonic(), health=0.0, alive=False))
+    dead = svc.scene()
+    assert dead.ult and dead.apply(D(), {0: [RGB(0, 0, 0)] * 4})[0] != [RGB(*ult.blink(dead.t))] * 4  # morte manda

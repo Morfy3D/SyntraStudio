@@ -131,40 +131,66 @@ INVALID_TRACE = (1 << 64) - 1
 
 # ----------------------------------------------------------------- contagem
 class FrameCounter:
-    """Quadros por processo (testável sem ETW)."""
+    """Quadros por processo e por cadeia de imagens (swapchain), com a hora real de cada quadro (testável sem ETW).
+
+    Um jogo pode ter mais de uma cadeia (HUD separado, D3D9 por cima de DXGI): o FPS é o da cadeia que mais desenha,
+    como o PresentMon faz, em vez da soma de todas.
+    """
+
+    STALE = 2.0  # sem quadros por esse tempo: o processo parou de desenhar
 
     def __init__(self, keep: float = 5.0) -> None:
         self.lock = threading.Lock()
-        self.frames: dict[int, deque] = {}
+        self.frames: dict[tuple[int, int], deque] = {}
         self.keep = keep
 
-    def add(self, pid: int, t: float) -> None:
+    def add(self, pid: int, t: float, chain: int = 0) -> None:
         with self.lock:
-            q = self.frames.get(pid)
+            q = self.frames.get((pid, chain))
             if q is None:
-                q = self.frames[pid] = deque(maxlen=4000)
+                q = self.frames[(pid, chain)] = deque(maxlen=4000)
+            if q and t < q[-1]:  # eventos fora de ordem entre buffers do ETW
+                return
             q.append(t)
 
+    def _main_chain(self, pid: int, now: float) -> list[float]:
+        best: list[float] = []
+        for (p, _c), q in self.frames.items():
+            if p != pid or not q or now - q[-1] > self.STALE:
+                continue
+            ts = [t for t in q if q[-1] - t <= self.keep]
+            if len(ts) > len(best):
+                best = ts
+        return best
+
     def stats(self, pid: int, now: float | None = None) -> dict | None:
-        """{"fps", "frametime" (ms), "low1" (1% low, fps), "times" (últimos tempos de quadro em ms)}."""
+        """{"fps", "frametime" (ms), "low1" (1% low, fps), "times" (últimos tempos de quadro em ms)}.
+
+        A janela de 1 s termina no último quadro recebido (o ETW entrega em lotes; medir até "agora" contaria
+        menos quadros do que o jogo desenhou)."""
         now = time.perf_counter() if now is None else now
         with self.lock:
-            q = self.frames.get(pid)
-            ts = [t for t in q if now - t <= self.keep] if q else []
-            for p in [p for p, d in self.frames.items() if not d or now - d[-1] > self.keep]:
-                self.frames.pop(p, None)  # processos que pararam de desenhar
-        recent = [t for t in ts if now - t <= WINDOW]
+            for k in [k for k, d in self.frames.items() if not d or now - d[-1] > self.keep]:
+                self.frames.pop(k, None)  # processos/cadeias que pararam de desenhar
+            ts = self._main_chain(pid, now)
+        if len(ts) < 2:
+            return None
+        end = ts[-1]
+        recent = [t for t in ts if end - t <= WINDOW]
         if len(recent) < 2:
             return None
         fps = (len(recent) - 1) / max(1e-6, recent[-1] - recent[0])
         deltas = [(b - a) * 1000 for a, b in zip(ts, ts[1:]) if b > a]
         worst = sorted(deltas, reverse=True)[: max(1, len(deltas) // 100)]
         low1 = 1000 / (sum(worst) / len(worst)) if worst else fps
-        return {"fps": fps, "frametime": 1000 / fps if fps else 0.0, "low1": low1, "times": deltas[-120:]}
+        return {"fps": fps, "frametime": 1000 / fps if fps else 0.0, "low1": min(low1, fps), "times": deltas[-120:]}
 
     def busiest(self) -> int | None:
         with self.lock:
-            return max(self.frames, key=lambda p: len(self.frames[p]), default=None)
+            counts: dict[int, int] = {}
+            for (p, _c), q in self.frames.items():
+                counts[p] = max(counts.get(p, 0), len(q))
+            return max(counts, key=counts.get, default=None)
 
 
 def foreground_pid() -> int:
@@ -232,13 +258,29 @@ class FpsMonitor:
         self._cb = EVENT_RECORD_CALLBACK(self._on_event)
         self._ids = {}
         self.running = False
+        freq = ctypes.c_int64(0)
+        if sys.platform == "win32":
+            ctypes.windll.kernel32.QueryPerformanceFrequency(ctypes.byref(freq))
+        self._freq = float(freq.value or 10_000_000)
 
     def _on_event(self, rec) -> None:
         try:
-            h = rec.contents.EventHeader
+            r = rec.contents
+            h = r.EventHeader
             want = self._ids.get(bytes(h.ProviderId))
-            if want is not None and h.EventDescriptor.Id == want:
-                self.counter.add(int(h.ProcessId), time.perf_counter())
+            if want is None or h.EventDescriptor.Id != want:
+                return
+            chain = flags = 0
+            ud, n = r.UserData, r.UserDataLength
+            if ud and n >= 4:  # pIDXGISwapChain/pSwapchain (ponteiro) e Flags
+                ptr = 4 if h.Flags & 0x20 else 8  # EVENT_HEADER_FLAG_32_BIT_HEADER
+                chain = (ctypes.c_uint32 if ptr == 4 else ctypes.c_uint64).from_address(ud).value
+                if n >= ptr + 4:
+                    flags = ctypes.c_uint32.from_address(ud + ptr).value
+            if flags & 0x1:  # DXGI_PRESENT_TEST: o jogo só testou, não desenhou um quadro
+                return
+            # hora real do quadro (relógio QPC da sessão, o mesmo do perf_counter), não a hora em que o lote chegou
+            self.counter.add(int(h.ProcessId), h.TimeStamp / self._freq, chain)
         except Exception:  # o callback nunca pode levantar exceção dentro do ETW
             pass
 

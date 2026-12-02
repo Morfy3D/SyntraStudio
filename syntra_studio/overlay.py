@@ -47,8 +47,58 @@ PRESETS = {  # temas prontos: só mexem na aparência (o que aparece e onde cont
     "compact": {"font": "Cascadia Mono", "colors": dict(DEFAULT_COLORS), "background": True, "opacity": 0.9,
                 "outline": False, "units": True, "layout": "horizontal", "radius": 4, "scale": 0.85,
                 "graph_height": 22},
+    "cyber": {"font": "Bahnschrift", "colors": {**DEFAULT_COLORS, "fps": "#fcee0a", "gpu": "#00f0ff",
+                                                "cpu": "#fcee0a", "ram": "#00f0ff", "clock": "#ff003c",
+                                                "value": "#ffffff", "unit": "#fcee0a", "bg": "#0b0b12",
+                                                "graph": "#fcee0a", "alarm": "#ff003c"},
+              "background": True, "opacity": 0.8, "outline": False, "units": True, "layout": "vertical",
+              "radius": 0, "scale": 1.0, "graph_height": 34},
+    "esports": {"font": "Arial Black", "colors": {**DEFAULT_COLORS, "fps": "#ff2d2d", "gpu": "#ffffff",
+                                                  "cpu": "#ffffff", "ram": "#ffffff", "clock": "#ff2d2d",
+                                                  "value": "#ffffff", "unit": "#ff8a8a", "bg": "#111111",
+                                                  "graph": "#ff2d2d", "alarm": "#ffd400"},
+                "background": True, "opacity": 0.9, "outline": True, "units": True, "layout": "horizontal",
+                "radius": 3, "scale": 0.95, "graph_height": 26},
+    "matrix": {"font": "Cascadia Mono", "colors": {**DEFAULT_COLORS, "fps": "#00ff66", "gpu": "#00ff66",
+                                                   "cpu": "#00ff66", "ram": "#00ff66", "clock": "#00ff66",
+                                                   "value": "#b8ffcf", "unit": "#00a844", "bg": "#000a03",
+                                                   "graph": "#00ff66", "alarm": "#ff3b3b"},
+               "background": True, "opacity": 0.85, "outline": False, "units": True, "layout": "vertical",
+               "radius": 2, "scale": 1.0, "graph_height": 34},
+    "synthwave": {"font": "Bahnschrift", "colors": {**DEFAULT_COLORS, "fps": "#ff7edb", "gpu": "#ffb86b",
+                                                    "cpu": "#7ee8ff", "ram": "#c792ff", "clock": "#ff7edb",
+                                                    "value": "#fff5fd", "unit": "#ff7edb", "bg": "#241037",
+                                                    "graph": "#ff7edb", "alarm": "#ff3860"},
+                  "background": True, "opacity": 0.8, "outline": False, "units": True, "layout": "vertical",
+                  "radius": 16, "scale": 1.05, "graph_height": 40},
+    "ice": {"font": "Segoe UI", "colors": {**DEFAULT_COLORS, "fps": "#9fe8ff", "gpu": "#d6f6ff", "cpu": "#9fe8ff",
+                                           "ram": "#d6f6ff", "clock": "#9fe8ff", "value": "#ffffff",
+                                           "unit": "#7fc8e8", "bg": "#06202e", "graph": "#9fe8ff",
+                                           "alarm": "#ff5a7a"},
+            "background": True, "opacity": 0.6, "outline": True, "units": True, "layout": "vertical",
+            "radius": 12, "scale": 1.0, "graph_height": 30},
+    "retro": {"font": "Consolas", "colors": {**DEFAULT_COLORS, "fps": "#ffb000", "gpu": "#ffb000",
+                                             "cpu": "#ffb000", "ram": "#ffb000", "clock": "#ffb000",
+                                             "value": "#ffd27a", "unit": "#b37a00", "bg": "#140c00",
+                                             "graph": "#ffb000", "alarm": "#ff4a1a"},
+              "background": True, "opacity": 0.9, "outline": False, "units": True, "layout": "vertical",
+              "radius": 0, "scale": 1.0, "graph_height": 30},
+    "fire": {"font": "Arial Black", "colors": {**DEFAULT_COLORS, "fps": "#ffd000", "gpu": "#ff7a00",
+                                               "cpu": "#ff3d00", "ram": "#ffb000", "clock": "#ffd000",
+                                               "value": "#fff3d6", "unit": "#ff9a3d", "bg": "#1a0500",
+                                               "graph": "#ff7a00", "alarm": "#ffffff"},
+             "background": True, "opacity": 0.8, "outline": True, "units": True, "layout": "vertical",
+             "radius": 10, "scale": 1.0, "graph_height": 34},
+    "stealth": {"font": "Segoe UI", "colors": {**DEFAULT_COLORS, "fps": "#9aa4b2", "gpu": "#9aa4b2",
+                                               "cpu": "#9aa4b2", "ram": "#9aa4b2", "clock": "#9aa4b2",
+                                               "value": "#e6e9ee", "unit": "#6b7480", "bg": "#000000",
+                                               "graph": "#9aa4b2", "alarm": "#ff5a5a"},
+                "background": False, "opacity": 0.4, "outline": True, "units": False, "layout": "horizontal",
+                "radius": 4, "scale": 0.8, "graph_height": 18},
 }
-PRESET_NAMES = [("afterburner", "Clássico"), ("minimal", "Minimalista"), ("neon", "Neon"), ("compact", "Compacto")]
+PRESET_NAMES = [("afterburner", "Clássico"), ("minimal", "Minimalista"), ("neon", "Neon"), ("compact", "Compacto"),
+                ("cyber", "Cyber"), ("esports", "E-sports"), ("matrix", "Matrix"), ("synthwave", "Synthwave"),
+                ("ice", "Gelo"), ("retro", "Retrô"), ("fire", "Fogo"), ("stealth", "Discreto")]
 
 
 def settings(cfg: dict) -> dict:
@@ -97,7 +147,33 @@ def _first(ms, names) -> float | None:
     return None
 
 
-def readings(metrics) -> Readings:
+def system_ram() -> tuple[float, float] | None:
+    """(GB usados, GB no total) da memória física, igual ao Gerenciador de Tarefas (GlobalMemoryStatusEx).
+
+    A biblioteca de sensores tem também a memória virtual com os mesmos nomes de sensor ("Memory Used"), e pegar a
+    errada mostrava valores muito maiores do que a RAM de verdade."""
+    import sys
+
+    if sys.platform != "win32":
+        return None
+    import ctypes
+
+    class MEMORYSTATUSEX(ctypes.Structure):
+        _fields_ = [("dwLength", ctypes.c_uint32), ("dwMemoryLoad", ctypes.c_uint32),
+                    ("ullTotalPhys", ctypes.c_uint64), ("ullAvailPhys", ctypes.c_uint64),
+                    ("ullTotalPageFile", ctypes.c_uint64), ("ullAvailPageFile", ctypes.c_uint64),
+                    ("ullTotalVirtual", ctypes.c_uint64), ("ullAvailVirtual", ctypes.c_uint64),
+                    ("ullAvailExtendedVirtual", ctypes.c_uint64)]
+
+    st = MEMORYSTATUSEX()
+    st.dwLength = ctypes.sizeof(MEMORYSTATUSEX)
+    if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(st)):
+        return None
+    gb = 1024 ** 3
+    return (st.ullTotalPhys - st.ullAvailPhys) / gb, st.ullTotalPhys / gb
+
+
+def readings(metrics, ram: tuple[float, float] | None = None) -> Readings:
     """Escolhe, entre todos os sensores, os que o overlay mostra (GPU dedicada antes da integrada)."""
     r = Readings()
     gpus = [m for m in metrics if m.hw_type.startswith("Gpu")]
@@ -121,7 +197,12 @@ def readings(metrics) -> Readings:
                  max((m.value for m in temps if m.value is not None), default=None),
                  "load": _first([m for m in cpus if m.kind == "Load"], ("CPU Total",)),
                  "clock": sum(clocks) / len(clocks) if clocks else None}
-    mem = [m for m in metrics if m.hw_type == "Memory" and m.kind == "Data"]
+    if ram is not None:
+        r.ram, r.ram_total = ram
+        return r
+    # sem a leitura do Windows: só a memória física da biblioteca (nunca a "Virtual Memory")
+    mem = [m for m in metrics if m.hw_type == "Memory" and m.kind == "Data" and "virtual" not in m.hardware.lower()
+           and not m.name.lower().startswith("virtual")]
     used, free = _first(mem, ("Memory Used",)), _first(mem, ("Memory Available",))
     r.ram = used
     r.ram_total = used + free if used is not None and free is not None else None

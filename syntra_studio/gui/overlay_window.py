@@ -252,7 +252,7 @@ class OverlayController:
 
     def data(self) -> tuple[list[tuple], list[float]]:
         snap = self.win.fans.snapshot()
-        rd = overlay.readings(getattr(snap, "metrics", []))
+        rd = overlay.readings(getattr(snap, "metrics", []), overlay.system_ram())
         _pid, st = self.fps.current() if self.fps.running else (0, None)
         return overlay.rows(self.cfg["items"], rd, st, cfg=self.cfg), (st or {}).get("times", [])
 
