@@ -27,8 +27,6 @@ GLOBAL_RGB = (29, 30, 31)
 PLANE_A, PLANE_B, PLANE_C, SLOTS = 8, 134, 260, 126
 CHANNEL_PLANES = {"r": PLANE_A, "g": PLANE_C, "b": PLANE_B}  # inferência condicional (ver docstring)
 TAIL = (386, 520)
-MIN_INTERVAL = 1.0  # entre duas gravações
-SETTLE = 0.6  # espera a luz parar de mudar (ex.: arrastando a cor) antes de gravar
 REPORT_GAP = 0.004  # pausa entre os 3 relatórios de uma transação
 
 
@@ -195,14 +193,11 @@ def _quant(c: RGB) -> RGB:
 
 
 class UcalProDevice(Device):
-    """O comando capturado grava a luz na memória do teclado (como o "salvar" do app da Redragon): cada envio
-    regrava e o teclado pisca. Por isso ``static_only``: o motor manda só uma imagem quando o efeito muda, e aqui
-    ela só é gravada depois que parar de mudar.
+    """Redragon Ucal Pro: alterações ficam em rascunho até a pessoa mandar gravar.
 
-    Envio por uma thread própria: só o quadro mais recente, em ritmo fixo, uma transação por vez.
-
-    O motor de efeitos nunca espera o USB (a escrita de Feature Report bloqueia), quadros repetidos não saem
-    e, se o teclado cair, a thread reconecta com espera crescente sem travar o app.
+    Cada transação de Feature Report é persistida pelo controlador do teclado. Portanto,
+    set_frame nunca escreve no USB: a gravação só ocorre em store_frame/store_global,
+    acionados explicitamente pelo botão "Gravar na memória do teclado".
     """
 
     kind = "ucal"
@@ -213,15 +208,11 @@ class UcalProDevice(Device):
         self.io = transport
         self.t = templates()
         self.base = blank_individual(self.t)
-        # nome da tecla -> slot HID (calibrado pela pessoa); o mesmo dicionário da configuração, para salvar
         self.mapping = mapping if mapping is not None else {}
         self._zone = layout_zone()
-        self._cv = threading.Condition()
-        self._want: dict[int, RGB] | None = None  # quadro mais recente ainda não enviado
-        self._sent: dict[int, RGB] | None = None  # último quadro que o teclado recebeu
-        self._want_at = 0.0  # quando o quadro pendente mudou pela última vez
-        self._stop = False
-        self._thread: threading.Thread | None = None
+        self._preview_slots: dict[int, RGB] = {}
+        self._last_stored_slots: dict[int, RGB] | None = None
+        self._pending_global_color: RGB | None = None
 
     @property
     def id(self) -> str:
@@ -238,15 +229,10 @@ class UcalProDevice(Device):
     def hardware_effects(self) -> list[HardwareEffect]:
         return [HardwareEffect("global", "Cor única (comando global do teclado)", 1, False, False, False)]
 
-    def _drop_pending(self) -> None:
-        with self._cv:
-            self._want = None
-            self._sent = None
-
     def apply_hardware_effect(self, effect_id, colors=None, speed=2, direction=1) -> None:
+        """Seleciona o modo de cor global localmente; não grava até o usuário confirmar."""
         if effect_id == "global":
-            self._drop_pending()  # um quadro de efeito na fila não pode sobrescrever a cor única
-            self.io.send(build_global(self.t, (colors or [RGB(255, 255, 255)])[0]))
+            self._pending_global_color = (colors or [RGB(255, 255, 255)])[0]
 
     def slots_for(self, colors: list[RGB]) -> dict[int, RGB]:
         """Cor de cada slot: a calibração da pessoa vale; o resto usa o mapa provisório."""
@@ -260,77 +246,33 @@ class UcalProDevice(Device):
         return out
 
     def send_slots(self, slots: dict[int, RGB]) -> None:
-        """Envio imediato (calibração); descarta o quadro pendente do efeito."""
-        self._drop_pending()
+        """Escrita imediata reservada à calibração de um LED por vez."""
         self.io.send(build_individual(self.t, self.base, slots))
 
     def set_frame(self, frame: dict[int, list[RGB]]) -> None:
-        slots = {n: _quant(c) for n, c in self.slots_for(frame.get(0) or []).items()}
-        with self._cv:
-            if slots == self._sent or slots == self._want:
-                return
-            self._want = slots
-            self._want_at = time.monotonic()
-            if self._thread is None or not self._thread.is_alive():
-                self._stop = False
-                self._thread = threading.Thread(target=self._run, name="ucal-tx", daemon=True)
-                self._thread.start()
-            self._cv.notify()
+        """Atualiza apenas a prévia local; nunca grava dados no controlador."""
+        self._preview_slots = {
+            n: _quant(c) for n, c in self.slots_for(frame.get(0) or []).items()
+        }
 
-    def _run(self) -> None:
-        backoff = 0.0
-        last = 0.0
-        while True:
-            with self._cv:
-                while not self._stop and (self._want is None or self._want == self._sent):
-                    self._cv.wait(1.0)
-                if self._stop:
-                    return
-            wait = MIN_INTERVAL - (time.monotonic() - last)
-            if wait > 0:  # no máximo uma gravação a cada MIN_INTERVAL
-                time.sleep(wait)
-            while True:  # só grava quando a luz parar de mudar
-                with self._cv:
-                    calm = SETTLE - (time.monotonic() - self._want_at)
-                if calm <= 0 or self._stop:
-                    break
-                time.sleep(min(calm, 0.1))
-            with self._cv:
-                slots = self._want  # o mais recente (os intermediários foram descartados)
-                if slots is None or slots == self._sent:
-                    continue
-            try:
-                self.io.send(build_individual(self.t, self.base, slots))
-                with self._cv:
-                    self._sent = slots
-                    if self._want == slots:
-                        self._want = None
-                if backoff:
-                    log.info("Ucal Pro: conexão de volta")
-                backoff = 0.0
-            except (OSError, ValueError) as exc:
-                if not backoff:
-                    log.warning("Ucal Pro: %s; tentando de novo", exc)
-                self.io.close()
-                backoff = min(5.0, (backoff or 0.5) * 2)  # 1 s, 2 s, 4 s, 5 s...
-                time.sleep(backoff)
-            last = time.monotonic()
+    def store_frame(self, frame: dict[int, list[RGB]]) -> int:
+        """Grava uma imagem personalizada na memória do controlador em uma única transação."""
+        slots = {
+            n: _quant(c) for n, c in self.slots_for(frame.get(0) or []).items()
+        }
+        self.io.send(build_individual(self.t, self.base, slots))
+        self._last_stored_slots = dict(slots)
+        self._preview_slots = dict(slots)
+        self._pending_global_color = None
+        return len(slots)
 
-    def flush(self, timeout: float = 2.0) -> None:
-        """Espera o quadro pendente sair (usado nos testes)."""
-        end = time.monotonic() + timeout
-        while time.monotonic() < end:
-            with self._cv:
-                if self._want is None:
-                    return
-            time.sleep(0.01)
+    def store_global(self, color: RGB) -> None:
+        """Grava a cor única pelo comando global capturado do software da Redragon."""
+        self.io.send(build_global(self.t, color))
+        self._pending_global_color = color
+        self._last_stored_slots = None
 
     def close(self) -> None:
-        with self._cv:
-            self._stop = True
-            self._cv.notify()
-        if self._thread is not None:
-            self._thread.join(timeout=1.0)
         self.io.close()
 
 
