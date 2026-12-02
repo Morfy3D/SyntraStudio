@@ -151,6 +151,19 @@ def test_explicit_memory_write_propagates_disconnect():
     d.close()
 
 
+def test_manager_apply_does_not_write_ucal_memory(tmp_path):
+    from syntra_studio.manager import Manager
+
+    io = FakeIO()
+    device = ucal.UcalProDevice(io, {})
+    manager = Manager(Config(), config_path=tmp_path / "config.json")
+    manager.apply(device)
+    manager.apply_all()
+    assert io.sent == []
+    manager.shutdown()
+    device.close()
+
+
 def test_restore_last_stored_pattern_after_calibration():
     io = FakeIO()
     d = ucal.UcalProDevice(io, {})
