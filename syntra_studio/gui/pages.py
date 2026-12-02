@@ -673,10 +673,22 @@ class DevicePage(QWidget):
             color = RGB.from_hex(colors[0])
             job = lambda: self.device.store_global(color)
             success = "Cor única gravada na memória do Ucal Pro."
+        elif info["hw"]:
+            effect_id = int(str(info["effect"]).removeprefix("native_"))
+            colors = list(settings.colors) or ["#ffffff"]
+            color = RGB.from_hex(colors[0]) if info["colors"] else None
+            job = lambda: self.device.store_native_effect(
+                effect_id, color, brightness=float(settings.brightness), speed=float(settings.speed)
+            )
+            success = f"Modo RGB nativo {info['name']} gravado na memória do Ucal Pro."
         else:
             frame = preview_frame(settings, self.device, 0.0, EffectState(), self.win.manager.canvas)
-            job = lambda: self.device.store_frame(frame)
-            success = "Personalização gravada na memória do Ucal Pro."
+            if info["effect"] == "custom":
+                job = lambda: self.device.store_custom_frame(frame)
+                success = "Personalização por tecla gravada na memória do Ucal Pro."
+            else:
+                job = lambda: self.device.store_frame(frame)
+                success = "Imagem estática do efeito gravada na memória do Ucal Pro."
         if self.ucal is not None:
             self.ucal.set_saving()
         def done(result, exc):
