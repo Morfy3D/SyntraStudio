@@ -127,3 +127,46 @@ def test_custom_fan_and_component_names_are_reflected_in_both_rpm_selectors():
 
     assert pump == fans
     assert pump["/lpc/nct/fan/1"] == "Bomba do Water Cooler · Water Cooler"
+
+
+def test_display_refresh_interval_defaults_to_one_second():
+    service = IsengardService(FakeFanService(), Config(), port_provider=lambda: [])
+
+    assert service.display_refresh_interval() == 1.0
+
+
+def test_display_refresh_interval_is_configurable_clamped_and_persisted():
+    config = Config()
+    service = IsengardService(FakeFanService(), config, port_provider=lambda: [])
+
+    assert service.set_display_refresh_interval(2.5) == 2.5
+    assert config.isengard["display_refresh_interval"] == 2.5
+    assert service.display_refresh_interval() == 2.5
+    assert service.set_display_refresh_interval(0.1) == 0.5
+    assert service.set_display_refresh_interval(99) == 10.0
+
+
+def test_display_updates_obey_the_configured_interval():
+    service = IsengardService(FakeFanService(), Config(), port_provider=lambda: [])
+    service.set_display_refresh_interval(1.5)
+    sent = []
+    service.write_display_update = lambda values: sent.append(values)
+    values = {"temperature": 42.0, "pump_rpm": 1800, "fan_rpm": 1100}
+
+    assert service.update_display_if_due(values, now=10.0)
+    assert not service.update_display_if_due(values, now=11.4)
+    assert service.update_display_if_due(values, now=11.5)
+    assert sent == [values, values]
+
+
+def test_update_interval_change_resets_the_send_schedule():
+    service = IsengardService(FakeFanService(), Config(), port_provider=lambda: [])
+    service.set_display_refresh_interval(2.0)
+    sent = []
+    service.write_display_update = lambda values: sent.append(values)
+
+    assert service.update_display_if_due({}, now=10.0)
+    assert not service.update_display_if_due({}, now=11.0)
+    service.set_display_refresh_interval(3.0)
+    assert service.update_display_if_due({}, now=11.0)
+    assert len(sent) == 2
