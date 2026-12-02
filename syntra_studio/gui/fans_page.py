@@ -6,7 +6,7 @@ import time
 from collections import deque
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import QMimeData, QPointF, QRectF, Qt, Signal
+from PySide6.QtCore import QEvent, QMimeData, QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QDrag, QFont, QLinearGradient, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (QAbstractButton, QApplication, QColorDialog, QComboBox, QFrame, QGridLayout,
                                QHBoxLayout, QLineEdit, QMenu, QSizePolicy, QSlider, QVBoxLayout, QWidget)
@@ -480,6 +480,31 @@ class FanDashboardCard(QFrame):
         self.setObjectName("zoneEditor")
         self.setAcceptDrops(True)
 
+    def enable_child_drag(self) -> None:
+        for child in self.findChildren(QWidget):
+            child.installEventFilter(self)
+
+    def _start_drag(self) -> None:
+        drag = QDrag(self)
+        mime = QMimeData()
+        mime.setData(self.MIME, self.entry_id.encode("utf-8"))
+        drag.setMimeData(mime)
+        drag.exec(Qt.MoveAction)
+
+    def eventFilter(self, watched, event) -> bool:
+        if event.type() == QEvent.MouseButtonPress and event.button() == Qt.LeftButton:
+            self._press_pos = event.globalPosition().toPoint()
+        elif event.type() == QEvent.MouseMove and self._press_pos is not None:
+            if (event.buttons() & Qt.LeftButton and
+                    (event.globalPosition().toPoint() - self._press_pos).manhattanLength()
+                    >= QApplication.startDragDistance()):
+                self._start_drag()
+                self._press_pos = None
+                return True
+        elif event.type() == QEvent.MouseButtonRelease:
+            self._press_pos = None
+        return super().eventFilter(watched, event)
+
     def mousePressEvent(self, ev) -> None:
         self._press_pos = ev.position().toPoint() if ev.button() == Qt.LeftButton else None
         super().mousePressEvent(ev)
@@ -530,6 +555,31 @@ class SensorDashboardCard(QFrame):
         self.setObjectName("zoneEditor")
         self.setAcceptDrops(True)
         self.setContextMenuPolicy(Qt.DefaultContextMenu)
+
+    def enable_child_drag(self) -> None:
+        for child in self.findChildren(QWidget):
+            child.installEventFilter(self)
+
+    def _start_drag(self) -> None:
+        drag = QDrag(self)
+        mime = QMimeData()
+        mime.setData(self.MIME, self.entry_id.encode("utf-8"))
+        drag.setMimeData(mime)
+        drag.exec(Qt.MoveAction)
+
+    def eventFilter(self, watched, event) -> bool:
+        if event.type() == QEvent.MouseButtonPress and event.button() == Qt.LeftButton:
+            self._press_pos = event.globalPosition().toPoint()
+        elif event.type() == QEvent.MouseMove and self._press_pos is not None:
+            if (event.buttons() & Qt.LeftButton and
+                    (event.globalPosition().toPoint() - self._press_pos).manhattanLength()
+                    >= QApplication.startDragDistance()):
+                self._start_drag()
+                self._press_pos = None
+                return True
+        elif event.type() == QEvent.MouseButtonRelease:
+            self._press_pos = None
+        return super().eventFilter(watched, event)
 
     def mousePressEvent(self, ev) -> None:
         self._press_pos = ev.position().toPoint() if ev.button() == Qt.LeftButton else None
@@ -872,6 +922,7 @@ class FansPage(QWidget):
             for c in range(inner_cols):
                 body_layout.setColumnStretch(c, 1)
             panel_layout.addWidget(body)
+            panel.enable_child_drag()
             if collapsed:
                 body.setVisible(False)
             self.fan_panels[entry_id] = panel
@@ -1209,6 +1260,7 @@ class FansPage(QWidget):
                 else:
                     content.setVisible(False)
             card_layout.addStretch()
+            card.enable_child_drag()
             self.sensor_grid.addWidget(card, row, col, 1, span, Qt.AlignTop)
             col += span
             if col >= 3:
