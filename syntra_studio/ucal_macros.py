@@ -51,8 +51,6 @@ class MacroDefinition:
             raise ValueError("Modo de repetição inválido.")
         if not self.name.strip():
             raise ValueError("Dê um nome ao macro.")
-        if len(self.steps) == 0:
-            raise ValueError(f"O macro '{self.name}' não possui eventos.")
         for step in self.steps:
             step.validate()
 
