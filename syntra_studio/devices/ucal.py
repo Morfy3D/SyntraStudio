@@ -272,6 +272,14 @@ class UcalProDevice(Device):
         self._pending_global_color = color
         self._last_stored_slots = None
 
+    def restore_last_stored(self) -> None:
+        """Restaura o último padrão confirmado após uma calibração de slots."""
+        if self._pending_global_color is not None:
+            self.io.send(build_global(self.t, self._pending_global_color))
+        else:
+            slots = self._last_stored_slots or {}
+            self.io.send(build_individual(self.t, self.base, slots))
+
     def close(self) -> None:
         self.io.close()
 
