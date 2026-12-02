@@ -397,7 +397,13 @@ class FanCard(QAbstractButton):
         self.page, self.fan = page, fan
         self.setCheckable(True)
         self.setCursor(Qt.PointingHandCursor)
-        self.setFixedSize(CARD_W, CARD_H + GAP)  # o espaço até a fileira de baixo fica dentro do card: nada salta
+        self.setMinimumSize(180, CARD_H + GAP)
+        self.setMaximumHeight(CARD_H + GAP)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.customContextMenuRequested.connect(
+            lambda pos: self.page._fan_dashboard_menu(self.page._fan_entry_for(self.fan.id), self.mapToGlobal(pos))
+        )
 
     def title(self) -> str:
         return fan_settings(self.page.win.manager.config.fans, self.fan).get("name") or self.fan.name
@@ -411,7 +417,7 @@ class FanCard(QAbstractButton):
         g.setBrush(QColor(p.raised) if (on or hover) else QColor(p.surface))
         g.setPen(QPen(QColor(p.accent), 2) if on else QPen(QColor(p.accent if hover else p.line), 1))
         g.drawRoundedRect(r, 14, 14)
-        blue = QColor("#4DA8FF")
+        blue = QColor(self.page._fan_color(self.fan.id))
         g.drawPixmap(int(r.left() + 14), int(r.top() + 14), icon_pixmap("fan", blue.name(), 22))
         f = QFont(self.font())
         f.setPixelSize(14)
@@ -444,6 +450,56 @@ class FanCard(QAbstractButton):
     def leaveEvent(self, ev) -> None:  # noqa: N802
         self.update()
         super().leaveEvent(ev)
+
+
+class FanDashboardCard(QFrame):
+    """Painel de ventoinhas; cartões internos continuam clicáveis para abrir controles."""
+
+    MIME = "application/x-syntra-fan-panel"
+
+    def __init__(self, page: "FansPage", entry_id: str) -> None:
+        super().__init__()
+        self.page, self.entry_id = page, entry_id
+        self._press_pos = None
+        self.setObjectName("zoneEditor")
+        self.setAcceptDrops(True)
+
+    def mousePressEvent(self, ev) -> None:
+        self._press_pos = ev.position().toPoint() if ev.button() == Qt.LeftButton else None
+        super().mousePressEvent(ev)
+
+    def mouseMoveEvent(self, ev) -> None:
+        if (self._press_pos is None or not (ev.buttons() & Qt.LeftButton)
+                or (ev.position().toPoint() - self._press_pos).manhattanLength() < QApplication.startDragDistance()):
+            return
+        drag = QDrag(self)
+        mime = QMimeData()
+        mime.setData(self.MIME, self.entry_id.encode("utf-8"))
+        drag.setMimeData(mime)
+        drag.exec(Qt.MoveAction)
+        self._press_pos = None
+
+    def dragEnterEvent(self, ev) -> None:
+        if ev.mimeData().hasFormat(self.MIME):
+            source = bytes(ev.mimeData().data(self.MIME)).decode("utf-8", "replace")
+            if source != self.entry_id:
+                ev.setDropAction(Qt.MoveAction)
+                ev.accept()
+                return
+        ev.ignore()
+
+    def dropEvent(self, ev) -> None:
+        if not ev.mimeData().hasFormat(self.MIME):
+            ev.ignore()
+            return
+        source = bytes(ev.mimeData().data(self.MIME)).decode("utf-8", "replace")
+        self.page._merge_fan_entries(source, self.entry_id)
+        ev.setDropAction(Qt.MoveAction)
+        ev.accept()
+
+    def contextMenuEvent(self, ev) -> None:
+        self.page._fan_dashboard_menu(self.entry_id, ev.globalPos())
+        ev.accept()
 
 
 class SensorDashboardCard(QFrame):
@@ -504,6 +560,7 @@ class FansPage(QWidget):
         self.temps = []
         self.rows: dict[str, FanRow] = {}  # só a fan aberta
         self.cards: dict[str, FanCard] = {}
+        self.fan_panels: dict[str, FanDashboardCard] = {}
         self.tiles: list[SensorTile] = []
         self.sensor_cards: dict[str, SensorDashboardCard] = {}
         self.hist: dict[str, deque] = {}
