@@ -1,14 +1,11 @@
-"""Calibração do Redragon Ucal Pro: acende um slot HID por vez e a pessoa clica na tecla que acendeu.
-
-O protocolo não diz qual slot é qual tecla, então nada é mapeado por palpite: só o que a pessoa confirmar.
-"""
+"""Personalização e calibração do Redragon Ucal Pro com gravação explícita na memória."""
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QHBoxLayout
+from PySide6.QtWidgets import QCheckBox, QHBoxLayout, QVBoxLayout, QWidget
 
 from ..color import RGB
 from ..devices.ucal import SLOTS
@@ -23,13 +20,48 @@ PROBE = RGB(255, 255, 255)
 
 
 class UcalCalibration:
-    """Seção da página do Ucal Pro com o modo de calibração."""
+    """Painel de edição em rascunho, gravação explícita e calibração tecla -> slot."""
 
-    def __init__(self, win: "MainWindow", device) -> None:
+    def __init__(self, win: "MainWindow", device, editable_sections=None, on_store=None) -> None:
         self.win, self.d = win, device
-        self.box, lay = section("Calibrar teclas",
-                                "O teclado não informa qual LED é qual tecla. Clique em Começar: um LED acende em "
-                                "branco; clique no desenho a tecla que acendeu. Se nenhuma acendeu, pule.")
+        self.editable_sections = list(editable_sections or [])
+        self.on_store = on_store
+        self._dirty = False
+        self._saving = False
+
+        self.box = QWidget()
+        root = QVBoxLayout(self.box)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(14)
+
+        self.memory_box, ml = section(
+            "Memória do teclado",
+            "Edite as cores e as teclas acima sem enviar nada ao USB. Quando terminar, grave uma única vez no "
+            "controlador. O padrão gravado continua no teclado mesmo depois de fechar o Syntra.",
+        )
+        controls = QHBoxLayout()
+        self.customize = QCheckBox("Personalizar iluminação")
+        self.customize.setAccessibleName("Ativar personalização do Ucal Pro")
+        self.customize.toggled.connect(self._set_customization)
+        controls.addWidget(self.customize)
+        self.save_button = button("Gravar na memória do teclado", "primary")
+        self.save_button.setEnabled(False)
+        self.save_button.clicked.connect(self._store)
+        controls.addWidget(self.save_button)
+        controls.addStretch()
+        ml.addLayout(controls)
+        self.memory_status = label(
+            "Modo de edição desligado. Ative Personalizar iluminação para editar o rascunho.",
+            "muted", wrap=True,
+        )
+        ml.addWidget(self.memory_status)
+        root.addWidget(self.memory_box)
+
+        self.calibration_box, lay = section(
+            "Calibrar teclas",
+            "O teclado não informa qual LED é qual tecla. Clique em Começar: um LED acende em branco; clique no "
+            "desenho a tecla que acendeu. Se nenhuma acendeu, pule. A calibração faz gravações de teste pontuais.",
+        )
         self.status = label("", "muted", wrap=True)
         lay.addWidget(self.status)
         row = QHBoxLayout()
@@ -51,10 +83,58 @@ class UcalCalibration:
         self.keys.painted.connect(self._clicked)
         win.theme_widget(self.keys)
         lay.addWidget(self.keys)
+        root.addWidget(self.calibration_box)
+
         self.history: list[str] = []
         self.slot = self._next_free(0)
         self.active = False
+        for widget in self.editable_sections:
+            widget.setEnabled(False)
         self._refresh()
+
+    def _set_customization(self, enabled: bool) -> None:
+        for widget in self.editable_sections:
+            widget.setEnabled(enabled)
+        if enabled:
+            self.mark_pending()
+        else:
+            self.memory_status.setText(
+                "Edição pausada. As alterações feitas anteriormente continuam salvas no rascunho local."
+                if self._dirty else "Modo de edição desligado."
+            )
+            self.save_button.setEnabled(False)
+
+    def mark_pending(self) -> None:
+        self._dirty = True
+        if self.customize.isChecked():
+            self.memory_status.setText(
+                "Alterações pendentes. Nada foi enviado ao teclado ainda. Clique em Gravar na memória quando terminar."
+            )
+            self.save_button.setEnabled(not self._saving)
+
+    def set_saving(self) -> None:
+        self._saving = True
+        self.save_button.setEnabled(False)
+        self.memory_status.setText("Gravando a personalização na memória do controlador…")
+
+    def set_save_error(self, error: str) -> None:
+        self._saving = False
+        self._dirty = True
+        self.memory_status.setText(f"Falha ao gravar: {error}")
+        self.save_button.setEnabled(self.customize.isChecked())
+
+    def mark_saved(self) -> None:
+        self._saving = False
+        self._dirty = False
+        self.memory_status.setText(
+            "Personalização gravada na memória do teclado. O Syntra não precisa ficar aberto para manter essas cores."
+        )
+        self.save_button.setEnabled(False)
+
+    def _store(self) -> None:
+        if not self.customize.isChecked() or self._saving or self.on_store is None:
+            return
+        self.on_store()
 
     def _next_free(self, n: int) -> int:
         used = set(self.d.mapping.values())
@@ -85,12 +165,18 @@ class UcalCalibration:
                 self.win.toast(f"Ucal Pro: {exc}", "error")
         self.win.worker.submit(lambda: self.d.send_slots(slots), done)
 
+    def _restore_stored(self) -> None:
+        def done(_res, exc):
+            if exc is not None:
+                self.win.toast(f"Não foi possível restaurar a iluminação gravada: {exc}", "error")
+        self.win.worker.submit(self.d.restore_last_stored, done)
+
     def _light(self) -> None:
         if self.slot >= SLOTS:
             return
-        self.win.manager.engine.set_job(self.d, None)  # o efeito normal fica parado durante a calibração
+        self.win.manager.engine.set_job(self.d, None)
         self.active = True
-        self._send({self.slot: PROBE})  # só este slot aceso, o resto apagado
+        self._send({self.slot: PROBE})
         self._refresh()
 
     def _advance(self, n: int) -> None:
@@ -99,7 +185,7 @@ class UcalCalibration:
             self._light()
         else:
             self.active = False
-            self._send({})
+            self._restore_stored()
             self._refresh()
 
     def _clicked(self, i: int) -> None:
@@ -131,11 +217,11 @@ class UcalCalibration:
         self.history.clear()
         self.win._save_timer.start()
         self.slot, self.active = 0, False
-        self._send({})
+        self._restore_stored()
         self._refresh()
 
     def finish(self) -> None:
-        """Ao sair da página, o efeito normal do teclado volta."""
+        """Encerra calibração e restaura a última imagem confirmada no controlador."""
         if self.active:
             self.active = False
-            self.win.manager.apply(self.d)
+            self._restore_stored()
