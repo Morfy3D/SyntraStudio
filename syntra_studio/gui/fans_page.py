@@ -16,7 +16,7 @@ from ..fans import (DEFAULT_FAILSAFE, PRESET_NAMES, PRESETS, FanChannel, RpmSens
                     fan_settings, rpm_sensor_name, visible_fan_channels)
 from .. import sensor_layout
 from .pages import page_base, section
-from .games_page import Expander, GridHost
+from .games_page import Expander
 from .widgets import ChipGroup, Stepper, ThemedWidget, ToggleSwitch, button, clear_layout, icon_pixmap, label
 
 if TYPE_CHECKING:
@@ -662,13 +662,15 @@ class FansPage(QWidget):
             "direito você pode separar, minimizar, reorganizar, redimensionar e escolher cores individuais. "
             "Ao fechar o Syntra, as ventoinhas voltam ao controle automático do hardware.",
         )
-        self.host = GridHost()
+        # QGridLayout já redimensiona os cartões. Não reconstruir os widgets dentro de
+        # resizeEvent: isso mudava a altura do host, disparava outro resize e fazia a
+        # página inteira oscilar (inclusive o cabeçalho e as descrições).
+        self.host = QWidget()
         self.host.setObjectName("clear")
         self.grid = QGridLayout(self.host)
         self.grid.setContentsMargins(0, 4, 0, 4)
         self.grid.setHorizontalSpacing(GAP)
         self.grid.setVerticalSpacing(0)
-        self.host.resized.connect(self._relayout)
         self.expander = Expander()
         fl.addWidget(self.host)
         self.empty_toggle = ToggleSwitch("Mostrar saídas sem rotação (0 RPM)", False)
@@ -945,7 +947,8 @@ class FansPage(QWidget):
             old_panel.deleteLater()
 
     def _relayout(self, force: bool = False) -> None:
-        # O painel usa layout independente dos sensores; largura é recalculada pela grade responsiva.
+        # Chamado apenas quando a estrutura lógica muda (cards, grupos ou expansão).
+        # Mudanças de tamanho são resolvidas automaticamente pelo QGridLayout.
         self._rebuild_fan_dashboard()
 
     def select(self, fid: str) -> None:

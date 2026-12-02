@@ -55,6 +55,28 @@ def normalize_display_refresh_interval(value) -> float:
     return round(min(MAX_DISPLAY_REFRESH_INTERVAL, max(MIN_DISPLAY_REFRESH_INTERVAL, seconds)), 1)
 
 
+def serial_access_denied(exc: BaseException) -> bool:
+    """Reconhece a porta CH340 ocupada/negada, inclusive quando o pyserial a encapsula."""
+    detail = str(exc).casefold()
+    return (
+        isinstance(exc, PermissionError)
+        or "permissionerror" in detail
+        or "acesso negado" in detail
+        or "winerror 5" in detail
+    )
+
+
+def serial_retry_delay(exc: BaseException, previous_delay: float = 0.0) -> float:
+    """Evita tentar abrir COM3 a cada 100 ms quando outro processo mantém a porta ocupada."""
+    if serial_access_denied(exc):
+        try:
+            previous = max(0.0, float(previous_delay))
+        except (TypeError, ValueError):
+            previous = 0.0
+        return min(30.0, max(5.0, previous * 2.0))
+    return 2.0
+
+
 def encode_status_packet(temperature: float, pump_rpm: float, fan_rpm: float) -> bytes:
     """Monta [01 01][temperatura x10 BE][bomba BE][fans BE], sem checksum."""
     values = (float(temperature), float(pump_rpm), float(fan_rpm))
@@ -400,6 +422,7 @@ class IsengardService:
 
     def _transmit_loop(self) -> None:
         last_keepalive = time.monotonic()
+        retry_delay = 0.0
         while not self._stop.is_set():
             status = self.status()
             if not self.transmission_enabled():
@@ -421,11 +444,13 @@ class IsengardService:
                     ack = self.write_display_update(values)
                     if not was_open and self._transport.is_open:
                         last_keepalive = time.monotonic()
+                    retry_delay = 0.0
                     self._set_transmission_state(
                         f"Dados enviados para {status.port} · " +
                         ("ACK recebido." if ack else "sem ACK (bytes enviados).")
                     )
                 elif not all_values_ready:
+                    retry_delay = 0.0
                     self._set_transmission_state(
                         "Aguardando seleção/leitura dos três sensores: temperatura, bomba e fans."
                     )
@@ -440,8 +465,19 @@ class IsengardService:
                     last_keepalive = time.monotonic()
             except Exception as exc:
                 self._transport.close()
-                log.warning("Isengard: falha na transmissão serial: %s", exc)
-                self._set_transmission_state(f"Falha em {status.port}: {exc}")
+                retry_delay = serial_retry_delay(exc, retry_delay)
+                if serial_access_denied(exc):
+                    message = (
+                        f"Acesso negado à {status.port}. Feche outro aplicativo que esteja usando essa porta "
+                        f"serial. Nova tentativa em {retry_delay:.0f} s."
+                    )
+                else:
+                    message = f"Falha em {status.port}: {exc}. Nova tentativa em {retry_delay:.0f} s."
+                log.warning("Isengard: %s", message)
+                self._set_transmission_state(message)
+                if self._stop.wait(retry_delay):
+                    break
+                continue
             self._stop.wait(0.1)
 
     def snapshot(self) -> Snapshot:

@@ -7,6 +7,8 @@ from syntra_studio.isengard import (
     PortCandidate,
     IsengardSerialTransport,
     encode_status_packet,
+    serial_access_denied,
+    serial_retry_delay,
     USB_PID,
     USB_VID,
     fan_rpm_options,
@@ -146,6 +148,20 @@ def test_status_packet_clamps_values_to_display_ranges():
 def test_status_packet_rejects_non_finite_sensor_values():
     with pytest.raises(ValueError):
         encode_status_packet(float("nan"), 1800, 1100)
+
+
+def test_serial_access_denied_uses_bounded_exponential_backoff():
+    wrapped_windows_error = RuntimeError(
+        "could not open port 'COM3': PermissionError(13, 'Acesso negado.', None, 5)"
+    )
+
+    assert serial_access_denied(PermissionError("Acesso negado"))
+    assert serial_access_denied(wrapped_windows_error)
+    assert serial_retry_delay(wrapped_windows_error) == 5.0
+    assert serial_retry_delay(wrapped_windows_error, 5.0) == 10.0
+    assert serial_retry_delay(wrapped_windows_error, 10.0) == 20.0
+    assert serial_retry_delay(wrapped_windows_error, 20.0) == 30.0
+    assert serial_retry_delay(RuntimeError("timeout")) == 2.0
 
 
 def test_serial_transport_opens_ch340_using_115200_8n1_and_reads_ack():
