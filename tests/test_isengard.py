@@ -124,7 +124,7 @@ class FakeSerial:
         pass
 
     def read(self, size):
-        return b"\\x21"
+        return bytes((0x21,))
 
     def close(self):
         self.closed = True
@@ -165,7 +165,7 @@ def test_serial_transport_opens_ch340_using_115200_8n1_and_reads_ack():
         "stopbits": 1, "timeout": 0.15, "write_timeout": 1.0,
     }
     assert created[0].writes == [bytes((0x01, 0x01, 0x00, 0x2A, 0x07, 0x08, 0x04, 0x4C))]
-    assert response == b"\\x21"
+    assert response == bytes((0x21,))
     transport.close()
     assert created[0].closed
 
