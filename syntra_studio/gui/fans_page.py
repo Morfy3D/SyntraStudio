@@ -732,12 +732,14 @@ class FansPage(QWidget):
         sensor_layout.move_entry(layout, entry_id, delta)
         self._save_fan_dashboard()
 
-    def _merge_fan_entries(self, source_id: str, target_id: str) -> None:
+    def _merge_fan_entries(self, source_id: str, target_id: str) -> str:
         layout = self.win.manager.config.fans.setdefault("fan_dashboard", self._fan_dashboard_layout())
         group_id = sensor_layout.merge_entries(layout, source_id, target_id)
         if group_id != target_id:
+            sensor_layout.set_group_name(layout, group_id, "Grupo de ventoinhas")
             self.win.toast("Painéis de ventoinhas agrupados.")
             self._save_fan_dashboard()
+        return group_id
 
     def _split_fan_panel(self, entry_id: str) -> None:
         layout = self.win.manager.config.fans.setdefault("fan_dashboard", self._fan_dashboard_layout())
