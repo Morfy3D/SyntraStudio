@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (QAbstractButton, QApplication, QColorDialog, QCom
 
 from .. import elevation
 from ..fans import (DEFAULT_FAILSAFE, PRESET_NAMES, PRESETS, FanChannel, RpmSensor, component_display_name,
-                    fan_settings, rpm_sensor_name)
+                    fan_settings, rpm_sensor_name, visible_fan_channels)
 from .. import sensor_layout
 from .pages import page_base, section
 from .games_page import Expander, GridHost
@@ -671,7 +671,7 @@ class FansPage(QWidget):
         self.host.resized.connect(self._relayout)
         self.expander = Expander()
         fl.addWidget(self.host)
-        self.empty_toggle = ToggleSwitch("Mostrar saídas sem fan ligada (0 RPM)", False)
+        self.empty_toggle = ToggleSwitch("Mostrar saídas sem rotação (0 RPM)", False)
         self.empty_toggle.toggled.connect(lambda *_: self._rebuild(force=True))
         win.theme_widget(self.empty_toggle)
         fl.addWidget(self.empty_toggle)
@@ -720,9 +720,11 @@ class FansPage(QWidget):
         return self.temps[0].id if self.temps else ""
 
     def _visible_fans(self, fans):
-        show_empty = self.empty_toggle.isChecked()
-        return [f for f in fans if show_empty or "gpu" in f.id.lower() or (f.rpm or 0) > 0
-                or fan_settings(self.win.manager.config.fans, f)["mode"] != "auto"]
+        return visible_fan_channels(
+            fans,
+            self.win.manager.config.fans,
+            show_stopped=self.empty_toggle.isChecked(),
+        )
 
     # -- fans em cards ----------------------------------------------------------
     # -- painel personalizável de ventoinhas ----------------------------------

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "syntra-studio"
-version = "0.7.4"
+version = "0.7.6"
 description = "Controle de RGB para periféricos: núcleo do OpenRGB embutido"
 license = { text = "GPL-2.0-or-later" }
 readme = "README.md"

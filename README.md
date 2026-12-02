@@ -31,7 +31,7 @@ O OpenRGB não precisa estar instalado, aberto ou executando como servidor separ
 
 O foco de distribuição e suporte do projeto é **Windows 10 e Windows 11 (64 bits)**. A presença de caminhos internos para outros sistemas não significa que exista um fluxo oficial de build, instalação ou suporte para eles.
 
-> **Versão do código:** `0.7.2` (`syntra_studio/__init__.py` e `pyproject.toml`).
+> **Versão do código:** `0.7.6` (`syntra_studio/__init__.py` e `pyproject.toml`).
 
 ## Funcionalidades
 

@@ -106,6 +106,18 @@ def fan_settings(cfg: dict, control: FanChannel) -> dict:
     return c
 
 
+def visible_fan_channels(fans: list[FanChannel], cfg: dict, show_stopped: bool = False) -> list[FanChannel]:
+    """Mantém canais com RPM desconhecido; oculta apenas saídas que reportam zero."""
+    visible = []
+    for fan in fans:
+        if show_stopped or "gpu" in fan.id.lower():
+            visible.append(fan)
+            continue
+        if fan.rpm is None or fan.rpm > 0 or fan_settings(cfg, fan)["mode"] != "auto":
+            visible.append(fan)
+    return visible
+
+
 def rpm_control_identifier(sensor_id: str) -> str:
     """Converte o ID de leitura /fan/ para o ID de controle /control/ correspondente."""
     sid = str(sensor_id)

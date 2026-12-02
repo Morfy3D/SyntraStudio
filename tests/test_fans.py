@@ -2,7 +2,7 @@ import time
 
 from syntra_studio.config import Config
 from syntra_studio.fans import (FanChannel, FanService, RpmSensor, Temp, _enable_sensor_groups,
-                                compute_targets, curve_value)
+                                compute_targets, curve_value, visible_fan_channels)
 
 
 def fan(cid, name, lo=0, hi=100):
@@ -11,6 +11,20 @@ def fan(cid, name, lo=0, hi=100):
 
 FANS = [fan("c/0", "CPU Fan"), fan("c/1", "Pump Fan"), fan("c/2", "System Fan #1"), fan("g/1", "GPU Fan 1", 30, 100)]
 TEMPS = [Temp("t/cpu", "CPU", "placa", 50.0), Temp("t/gpu", "GPU Core", "gpu", 60.0)]
+
+
+
+def test_visible_fans_distinguishes_unknown_rpm_from_stopped():
+    unknown = FanChannel("c/unknown", "System Fan #4", "placa", None, None, 0, 100)
+    stopped = FanChannel("c/stopped", "System Fan #5", "placa", 0.0, 0.0, 0, 100)
+    running = fan("c/running", "System Fan #1")
+    manual = FanChannel("c/manual", "System Fan #2", "placa", 0.0, 35.0, 0, 100)
+    cfg = {"controls": {"c/manual": {"mode": "fixed", "fixed": 35}}}
+
+    assert visible_fan_channels([unknown, stopped, running, manual], cfg) == [unknown, running, manual]
+    assert visible_fan_channels([unknown, stopped, running, manual], cfg, show_stopped=True) == [
+        unknown, stopped, running, manual
+    ]
 
 
 def test_lhm_sensor_groups_include_dimm_memory():
