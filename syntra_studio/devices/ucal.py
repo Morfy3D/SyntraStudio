@@ -15,9 +15,11 @@ import json
 import logging
 import threading
 import time
+from datetime import datetime
 from pathlib import Path
 
 from ..color import BLACK, RGB
+from ..config import config_dir
 from .base import Device, HardwareEffect, Zone
 
 log = logging.getLogger(__name__)
@@ -29,6 +31,24 @@ CHANNEL_PLANES = {"r": PLANE_A, "g": PLANE_C, "b": PLANE_B}  # inferência condi
 TAIL = (386, 520)
 REPORT_GAP = 0.004  # pausa entre os 3 relatórios de uma transação
 UCAL_PRO_SIGNATURE = bytes.fromhex("0300000000ba")
+NATIVE_EFFECTS = {
+    0: ("Desligado", None, False),
+    1: ("Fixo", 0x3A, True),
+    2: ("Respiração", 0x3C, True),
+    3: ("Arco-íris", 0x3E, False),
+    4: ("Flash", 0x40, True),
+    5: ("Chuva", 0x42, True),
+    7: ("Ondas", 0x46, True),
+    8: ("Estrelas", 0x48, True),
+    10: ("Fluxo contínuo", 0x4C, True),
+    11: ("Fluxo", 0x4E, True),
+    12: ("Sombra", 0x50, True),
+    13: ("Onda senoidal", 0x52, True),
+    15: ("Moinho", 0x54, True),
+    16: ("Cascata", 0x58, True),
+    17: ("Florescer", 0x5A, True),
+}
+USER_COLOR_EFFECTS = {1, 2, 4, 5, 7, 8, 10, 11, 12, 13}
 MACRO_PAGE_SIZE = 512
 MACRO_MAX_PAGES = 8
 KEYMAP_LAYERS = 3
@@ -255,6 +275,9 @@ class UcalProDevice(Device):
         self.signature: bytes | None = None
         self.macro_supported = False
         self.macro_status = "Identidade do controlador ainda não verificada."
+        self._last_stored_kind = ""
+        self._last_native_snapshot: tuple[bytes, bytes | None] | None = None
+        self._last_stored_reports: list[bytes] | None = None
 
     def _read_request(self, command: int, index: int, length: int) -> bytes:
         frame = bytearray(LENGTH)
@@ -354,12 +377,21 @@ class UcalProDevice(Device):
         return [self._zone]
 
     def hardware_effects(self) -> list[HardwareEffect]:
-        return [HardwareEffect("global", "Cor única (comando global do teclado)", 1, False, False, False)]
+        effects = [HardwareEffect("global", "Cor única (modo legado)", 1, False, False, False)]
+        if self.macro_supported:
+            for effect_id, (name, _offset, has_color) in NATIVE_EFFECTS.items():
+                effects.append(HardwareEffect(
+                    f"native_{effect_id}", name, 1 if has_color else 0,
+                    bool(effect_id and _offset is not None), False, bool(effect_id)
+                ))
+        return effects
 
     def apply_hardware_effect(self, effect_id, colors=None, speed=2, direction=1) -> None:
-        """Seleciona o modo de cor global localmente; não grava até o usuário confirmar."""
+        """Guarda a seleção nativa como rascunho; a memória só muda no botão Gravar."""
         if effect_id == "global":
             self._pending_global_color = (colors or [RGB(255, 255, 255)])[0]
+        else:
+            self._pending_native_effect = str(effect_id)
 
     def slots_for(self, colors: list[RGB]) -> dict[int, RGB]:
         """Cor de cada slot: a calibração da pessoa vale; o resto usa o mapa provisório."""
@@ -393,17 +425,125 @@ class UcalProDevice(Device):
         self._pending_global_color = None
         return len(slots)
 
+    def _read_checked_block(self, command: int, length: int, marker_offset: int | None = None) -> bytes:
+        request = self._read_request(command, 0, length)
+        first = self.io.read_feature(request)[8:8 + length]
+        second = self.io.read_feature(request)[8:8 + length]
+        if len(first) != length or first != second:
+            raise OSError(f"Leitura instável do bloco HID 0x{command:02X}; nada foi gravado.")
+        if not any(first):
+            raise OSError(f"Bloco HID 0x{command:02X} veio zerado; gravação bloqueada.")
+        if marker_offset is not None:
+            if first[marker_offset:marker_offset + 2] != bytes([0x5A, 0xA5]):
+                raise OSError(f"Assinatura do bloco HID 0x{command:02X} não confere; gravação bloqueada.")
+        return bytes(first)
+
+    def _write_block(self, command: int, data: bytes, declared_length: int | None = None) -> None:
+        if len(data) > LENGTH - 8:
+            raise ValueError("Bloco excede o tamanho do relatório HID.")
+        length = len(data) if declared_length is None else int(declared_length)
+        if length < len(data) or length > LENGTH - 8:
+            raise ValueError("Comprimento declarado do relatório HID inválido.")
+        frame = bytearray(LENGTH)
+        frame[0:8] = bytes([0x06, command, 0, 0, 1, 0, length & 0xFF, (length >> 8) & 0xFF])
+        frame[8:8 + len(data)] = data
+        self.io.send([bytes(frame)])
+        time.sleep(0.06)
+
+    def _backup_native_state(self, config: bytes, colors: bytes | None) -> Path:
+        directory = config_dir() / "ucal-rgb-backups"
+        directory.mkdir(parents=True, exist_ok=True)
+        path = directory / f"ucal-rgb-{datetime.now():%Y%m%d-%H%M%S-%f}.json"
+        payload = {
+            "format": 1,
+            "device_signature": self.signature.hex() if self.signature else None,
+            "created_at": datetime.now().isoformat(timespec="seconds"),
+            "config_hex": config.hex(),
+            "color_table_hex": colors.hex() if colors is not None else None,
+        }
+        path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        return path
+
+    def store_native_effect(self, effect_id: int, color: RGB | None = None,
+                            brightness: float = 1.0, speed: float = 1.0) -> Path:
+        """Altera modo nativo via read-modify-write, exige identidade e marcadores e confirma por releitura."""
+        if not self.macro_supported or self.signature != UCAL_PRO_SIGNATURE:
+            raise PermissionError(self.macro_status)
+        if effect_id not in NATIVE_EFFECTS:
+            raise ValueError(f"Modo nativo {effect_id} não está validado para este firmware.")
+
+        config = self._read_checked_block(0x84, 0x80, 0x7E)
+        name, offset, has_color = NATIVE_EFFECTS[effect_id]
+        color_table = None
+        old_color_table = None
+
+        if has_color and effect_id in USER_COLOR_EFFECTS:
+            color_table = self._read_checked_block(0x8A, 0x200, 506)
+            old_color_table = color_table
+            if color is not None:
+                mutable = bytearray(color_table)
+                palette_offset = effect_id * 21
+                mutable[palette_offset:palette_offset + 3] = bytes([color.r, color.g, color.b])
+                color_table = bytes(mutable)
+
+        mutable_config = bytearray(config)
+        mutable_config[0x0A] = effect_id
+        mutable_config[0x09] = 0
+        if offset is not None:
+            mutable_config[offset] = max(0, min(9, round(float(brightness) * 9)))
+            speed_level = max(0, min(4, round(float(speed))))
+            color_nibble = 0 if has_color else (7 if effect_id == 3 else 0)
+            mutable_config[offset + 1] = (speed_level << 4) | color_nibble
+
+        backup_path = self._backup_native_state(config, old_color_table)
+        if color_table is not None and color_table != old_color_table:
+            self._write_block(0x0A, color_table)
+            check_colors = self._read_checked_block(0x8A, 0x200, 506)
+            if check_colors != color_table:
+                raise OSError("O teclado não confirmou a gravação da tabela RGB; consulte o backup local.")
+        self._write_block(0x04, bytes(mutable_config))
+        check_config = self._read_checked_block(0x84, 0x80, 0x7E)
+        if check_config != bytes(mutable_config):
+            raise OSError("O teclado não confirmou o modo RGB gravado; consulte o backup local.")
+
+        self._last_native_snapshot = (bytes(mutable_config), color_table or old_color_table)
+        self._last_stored_kind = "native"
+        self._pending_native_effect = f"native_{effect_id}"
+        return backup_path
+
+    def store_custom_frame(self, frame: dict[int, list[RGB]]) -> int:
+        """Grava a imagem por tecla e seleciona o modo de desenho personalizado quando identificável."""
+        count = self.store_frame(frame)
+        if self.macro_supported:
+            config = self._read_checked_block(0x84, 0x80, 0x7E)
+            mutable = bytearray(config)
+            mutable[0x0A] = 21
+            mutable[0x09] = 1
+            self._write_block(0x04, bytes(mutable))
+            if self._read_checked_block(0x84, 0x80, 0x7E) != bytes(mutable):
+                raise OSError("O teclado não confirmou o modo personalizado por tecla.")
+        self._last_stored_kind = "individual"
+        return count
+
     def store_global(self, color: RGB) -> None:
         """Grava a cor única pelo comando global capturado do software da Redragon."""
-        self.io.send(build_global(self.t, color))
+        reports = build_global(self.t, color)
+        self.io.send(reports)
         self._pending_global_color = color
         self._last_stored_slots = None
+        self._last_stored_kind = "global"
+        self._last_stored_reports = reports
 
     def restore_last_stored(self) -> None:
-        """Restaura o último padrão confirmado após uma calibração de slots."""
-        if self._pending_global_color is not None:
-            self.io.send(build_global(self.t, self._pending_global_color))
-        else:
+        """Restaura a última configuração confirmada depois de um teste de calibração."""
+        if self._last_stored_kind == "native" and self._last_native_snapshot is not None:
+            config, colors = self._last_native_snapshot
+            if colors is not None:
+                self._write_block(0x0A, colors)
+            self._write_block(0x04, config)
+        elif self._last_stored_reports is not None:
+            self.io.send(self._last_stored_reports)
+        elif self._last_stored_kind == "individual":
             slots = self._last_stored_slots or {}
             self.io.send(build_individual(self.t, self.base, slots))
 
