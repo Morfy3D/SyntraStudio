@@ -24,6 +24,7 @@ def test_normalize_layout_keeps_order_and_adds_new_hardware():
     )
     assert layout["order"] == ["cpu", "gpu", "ram"]
     assert layout["components"]["cpu"]["color"] == "#123456"
+    assert components_for(layout, "ram") == ["ram"]
 
 
 def test_merge_and_split_component_cards():
