@@ -400,6 +400,7 @@ class FanCard(QAbstractButton):
         self.setMinimumSize(180, CARD_H + GAP)
         self.setMaximumHeight(CARD_H + GAP)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.setAcceptDrops(True)
         self.setContextMenuPolicy(Qt.CustomContextMenu)
         self.customContextMenuRequested.connect(
             lambda pos: self.page._fan_dashboard_menu(self.page._fan_entry_for(self.fan.id), self.mapToGlobal(pos))
@@ -450,6 +451,21 @@ class FanCard(QAbstractButton):
     def leaveEvent(self, ev) -> None:  # noqa: N802
         self.update()
         super().leaveEvent(ev)
+
+    def dragEnterEvent(self, ev) -> None:  # noqa: N802
+        if ev.mimeData().hasFormat(FanDashboardCard.MIME):
+            ev.acceptProposedAction()
+        else:
+            ev.ignore()
+
+    def dropEvent(self, ev) -> None:  # noqa: N802
+        if not ev.mimeData().hasFormat(FanDashboardCard.MIME):
+            ev.ignore()
+            return
+        source = bytes(ev.mimeData().data(FanDashboardCard.MIME)).decode("utf-8", "replace")
+        target = self.page._fan_entry_for(self.fan.id)
+        self.page._merge_fan_entries(source, target)
+        ev.acceptProposedAction()
 
 
 class FanDashboardCard(QFrame):
@@ -785,6 +801,10 @@ class FansPage(QWidget):
         if not self.cards:
             self.grid.addWidget(self.expander, 0, 0, 1, 3)
             self.expander.setVisible(False)
+            for old_panel in old_panels:
+                old_panel.hide()
+                old_panel.setParent(None)
+                old_panel.deleteLater()
             return
 
         cfg = self.win.manager.config.fans
