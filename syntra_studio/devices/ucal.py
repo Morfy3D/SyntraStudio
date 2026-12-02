@@ -378,13 +378,15 @@ class UcalProDevice(Device):
         return [self._zone]
 
     def hardware_effects(self) -> list[HardwareEffect]:
-        effects = [HardwareEffect("global", "Cor única (modo legado)", 1, False, False, False)]
-        if self.macro_supported:
-            for effect_id, (name, _offset, has_color) in NATIVE_EFFECTS.items():
-                effects.append(HardwareEffect(
-                    f"native_{effect_id}", name, 1 if has_color else 0,
-                    bool(effect_id and _offset is not None), False, bool(effect_id)
-                ))
+        if not self.macro_supported:
+            return [HardwareEffect("global", "Cor única (modo legado)", 1, False, False, False)]
+        effects = []
+        for effect_id, (name, offset, _has_color) in NATIVE_EFFECTS.items():
+            effects.append(HardwareEffect(
+                f"native_{effect_id}", name,
+                1 if effect_id in USER_COLOR_EFFECTS else 0,
+                bool(effect_id and offset is not None), False, bool(effect_id)
+            ))
         return effects
 
     def apply_hardware_effect(self, effect_id, colors=None, speed=2, direction=1) -> None:
