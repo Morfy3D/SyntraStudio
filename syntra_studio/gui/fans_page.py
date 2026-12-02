@@ -655,37 +655,222 @@ class FansPage(QWidget):
                 or fan_settings(self.win.manager.config.fans, f)["mode"] != "auto"]
 
     # -- fans em cards ----------------------------------------------------------
-    def _row_of(self, fid: str | None) -> int | None:
-        ids = list(self.cards)
-        if fid not in ids or not self._cols:
-            return None
-        return ids.index(fid) // self._cols
+    # -- painel personalizável de ventoinhas ----------------------------------
+    def _fan_dashboard_layout(self) -> dict:
+        cfg = self.win.manager.config.fans
+        raw = cfg.get("fan_dashboard")
+        available = list(self.cards)
+        normalized = sensor_layout.normalize_layout(raw, available)
+        if raw != normalized:
+            cfg["fan_dashboard"] = normalized
+            self.win.manager.save()
+        return normalized
+
+    def _fan_color(self, fan_id: str) -> str:
+        cfg = self.win.manager.config.fans
+        layout = cfg.get("fan_dashboard") or {}
+        custom = ((layout.get("components") or {}).get(fan_id) or {}).get("color")
+        color = QColor(custom) if isinstance(custom, str) else QColor("#4DA8FF")
+        return color.name() if color.isValid() else "#4DA8FF"
+
+    def _fan_entry_for(self, fan_id: str) -> str:
+        layout = self._fan_dashboard_layout()
+        for entry in layout.get("order", []):
+            if fan_id in sensor_layout.components_for(layout, entry):
+                return entry
+        return fan_id
+
+    def _save_fan_dashboard(self) -> None:
+        self.win.manager.save()
+        self._rebuild_fan_dashboard()
+
+    def _choose_fan_color(self, fan_id: str, reset: bool = False) -> None:
+        cfg = self.win.manager.config.fans
+        layout = cfg.setdefault("fan_dashboard", self._fan_dashboard_layout())
+        if reset:
+            sensor_layout.set_component_color(layout, fan_id, None)
+        else:
+            current = QColor(self._fan_color(fan_id))
+            color = QColorDialog.getColor(current, self, f"Cor de {fan_settings(cfg, self.cards[fan_id].fan).get('name') or self.cards[fan_id].fan.name}")
+            if not color.isValid():
+                return
+            sensor_layout.set_component_color(layout, fan_id, color.name())
+        self._save_fan_dashboard()
+
+    def _set_fan_panel_collapsed(self, entry_id: str, collapsed: bool) -> None:
+        layout = self.win.manager.config.fans.setdefault("fan_dashboard", self._fan_dashboard_layout())
+        sensor_layout.set_card_collapsed(layout, entry_id, collapsed)
+        self._save_fan_dashboard()
+
+    def _set_fan_panel_span(self, entry_id: str, span: int) -> None:
+        layout = self.win.manager.config.fans.setdefault("fan_dashboard", self._fan_dashboard_layout())
+        sensor_layout.set_card_span(layout, entry_id, span)
+        self._save_fan_dashboard()
+
+    def _move_fan_panel(self, entry_id: str, delta: int) -> None:
+        layout = self.win.manager.config.fans.setdefault("fan_dashboard", self._fan_dashboard_layout())
+        sensor_layout.move_entry(layout, entry_id, delta)
+        self._save_fan_dashboard()
+
+    def _merge_fan_entries(self, source_id: str, target_id: str) -> None:
+        layout = self.win.manager.config.fans.setdefault("fan_dashboard", self._fan_dashboard_layout())
+        group_id = sensor_layout.merge_entries(layout, source_id, target_id)
+        if group_id != target_id:
+            self.win.toast("Painéis de ventoinhas agrupados.")
+            self._save_fan_dashboard()
+
+    def _split_fan_panel(self, entry_id: str) -> None:
+        layout = self.win.manager.config.fans.setdefault("fan_dashboard", self._fan_dashboard_layout())
+        members = sensor_layout.split_group(layout, entry_id)
+        if members:
+            self.win.toast("Ventoinhas separadas em painéis individuais.")
+            self._save_fan_dashboard()
+
+    def _rename_fan_group(self, group_id: str, editor: QLineEdit) -> None:
+        layout = self.win.manager.config.fans.get("fan_dashboard") or self._fan_dashboard_layout()
+        sensor_layout.set_group_name(layout, group_id, editor.text())
+        self.win.manager.save()
+
+    def _fan_dashboard_menu(self, entry_id: str | None, global_pos) -> None:
+        if not entry_id:
+            return
+        layout = self._fan_dashboard_layout()
+        components = sensor_layout.components_for(layout, entry_id)
+        if not components:
+            return
+        menu = QMenu(self)
+        collapsed = bool(sensor_layout.entry_settings(layout, entry_id).get("collapsed", False))
+        menu.addAction("Expandir" if collapsed else "Minimizar", lambda: self._set_fan_panel_collapsed(entry_id, not collapsed))
+        colors = menu.addMenu("Cor personalizada")
+        for fan_id in components:
+            name = self.cards[fan_id].title() if fan_id in self.cards else fan_id
+            colors.addAction(name, lambda fid=fan_id: self._choose_fan_color(fid))
+            colors.addAction(f"Restaurar cor de {name}", lambda fid=fan_id: self._choose_fan_color(fid, reset=True))
+        width = menu.addMenu("Largura do painel")
+        span = int(sensor_layout.entry_settings(layout, entry_id).get("span", 1))
+        for n, title in ((1, "1 coluna"), (2, "2 colunas"), (3, "3 colunas / largura total")):
+            action = width.addAction(title)
+            action.setCheckable(True)
+            action.setChecked(span == n)
+            action.triggered.connect(lambda _=False, n=n: self._set_fan_panel_span(entry_id, n))
+        menu.addSeparator()
+        move = menu.addMenu("Mover")
+        move.addAction("Para a esquerda / antes", lambda: self._move_fan_panel(entry_id, -1))
+        move.addAction("Para a direita / depois", lambda: self._move_fan_panel(entry_id, 1))
+        if entry_id in (layout.get("groups") or {}):
+            menu.addSeparator()
+            menu.addAction("Separar ventoinhas", lambda: self._split_fan_panel(entry_id))
+            others = menu.addMenu("Adicionar outro painel")
+            title_map = {fid: self.cards[fid].title() for fid in self.cards}
+            for other in layout.get("order", []):
+                if other == entry_id:
+                    continue
+                names = " + ".join(title_map.get(fid, fid) for fid in sensor_layout.components_for(layout, other))
+                others.addAction(names or other, lambda _=False, oid=other: self._merge_fan_entries(oid, entry_id))
+        else:
+            others = menu.addMenu("Agrupar com...")
+            for other in layout.get("order", []):
+                if other == entry_id:
+                    continue
+                names = " + ".join(self.cards[fid].title() for fid in sensor_layout.components_for(layout, other)
+                                   if fid in self.cards)
+                others.addAction(names or other, lambda _=False, oid=other: self._merge_fan_entries(entry_id, oid))
+        menu.exec(global_pos)
+
+    def _rebuild_fan_dashboard(self) -> None:
+        clear_layout(self.grid)
+        self.fan_panels = {}
+        if not self.cards:
+            self.grid.addWidget(self.expander, 0, 0, 1, 3)
+            self.expander.setVisible(False)
+            return
+
+        cfg = self.win.manager.config.fans
+        layout = sensor_layout.normalize_layout(cfg.get("fan_dashboard"), list(self.cards))
+        if cfg.get("fan_dashboard") != layout:
+            cfg["fan_dashboard"] = layout
+            self.win.manager.save()
+
+        row = col = 0
+        for entry_id in layout.get("order", []):
+            fan_ids = [fid for fid in sensor_layout.components_for(layout, entry_id) if fid in self.cards]
+            if not fan_ids:
+                continue
+            prefs = sensor_layout.entry_settings(layout, entry_id)
+            span = max(1, min(3, int(prefs.get("span", 1))))
+            if col + span > 3:
+                row, col = row + 1, 0
+
+            panel = FanDashboardCard(self, entry_id)
+            panel.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Minimum)
+            panel_layout = QVBoxLayout(panel)
+            panel_layout.setContentsMargins(12, 10, 12, 12)
+            panel_layout.setSpacing(8)
+            is_group = entry_id in (layout.get("groups") or {})
+            collapsed = bool(prefs.get("collapsed", False))
+
+            head = QHBoxLayout()
+            if is_group:
+                head.addWidget(label("Grupo de ventoinhas", "field"))
+                name_edit = QLineEdit(str(prefs.get("name") or "Grupo de ventoinhas"))
+                name_edit.setObjectName("inline")
+                name_edit.setAccessibleName("Nome do grupo de ventoinhas")
+                name_edit.editingFinished.connect(
+                    lambda eid=entry_id, editor=name_edit: self._rename_fan_group(eid, editor)
+                )
+                head.addWidget(name_edit, 1)
+            else:
+                title = self.cards[fan_ids[0]].title()
+                head.addWidget(label(title, "field"), 1)
+                color_button = button("●", "icon", tip=f"Escolher cor de {title}")
+                color_button.setStyleSheet(f"color: {self._fan_color(fan_ids[0])};")
+                color_button.clicked.connect(lambda _=False, fid=fan_ids[0]: self._choose_fan_color(fid))
+                head.addWidget(color_button)
+            head.addStretch()
+            panel_layout.addLayout(head)
+
+            body = QWidget()
+            body.setObjectName("clear")
+            body_layout = QGridLayout(body)
+            body_layout.setContentsMargins(0, 0, 0, 0)
+            body_layout.setHorizontalSpacing(10)
+            body_layout.setVerticalSpacing(10)
+            inner_cols = 2 if is_group else 1
+            for index, fan_id in enumerate(fan_ids):
+                fan_card = self.cards[fan_id]
+                fan_card.setMinimumWidth(150)
+                fan_card.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+                fan_card.setContextMenuPolicy(Qt.CustomContextMenu)
+                fan_card.customContextMenuRequested.connect(
+                    lambda pos, fid=fan_id: self._fan_dashboard_menu(
+                        self._fan_entry_for(fid), self.cards[fid].mapToGlobal(pos)
+                    )
+                )
+                body_layout.addWidget(fan_card, index // inner_cols, index % inner_cols)
+            for c in range(inner_cols):
+                body_layout.setColumnStretch(c, 1)
+            panel_layout.addWidget(body)
+            if collapsed:
+                body.setVisible(False)
+            self.fan_panels[entry_id] = panel
+            self.grid.addWidget(panel, row, col, 1, span, Qt.AlignTop)
+            col += span
+            if col >= 3:
+                row, col = row + 1, 0
+
+        for c in range(3):
+            self.grid.setColumnStretch(c, 1)
+        # A área de controles sempre aparece depois do painel de ventoinhas.
+        self.grid.addWidget(self.expander, row + (1 if col else 0), 0, 1, 3)
+        self.expander.setVisible(self.expander.content is not None)
 
     def _relayout(self, force: bool = False) -> None:
-        cols = max(1, (self.host.width() + GAP) // (CARD_W + GAP)) if self.host.width() > 0 else 4
-        if cols == self._cols and not force:
-            return
-        self._cols = cols
-        sel = self._row_of(self.selected if self.expander.content is not None else None)
-        while self.grid.count():
-            self.grid.takeAt(0)
-        cards = list(self.cards.values())
-        for i, card in enumerate(cards):
-            r = i // cols
-            self.grid.addWidget(card, r + (1 if sel is not None and r > sel else 0), i % cols, Qt.AlignLeft | Qt.AlignTop)
-        for c in range(cols + 1):
-            self.grid.setColumnStretch(c, 1 if c == cols else 0)
-        last = (len(cards) - 1) // cols if cards else 0
-        self.grid.addWidget(self.expander, sel + 1 if sel is not None else last + 1, 0, 1, cols + 1)
-        self.expander.setVisible(sel is not None)
+        # O painel usa layout independente dos sensores; largura é recalculada pela grade responsiva.
+        self._rebuild_fan_dashboard()
 
     def select(self, fid: str) -> None:
         if fid == self.selected and self.expander.content is not None:
             self._close()
-            return
-        if self.expander.content is not None and self._row_of(fid) != self._row_of(self.selected):
-            self.expander.h.setDuration(170)
-            self.expander.close(after=lambda: self._open(fid))
             return
         self._open(fid, keep=self.expander.content is not None)
 
