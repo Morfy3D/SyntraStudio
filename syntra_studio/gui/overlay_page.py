@@ -46,7 +46,7 @@ class OverlayPage(QWidget):
         # prévia + tema
         rsec, fl = section("RivaTuner", "Com o RivaTuner, o overlay aparece dentro de qualquer jogo, até em tela "
                                         "cheia exclusiva. Sem ele, o Syntra usa o overlay próprio.")
-        self.use_rtss = ToggleSwitch("Usar o RivaTuner quando estiver instalado", bool(cfg.get("use_rtss", True)))
+        self.use_rtss = ToggleSwitch("Usar o RivaTuner só em tela cheia exclusiva", bool(cfg.get("use_rtss", True)))
         self.use_rtss.setMaximumWidth(380)
         self.use_rtss.setToolTip("O RivaTuner desenha dentro de qualquer jogo, até em tela "
                                  "cheia exclusiva. O Syntra só manda o texto para ele.")

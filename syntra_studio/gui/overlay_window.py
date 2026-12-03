@@ -20,6 +20,19 @@ from PySide6.QtWidgets import QWidget
 from .. import overlay, rtss
 from ..fps import FpsMonitor, foreground_is_game, foreground_monitor, foreground_pid
 
+def exclusive_fullscreen() -> bool:
+    """Jogo em tela cheia exclusiva (D3D): nenhuma janela fica por cima, só o RivaTuner desenha dentro dele."""
+    if sys.platform != "win32":
+        return False
+    state = ctypes.c_int(0)
+    try:
+        if ctypes.windll.shell32.SHQueryUserNotificationState(ctypes.byref(state)) != 0:
+            return False
+    except (OSError, AttributeError):
+        return False
+    return state.value == 3  # QUNS_RUNNING_D3D_FULL_SCREEN
+
+
 if TYPE_CHECKING:
     from .app import MainWindow
 
@@ -289,11 +302,10 @@ class OverlayController:
             self.timer.setInterval(max(100, int(self.cfg.get("interval", 250))))
         rows, times = self.data()
         game = self.in_game()
-        # com jogo na frente, o RivaTuner desenha dentro dele; fora de jogo (com "só nos jogos" desligado) a janela
-        # própria aparece, porque o RivaTuner só mostra em programas 3D
-        # o RivaTuner nem sempre entra no jogo (ex.: aberto depois dele, anti-cheat): aí usa a janela própria
-        rtss_in_game = not game or foreground_pid() in self.rtss.hooked_pids()
-        if self._rtss_available() and rtss_in_game and (game or self.cfg.get("only_games", True)):
+        # a janela própria do Syntra é o padrão; o RivaTuner só entra quando ela não aparece: jogo em tela cheia
+        # exclusiva (e o RivaTuner dentro dele)
+        rtss_needed = game and exclusive_fullscreen() and foreground_pid() in self.rtss.hooked_pids()
+        if self._rtss_available() and rtss_needed:
             self.window.hide()
             self.via_rtss = self.rtss.update(rtss.to_tags(rows, self.cfg))
             if self.via_rtss:
