@@ -242,3 +242,57 @@ def test_duplicate_and_move_item_keep_unique_ids_and_persist(qapp):
     canvas.persist()
     assert {(s["x"], s["y"]) for s in saved[-1]} == {(10, 10), (77, 55)}
     assert canvas.duplicate(object()) is None
+
+
+def test_shape_elements_draw_their_value_resize_with_handles_and_persist(qapp):
+    from PySide6.QtCore import QPointF
+    from PySide6.QtGui import QColor
+    from syntra_studio import round5_model as model
+    from syntra_studio.gui.lcd.layout_canvas import ShapeItem
+
+    saved = []
+    values = {"cpu_temp": 50.0, "gpu_load": 75.0}
+    canvas = _canvas(qapp, (320, 240), values, saved)
+    for key, _name, _glyph in model.ELEMENTS:
+        canvas.add_element(key, "gpu_load")
+    shapes = [i for i in canvas.items if isinstance(i, ShapeItem)]
+    assert {i.spec["shape"] for i in shapes} == {"progress", "arc", "image", "block", "chart"}
+
+    bar = next(i for i in shapes if i.spec["shape"] == "progress")
+    assert bar.value == 75.0 and bar._frac() == 0.75
+    bar.spec.update(fill="#FF0000", fill_mode="mono", track="#000000", radius=0, w=100, h=20)
+    bar.setPos(0, 0)
+    for other in canvas.items:
+        if other is not bar:
+            other.spec["visible"] = False
+            canvas.restyle(other)
+    canvas.restyle(bar)
+    from PySide6.QtGui import QImage
+    frame = canvas.render(QImage())
+    assert QColor(frame.pixel(50, 10)).red() > 200          # 75% preenchido em vermelho
+    assert QColor(frame.pixel(90, 10)).red() < 60           # o resto é a trilha
+
+    # alça inferior direita aumenta o tamanho e mantém a proporção quando pedido
+    bar.setSelected(True)
+    bar.spec["keep_ratio"] = True
+    bar._handle = 7
+    bar._start = (QPointF(bar.pos()), 100.0, 20.0, QPointF(100, 20))
+
+    class Ev:
+        def scenePos(self):
+            return QPointF(150, 30)
+
+        def accept(self):
+            pass
+
+    bar.mouseMoveEvent(Ev())
+    assert (bar.spec["w"], bar.spec["h"]) == (150.0, 30.0)
+    bar._handle = -1
+    canvas.persist()
+    persisted = next(s for s in saved[-1] if s["id"] == bar.spec["id"])
+    assert (persisted["w"], persisted["shape"]) == (150.0, "progress")
+
+    chart = next(i for i in shapes if i.spec["shape"] == "chart")
+    for _ in range(3):
+        canvas.update_values(force=True)
+    assert len(chart.history) >= 3

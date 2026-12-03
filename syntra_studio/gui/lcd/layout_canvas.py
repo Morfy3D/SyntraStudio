@@ -11,17 +11,22 @@ widget com a prévia girada grava a posição certa.
 from __future__ import annotations
 
 import time
+from collections import deque
 from typing import Callable
 
 from PySide6.QtCore import QObject, QPointF, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPen, QPixmap, QTransform
+from PySide6.QtGui import (
+    QBrush, QColor, QConicalGradient, QFont, QImage, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap,
+    QTransform,
+)
 from PySide6.QtWidgets import (
     QGraphicsItem, QGraphicsPixmapItem, QGraphicsScene, QGraphicsTextItem, QGraphicsView, QStyle,
 )
 
-from ...round5_model import DEFAULT_FONT, FONT_SIZE_RANGE, format_widget, new_widget, normalize_widget
+from ...round5_model import DEFAULT_FONT, FONT_SIZE_RANGE, format_widget, new_element, new_widget, normalize_widget
 
 BACKGROUND = "#101318"
+OUTSIDE = "#05080D"      # em volta do quadro do LCD no editor (o quadro fica destacado)
 SELECTION_COLOR = "#00D4FF"
 MIN_VISIBLE_PX = 12   # quanto de cada widget precisa ficar dentro do painel ao arrastar
 
@@ -53,6 +58,9 @@ class DraggableLayoutTextItem(QGraphicsTextItem):
         font.setBold(bool(self.spec.get("bold", True)))
         self.setFont(font)
         self.setVisible(bool(self.spec.get("visible", True)))
+        rect = self.boundingRect()
+        self.setTransformOriginPoint(rect.center())
+        self.setRotation(float(self.spec.get("rotation", 0)))
 
     def paint(self, painter, option, widget=None) -> None:
         # O QGraphicsTextItem desenharia o próprio tracejado de seleção (e iria para o LCD no render).
@@ -85,6 +93,326 @@ class DraggableLayoutTextItem(QGraphicsTextItem):
         return QPointF(x, y)
 
 
+HANDLE_R = 5.0
+
+
+def _color(text: str, fallback: str = "#FFFFFF") -> QColor:
+    c = QColor(str(text or fallback))
+    return c if c.isValid() else QColor(fallback)
+
+
+class ShapeItem(QGraphicsItem):
+    """Elemento gráfico do layout (barra, arco, bloco de cor, mídia, gráfico de linha), redimensionável."""
+
+    _images: dict[str, QImage] = {}
+
+    def __init__(self, spec: dict, on_moved=None):
+        super().__init__()
+        self.spec = spec
+        self.on_moved = on_moved
+        self.value: float | None = None
+        self.history: deque = deque(maxlen=60)
+        self._handle = -1
+        self._start: tuple | None = None
+        self.setFlag(QGraphicsItem.ItemIsMovable, True)
+        self.setFlag(QGraphicsItem.ItemIsSelectable, True)
+        self.setFlag(QGraphicsItem.ItemSendsGeometryChanges, True)
+        self.setAcceptHoverEvents(True)
+        self.setZValue(5)
+        self.apply_style()
+
+    # -- geometria ---------------------------------------------------------
+    def size(self) -> tuple[float, float]:
+        return float(self.spec.get("w", 100)), float(self.spec.get("h", 100))
+
+    def boundingRect(self) -> QRectF:  # noqa: N802
+        w, h = self.size()
+        return QRectF(-HANDLE_R - 1, -HANDLE_R - 1, w + 2 * HANDLE_R + 2, h + 2 * HANDLE_R + 2)
+
+    def _handles(self) -> list[QPointF]:
+        w, h = self.size()
+        return [QPointF(x, y) for y in (0, h / 2, h) for x in (0, w / 2, w) if not (x == w / 2 and y == h / 2)]
+
+    def apply_style(self) -> None:
+        self.prepareGeometryChange()
+        w, h = self.size()
+        self.setTransformOriginPoint(w / 2, h / 2)
+        self.setRotation(float(self.spec.get("rotation", 0)))
+        self.setOpacity(float(self.spec.get("opacity", 1.0)))
+        self.setVisible(bool(self.spec.get("visible", True)))
+        self.update()
+
+    def set_value(self, value) -> None:
+        self.value = None if value is None else float(value)
+        if self.spec.get("shape") == "chart" and self.value is not None:
+            self.history.append(self.value)
+        self.update()
+
+    def _frac(self) -> float:
+        lo, hi = float(self.spec.get("min", 0)), float(self.spec.get("max", 100))
+        if self.value is None or hi <= lo:
+            return 0.0
+        return max(0.0, min(1.0, (self.value - lo) / (hi - lo)))
+
+    def _value_text(self) -> str:
+        return format_widget({**self.spec, "show_label": False}, {self.spec.get("type"): self.value})
+
+    # -- desenho -----------------------------------------------------------
+    def paint(self, painter, option, widget=None) -> None:
+        painter.setRenderHint(QPainter.Antialiasing)
+        w, h = self.size()
+        shape = self.spec.get("shape")
+        if shape == "progress":
+            self._paint_progress(painter, w, h)
+        elif shape == "arc":
+            self._paint_arc(painter, w, h)
+        elif shape == "block":
+            r = float(self.spec.get("radius", 0))
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(_color(self.spec.get("color"), "#000000"))
+            painter.drawRoundedRect(QRectF(0, 0, w, h), r, r)
+        elif shape == "image":
+            self._paint_image(painter, w, h)
+        elif shape == "chart":
+            self._paint_chart(painter, w, h)
+        if self.isSelected() and not DraggableLayoutTextItem.exporting:
+            pen = QPen(QColor(SELECTION_COLOR), 1.5)
+            pen.setCosmetic(True)
+            painter.setPen(pen)
+            painter.setBrush(Qt.NoBrush)
+            painter.drawRect(QRectF(0, 0, w, h))
+            painter.setBrush(QColor("#FFFFFF"))
+            for p in self._handles():
+                painter.drawEllipse(p, HANDLE_R, HANDLE_R)
+
+    def _fill_brush(self, rect: QRectF):
+        mode = self.spec.get("fill_mode", "gradient")
+        if mode == "gradient":
+            g = QLinearGradient(rect.topLeft(), rect.topRight())
+            g.setColorAt(0, _color(self.spec.get("fill")))
+            g.setColorAt(1, _color(self.spec.get("fill2")))
+            return g
+        return _color(self.spec.get("fill"))
+
+    def _paint_progress(self, p: QPainter, w: float, h: float) -> None:
+        r = min(float(self.spec.get("radius", 0)), h / 2)
+        p.setPen(Qt.NoPen)
+        p.setBrush(_color(self.spec.get("track"), "#3A3F4B"))
+        p.drawRoundedRect(QRectF(0, 0, w, h), r, r)
+        frac = self._frac()
+        if self.spec.get("fill_mode") == "segmented":
+            n, gap = 10, max(2.0, w * 0.01)
+            seg = (w - gap * (n - 1)) / n
+            lit = round(frac * n)
+            for i in range(n):
+                if i < lit:
+                    t = i / max(1, n - 1)
+                    c1, c2 = _color(self.spec.get("fill")), _color(self.spec.get("fill2"))
+                    c = QColor.fromRgbF(c1.redF() + (c2.redF() - c1.redF()) * t,
+                                        c1.greenF() + (c2.greenF() - c1.greenF()) * t,
+                                        c1.blueF() + (c2.blueF() - c1.blueF()) * t)
+                    p.setBrush(c)
+                    p.drawRoundedRect(QRectF(i * (seg + gap), 0, seg, h), min(r, seg / 2), min(r, seg / 2))
+            return
+        if frac > 0:
+            p.setBrush(self._fill_brush(QRectF(0, 0, w, h)))
+            p.setClipRect(QRectF(0, 0, w * frac, h))
+            p.drawRoundedRect(QRectF(0, 0, w, h), r, r)
+            p.setClipping(False)
+
+    def _paint_arc(self, p: QPainter, w: float, h: float) -> None:
+        stroke = float(self.spec.get("stroke", 14))
+        side = min(w, h)
+        rect = QRectF((w - side) / 2 + stroke / 2, (h - side) / 2 + stroke / 2, side - stroke, side - stroke)
+        gap = float(self.spec.get("gap", 90))
+        span = 360.0 - gap
+        start = 270.0 - gap / 2            # abertura centrada embaixo; o preenchimento vai no sentido horário
+        pen = QPen(_color(self.spec.get("track"), "#3A3F4B"), stroke, Qt.SolidLine, Qt.RoundCap)
+        p.setPen(pen)
+        p.setBrush(Qt.NoBrush)
+        p.drawArc(rect, int(start * 16), int(-span * 16))
+        frac = self._frac()
+        mode = self.spec.get("fill_mode", "gradient")
+        if mode == "segmented":
+            n = 12
+            step = span / n
+            for i in range(round(frac * n)):
+                t = i / max(1, n - 1)
+                c1, c2 = _color(self.spec.get("fill")), _color(self.spec.get("fill2"))
+                c = QColor.fromRgbF(c1.redF() + (c2.redF() - c1.redF()) * t,
+                                    c1.greenF() + (c2.greenF() - c1.greenF()) * t,
+                                    c1.blueF() + (c2.blueF() - c1.blueF()) * t)
+                p.setPen(QPen(c, stroke, Qt.SolidLine, Qt.FlatCap))
+                p.drawArc(rect, int((start - i * step - 1) * 16), int(-(step - 3) * 16))
+        elif frac > 0:
+            if mode == "gradient":
+                g = QConicalGradient(rect.center(), start)
+                g.setColorAt(gap / 360.0, _color(self.spec.get("fill2")))
+                g.setColorAt(0.999, _color(self.spec.get("fill")))
+                brush = QBrush(g)
+            else:
+                brush = QBrush(_color(self.spec.get("fill")))
+            p.setPen(QPen(brush, stroke, Qt.SolidLine, Qt.RoundCap))
+            p.drawArc(rect, int(start * 16), int(-span * frac * 16))
+        # valor no meio e rótulo embaixo
+        font = QFont(str(self.spec.get("font") or DEFAULT_FONT))
+        font.setPixelSize(max(8, int(side * 0.16)))
+        font.setBold(bool(self.spec.get("bold", True)))
+        p.setFont(font)
+        p.setPen(_color(self.spec.get("color")))
+        center = QRectF(0, h / 2 - side * 0.14, w, side * 0.2)
+        p.drawText(center, Qt.AlignCenter, self._value_text())
+        if self.spec.get("show_label", True) and self.spec.get("label"):
+            font.setPixelSize(max(7, int(side * 0.09)))
+            p.setFont(font)
+            p.drawText(QRectF(0, h / 2 + side * 0.07, w, side * 0.14), Qt.AlignCenter, str(self.spec.get("label")))
+
+    def _paint_image(self, p: QPainter, w: float, h: float) -> None:
+        path = str(self.spec.get("path") or "")
+        img = ShapeItem._images.get(path)
+        if img is None and path:
+            img = QImage(path)
+            ShapeItem._images[path] = img
+        if img is None or img.isNull():
+            p.setPen(QPen(QColor("#888888"), 1, Qt.DashLine))
+            p.setBrush(QColor(255, 255, 255, 20))
+            p.drawRect(QRectF(0, 0, w, h))
+            p.drawText(QRectF(0, 0, w, h), Qt.AlignCenter, "Mídia")
+            return
+        target = QRectF(0, 0, w, h)
+        if self.spec.get("keep_ratio", True):
+            s = img.size().scaled(int(w), int(h), Qt.KeepAspectRatio)
+            target = QRectF((w - s.width()) / 2, (h - s.height()) / 2, s.width(), s.height())
+        p.drawImage(target, img)
+
+    def _paint_chart(self, p: QPainter, w: float, h: float) -> None:
+        track = _color(self.spec.get("track"), "#3A3F4B")
+        track.setAlpha(110)
+        r = float(self.spec.get("radius", 0))
+        p.setPen(Qt.NoPen)
+        p.setBrush(track)
+        p.drawRoundedRect(QRectF(0, 0, w, h), r, r)
+        values = list(self.history)
+        lo, hi = float(self.spec.get("min", 0)), float(self.spec.get("max", 100))
+        if len(values) >= 2 and hi > lo:
+            n = self.history.maxlen or 60
+            step = w / (n - 1)
+            x0 = w - step * (len(values) - 1)
+            pts = [QPointF(x0 + i * step, h - max(0.0, min(1.0, (v - lo) / (hi - lo))) * (h - 4) - 2)
+                   for i, v in enumerate(values)]
+            path = QPainterPath(pts[0])
+            for pt in pts[1:]:
+                path.lineTo(pt)
+            area = QPainterPath(path)
+            area.lineTo(pts[-1].x(), h)
+            area.lineTo(pts[0].x(), h)
+            area.closeSubpath()
+            g = QLinearGradient(0, 0, 0, h)
+            c = _color(self.spec.get("fill"))
+            c.setAlpha(120)
+            g.setColorAt(0, c)
+            c.setAlpha(0)
+            g.setColorAt(1, c)
+            p.setBrush(g)
+            p.drawPath(area)
+            pen = QPen(self._fill_brush(QRectF(0, 0, w, h)), float(self.spec.get("stroke", 3)))
+            pen.setJoinStyle(Qt.RoundJoin)
+            p.setPen(pen)
+            p.setBrush(Qt.NoBrush)
+            p.drawPath(path)
+        font = QFont(str(self.spec.get("font") or DEFAULT_FONT))
+        font.setPixelSize(max(8, int(min(h * 0.2, 18))))
+        font.setBold(True)
+        p.setFont(font)
+        p.setPen(_color(self.spec.get("color")))
+        head = (str(self.spec.get("label")) + "  " if self.spec.get("show_label", True) and self.spec.get("label")
+                else "")
+        p.drawText(QRectF(6, 2, w - 12, h * 0.3), Qt.AlignLeft | Qt.AlignTop, head + self._value_text())
+
+    # -- mover e redimensionar ---------------------------------------------
+    def _handle_at(self, pos: QPointF) -> int:
+        if not self.isSelected():
+            return -1
+        for i, p in enumerate(self._handles()):
+            if (p - pos).manhattanLength() <= HANDLE_R * 2.2:
+                return i
+        return -1
+
+    def hoverMoveEvent(self, ev) -> None:  # noqa: N802
+        i = self._handle_at(ev.pos())
+        cursors = [Qt.SizeFDiagCursor, Qt.SizeVerCursor, Qt.SizeBDiagCursor, Qt.SizeHorCursor,
+                   Qt.SizeHorCursor, Qt.SizeBDiagCursor, Qt.SizeVerCursor, Qt.SizeFDiagCursor]
+        self.setCursor(cursors[i] if i >= 0 else Qt.SizeAllCursor)
+        super().hoverMoveEvent(ev)
+
+    def mousePressEvent(self, ev) -> None:  # noqa: N802
+        self._handle = self._handle_at(ev.pos())
+        if self._handle >= 0 and ev.button() == Qt.LeftButton:
+            w, h = self.size()
+            self._start = (QPointF(self.pos()), w, h, ev.scenePos())
+            ev.accept()
+            return
+        super().mousePressEvent(ev)
+
+    def mouseMoveEvent(self, ev) -> None:  # noqa: N802
+        if self._handle < 0 or self._start is None:
+            return super().mouseMoveEvent(ev)
+        pos0, w0, h0, press = self._start
+        d = QTransform().rotate(-self.rotation()).map(ev.scenePos() - press)   # deslocamento no eixo do item
+        hx = (0, 1, 2, 0, 2, 0, 1, 2)[self._handle]   # 0 esquerda, 1 meio, 2 direita
+        hy = (0, 0, 0, 1, 1, 2, 2, 2)[self._handle]
+        dw = -d.x() if hx == 0 else d.x() if hx == 2 else 0.0
+        dh = -d.y() if hy == 0 else d.y() if hy == 2 else 0.0
+        w, h = max(8.0, w0 + dw), max(8.0, h0 + dh)
+        if self.spec.get("keep_ratio") and w0 > 0 and h0 > 0:
+            if hx == 1:
+                w = h * w0 / h0
+            else:
+                h = w * h0 / w0
+        shift = QTransform().rotate(self.rotation()).map(QPointF(w0 - w if hx == 0 else 0.0, h0 - h if hy == 0 else 0.0))
+        self.prepareGeometryChange()
+        self.spec["w"], self.spec["h"] = round(w, 1), round(h, 1)
+        self.setTransformOriginPoint(w / 2, h / 2)
+        self.setPos(pos0 + shift)
+        if self.on_moved:
+            self.on_moved(self)
+        ev.accept()
+
+    def mouseReleaseEvent(self, ev) -> None:  # noqa: N802
+        if self._handle >= 0:
+            self._handle = -1
+            self._start = None
+            if self.on_moved:
+                self.on_moved(self)
+            ev.accept()
+            return
+        super().mouseReleaseEvent(ev)
+
+    def itemChange(self, change, value):  # noqa: N802
+        if change == QGraphicsItem.ItemPositionChange and self.scene() is not None and self._handle < 0:
+            rect = self.scene().sceneRect()
+            w, h = self.size()
+            if not rect.isEmpty():
+                value = QPointF(max(rect.left() - w + MIN_VISIBLE_PX, min(rect.right() - MIN_VISIBLE_PX, value.x())),
+                                max(rect.top() - h + MIN_VISIBLE_PX, min(rect.bottom() - MIN_VISIBLE_PX, value.y())))
+        result = super().itemChange(change, value)
+        if change == QGraphicsItem.ItemPositionHasChanged and self.on_moved and self._handle < 0:
+            self.on_moved(self)
+        return result
+
+
+class _FitView(QGraphicsView):
+    """Vista que reajusta o quadro ao próprio tamanho (o editor ocupa a área toda)."""
+
+    def __init__(self, scene, on_resize) -> None:
+        super().__init__(scene)
+        self._on_resize = on_resize
+
+    def resizeEvent(self, ev) -> None:  # noqa: N802
+        super().resizeEvent(ev)
+        self._on_resize()
+
+
 class LayoutCanvas(QObject):
     """Cena + itens + renderização do layout; persistência fica com quem cria (``on_changed``)."""
 
@@ -110,13 +438,13 @@ class LayoutCanvas(QObject):
         self.items: list[DraggableLayoutTextItem] = []
 
         self.scene = QGraphicsScene(self)
-        self.scene.setBackgroundBrush(QColor(BACKGROUND))
+        self.scene.setBackgroundBrush(QColor(OUTSIDE))
         self.bg_item = QGraphicsPixmapItem()
         self.bg_item.setZValue(-100)
         self.bg_item.setFlag(QGraphicsItem.ItemIsSelectable, False)
         self.scene.addItem(self.bg_item)
 
-        self.view = QGraphicsView(self.scene)
+        self.view = _FitView(self.scene, self.fit)
         self.view.setMinimumHeight(310)
         self.view.setRenderHints(
             QPainter.Antialiasing | QPainter.SmoothPixmapTransform | QPainter.TextAntialiasing
@@ -126,7 +454,7 @@ class LayoutCanvas(QObject):
         self.view.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.view.setTransformationAnchor(QGraphicsView.AnchorUnderMouse)
         self.view.setResizeAnchor(QGraphicsView.AnchorViewCenter)
-        self.view.setBackgroundBrush(QColor(BACKGROUND))
+        self.view.setBackgroundBrush(QColor(OUTSIDE))
 
         self.save_timer = QTimer(self)
         self.save_timer.setSingleShot(True)
@@ -151,8 +479,11 @@ class LayoutCanvas(QObject):
         self.fit()
         self.structureChanged.emit()
 
-    def _add_item(self, spec: dict) -> DraggableLayoutTextItem:
-        item = DraggableLayoutTextItem(spec, self._item_moved)
+    def _add_item(self, spec: dict):
+        if spec.get("shape", "text") == "text":
+            item = DraggableLayoutTextItem(spec, self._item_moved)
+        else:
+            item = ShapeItem(spec, self._item_moved)
         item.setPos(float(spec.get("x", 18)), float(spec.get("y", 18)))
         self.scene.addItem(item)
         self.items.append(item)
@@ -160,6 +491,16 @@ class LayoutCanvas(QObject):
 
     def add(self, widget_type: str) -> DraggableLayoutTextItem:
         item = self._add_item(new_widget(widget_type, len(self.items)))
+        self.scene.clearSelection()
+        item.setSelected(True)
+        self.update_values(force=True)
+        self.persist()
+        self.structureChanged.emit()
+        return item
+
+    def add_element(self, element: str, source: str = "cpu_temp", path: str = ""):
+        """Elemento da barra do editor (texto, dados, barras, mídia, bloco de cor ou gráfico)."""
+        item = self._add_item(new_element(element, len(self.items), source, path))
         self.scene.clearSelection()
         item.setSelected(True)
         self.update_values(force=True)
@@ -244,7 +585,11 @@ class LayoutCanvas(QObject):
         self._last_values_at = now
         values = self._values()
         for item in self.items:
-            item.setPlainText(format_widget(item.spec, values))
+            if isinstance(item, ShapeItem):
+                item.set_value(values.get(item.spec.get("type")))
+            else:
+                item.setPlainText(format_widget(item.spec, values))
+                item.setTransformOriginPoint(item.boundingRect().center())
 
     def set_background(self, image: QImage) -> None:
         width, height = self._panel_size()

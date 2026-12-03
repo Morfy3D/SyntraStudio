@@ -610,8 +610,7 @@ def test_round5_layout_editor_adds_positions_and_persists_custom_widgets(qapp, w
         "cpu_temp", "gpu_temp", "pump_rpm", "fan_rpm", "text",
     }
 
-    page.layout_type_combo.setCurrentIndex(page.layout_type_combo.findData("text"))
-    page._add_layout_widget()
+    page._add_element("text")
     assert len(page._layout_text_items) == 6
 
     item = next(item for item in page._layout_text_items if item.isSelected())
@@ -804,12 +803,11 @@ def test_round5_layout_editor_offers_the_whole_sensor_catalog_and_edits_every_pr
     from syntra_studio import round5_model as model
 
     page = window.round5_page
-    assert {page.layout_type_combo.itemData(i) for i in range(page.layout_type_combo.count())} == set(
-        model.WIDGET_TYPES)
+    assert {page.layout_source.itemData(i) for i in range(page.layout_source.count())} == set(
+        model.SENSOR_TYPES)
     assert page.layout_list.count() == len(page._layout_text_items) == 5
 
-    page.layout_type_combo.setCurrentIndex(page.layout_type_combo.findData("gpu_load"))
-    page._add_layout_widget()
+    page._add_layout_widget("gpu_load")
     item = page._layout_text_items[-1]
     assert item.isSelected() and page.layout_list.currentRow() == page.layout_list.count() - 1
 

@@ -86,6 +86,10 @@ class GameMediaController:
         game_id = ""
         if cfg.get("game_media_enabled", False) and status.detected:
             game_id = win.games.current_game()
+        theme = model.theme_for_game(cfg, game_id) if game_id else None
+        if theme is not None:   # perfil do editor do WC ligado a este jogo
+            self._tick_theme(cfg, game_id, theme)
+            return
         gid, items = model.resolve_playlist(cfg, game_id) if game_id else ("", [])
         items = self._available(items) if gid else []
         if not gid or not items:
@@ -107,13 +111,31 @@ class GameMediaController:
         if item is not None:
             self._play(cfg, item.path)
 
+    def _tick_theme(self, cfg: dict, game_id: str, theme: dict) -> None:
+        key = "theme:" + theme["id"]
+        if not self.active:
+            self._enter(cfg, game_id)
+        self.game_id = game_id
+        if self.override:
+            return
+        if self.current_path == key:
+            page = self.page
+            if page.active_theme_id() != theme["id"] or (not page._sending and not page._paused):
+                self.override = True   # o usuário trocou de perfil ou parou durante o jogo
+            return
+        self.page.apply_theme(theme["id"], send=True)
+        self.current_path = key
+
     # -- entrada e saída do modo jogo --------------------------------------------
     def _snapshot(self, cfg: dict) -> dict:
         page = self.page
+        layout = cfg.get("layout") if isinstance(cfg.get("layout"), dict) else {}
         return {
             "selected": str(page._selected_path) if page._selected_path else "",
             "sending": bool(page._sending), "paused": bool(page._paused),
             "layout_only": bool(page._layout_only), "last_media": str(cfg.get("last_media") or ""),
+            "theme": str(cfg.get("active_theme") or ""), "editor_background": str(cfg.get("editor_background") or ""),
+            "items": [dict(i) for i in layout.get("items") or []],
         }
 
     def _enter(self, cfg: dict, game_id: str) -> None:
@@ -138,6 +160,14 @@ class GameMediaController:
             return  # o usuário assumiu a reprodução durante o jogo: não mexe no que ele escolheu
         page = self.page
         page._stop()
+        if "items" in saved:   # devolve o quadro e o perfil de antes do jogo
+            cfg["active_theme"] = saved.get("theme", "")
+            cfg["editor_background"] = saved.get("editor_background", "")
+            page._layout_config()["items"] = saved["items"]
+            page._load_layout_items()
+            page._editor_bg = cfg["editor_background"]
+            if hasattr(page, "_update_theme_header"):
+                page._update_theme_header()
         previous = saved.get("selected") or ""
         row = self._row_for(previous) if previous else -1
         if detected and row >= 0 and Path(previous).is_file():
@@ -232,7 +262,7 @@ class _PickDialog(QDialog):
 class GameMediaEditor(QWidget):
     """Playlist de mídias de um jogo: adicionar da biblioteca, ordenar, duração por item e aleatório."""
 
-    def __init__(self, win, game_id: str) -> None:
+    def __init__(self, win, game_id: str, titled: bool = True) -> None:
         super().__init__()
         self.setObjectName("clear")
         self.win = win
@@ -242,11 +272,12 @@ class GameMediaEditor(QWidget):
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(10)
-        lay.addWidget(label("Mídia no LCD ROUND5", "h2"))
-        lay.addWidget(label(
-            "Enquanto este jogo estiver aberto, o LCD do water cooler mostra estas mídias da Biblioteca, uma "
-            "depois da outra, cada uma pelo tempo escolhido. Ao fechar o jogo, volta à mídia de antes. "
-            "Precisa estar ligado em \"Mídia do jogo no LCD ROUND5\" no alto desta página.", "muted", wrap=True))
+        if titled:
+            lay.addWidget(label("Mídia no LCD ROUND5", "h2"))
+            lay.addWidget(label(
+                "Enquanto este jogo estiver aberto, o LCD do water cooler mostra estas mídias da Biblioteca, uma "
+                "depois da outra, cada uma pelo tempo escolhido. Ao fechar o jogo, volta à mídia de antes.",
+                "muted", wrap=True))
         self.status = label("", "small", wrap=True)
         lay.addWidget(self.status)
 
@@ -419,7 +450,7 @@ class GameMediaEditor(QWidget):
             else:
                 self.status.setText("Jogo aberto: preparando a mídia no LCD…")
         elif not self._cfg().get("game_media_enabled", False):
-            self.status.setText("Desligado: ligue \"Mídia do jogo no LCD ROUND5\" no alto desta página.")
+            self.status.setText("Desligado: ligue \"Funcionar com RGB ON GAME\" na página do ROUND5.")
         elif not self.win.round5.status().detected:
             self.status.setText("O LCD ROUND5 não está conectado agora.")
         else:

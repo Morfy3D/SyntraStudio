@@ -159,6 +159,18 @@ SENSOR_KINDS: dict[str, SensorKind] = {k.id: k for k in (
     SensorKind("text", "Texto personalizado", "NOVO TEXTO", "", 0, "Texto", font_size=20),
 )}
 WIDGET_TYPES = tuple(SENSOR_KINDS)
+SENSOR_TYPES = tuple(k for k in SENSOR_KINDS if k != "text")
+
+# Elementos do editor (barra de ferramentas, como no app da ROUND5). "text"/"data" viram texto; os outros, formas.
+ELEMENTS = (("text", "Texto", "T"), ("data", "Dados", "∿"), ("progress", "Barra", "▬"),
+            ("arc", "Arco", "◔"), ("media", "Mídia", "▣"), ("block", "Bloco de cor", "■"),
+            ("chart", "Gráfico", "⌇"))
+SHAPES = ("text", "progress", "arc", "image", "block", "chart")
+SHAPE_SIZES = {"text": (0, 0), "progress": (220.0, 22.0), "arc": (180.0, 180.0), "image": (160.0, 160.0),
+               "block": (200.0, 120.0), "chart": (260.0, 110.0)}
+FILL_MODES = ("gradient", "segmented", "mono")
+UNIT_RANGES = {"°C": (0.0, 100.0), "%": (0.0, 100.0), "RPM": (0.0, 3000.0), "MHz": (0.0, 6000.0),
+               "W": (0.0, 400.0), "GB": (0.0, 64.0), "MB": (0.0, 24576.0), "ms": (0.0, 50.0), "FPS": (0.0, 300.0)}
 FONT_SIZE_RANGE = (8, 72)
 DEFAULT_FONT = "Segoe UI"
 DEFAULT_COLORS = ("#FFFFFF", "#62D6FF", "#7CFF4F", "#FF9F1A", "#FF6FD8", "#FF3B3B")
@@ -193,6 +205,12 @@ def normalize_widget(raw: dict) -> dict | None:
     if not isinstance(raw, dict):
         return None
     spec = dict(raw)
+    shape = str(spec.get("shape") or "text")
+    if shape not in SHAPES:
+        return None
+    spec["shape"] = shape
+    if shape in ("block", "image"):
+        spec.setdefault("type", "text")
     kind = SENSOR_KINDS.get(str(spec.get("type") or ""))
     if kind is None:
         return None
@@ -216,7 +234,62 @@ def normalize_widget(raw: dict) -> dict | None:
         spec["decimals"] = max(0, min(3, int(spec.get("decimals", kind.decimals))))
     except (TypeError, ValueError):
         spec["decimals"] = kind.decimals
+    spec["rotation"] = _number(spec.get("rotation"), 0.0) % 360
+    if shape != "text":
+        _normalize_shape(spec, kind)
     return spec
+
+
+def default_range(kind_id: str) -> tuple[float, float]:
+    """Faixa padrão (mínimo, máximo) das barras e gráficos de um sensor."""
+    if kind_id in ("fps", "low1"):
+        return 0.0, 300.0
+    kind = SENSOR_KINDS.get(kind_id)
+    return UNIT_RANGES.get(kind.unit if kind else "", (0.0, 100.0))
+
+
+def _normalize_shape(spec: dict, kind: "SensorKind") -> None:
+    shape = spec["shape"]
+    w, h = SHAPE_SIZES[shape]
+    spec["w"] = max(8.0, _number(spec.get("w"), w))
+    spec["h"] = max(8.0, _number(spec.get("h"), h))
+    spec["keep_ratio"] = bool(spec.get("keep_ratio", shape in ("arc", "image")))
+    lo, hi = default_range(kind.id)
+    spec["min"] = _number(spec.get("min"), lo)
+    spec["max"] = _number(spec.get("max"), hi)
+    if spec["max"] <= spec["min"]:
+        spec["max"] = spec["min"] + 1
+    spec["stroke"] = max(1.0, min(200.0, _number(spec.get("stroke"), 14.0 if shape == "arc" else 3.0)))
+    spec["gap"] = max(0.0, min(300.0, _number(spec.get("gap"), 90.0)))   # abertura do arco (graus)
+    spec["track"] = str(spec.get("track") or "#3A3F4B")
+    spec["fill"] = str(spec.get("fill") or "#00D4FF")
+    spec["fill2"] = str(spec.get("fill2") or "#FF2D95")
+    mode = str(spec.get("fill_mode") or "gradient")
+    spec["fill_mode"] = mode if mode in FILL_MODES else "gradient"
+    spec["radius"] = max(0.0, min(200.0, _number(spec.get("radius"), 6.0 if shape in ("block", "progress") else 0)))
+    spec["opacity"] = max(0.05, min(1.0, _number(spec.get("opacity"), 1.0)))
+    spec["path"] = str(spec.get("path") or "")
+    if shape == "block":
+        spec["color"] = str(spec.get("color") or "#000000")
+
+
+def new_element(element: str, index: int = 0, source: str = "cpu_temp", path: str = "") -> dict:
+    """Elemento novo da barra do editor (``ELEMENTS``): texto, dados, barras, mídia, bloco ou gráfico."""
+    x, y = 40 + (index % 6) * 12, 40 + (index % 6) * 12
+    if element == "text":
+        spec = new_widget("text", 0)
+        spec.update(text="Digite o texto", label="Digite o texto", x=x, y=y)
+        return spec
+    if element == "data":
+        spec = new_widget(source if source in SENSOR_KINDS and source != "text" else "cpu_temp", 0)
+        spec.update(x=x, y=y)
+        return spec
+    shape = {"progress": "progress", "arc": "arc", "media": "image", "block": "block", "chart": "chart"}[element]
+    raw = {"shape": shape, "type": "text" if shape in ("block", "image") else source, "x": x, "y": y,
+           "path": path, "color": "#000000" if shape == "block" else "#FFFFFF"}
+    if shape == "block":
+        raw["opacity"] = 0.6
+    return normalize_widget(raw)
 
 
 def new_widget(widget_type: str, index: int = 0) -> dict:
@@ -435,6 +508,77 @@ class PlaylistCursor:
         return self.current
 
 
+# --------------------------------------------- perfis (temas) do WC
+def _normalize_themes(raw) -> list[dict]:
+    themes = []
+    seen = set()
+    for t in raw if isinstance(raw, list) else []:
+        if not isinstance(t, dict):
+            continue
+        tid = str(t.get("id") or uuid.uuid4().hex)
+        if tid in seen:
+            continue
+        seen.add(tid)
+        items = t.get("items") if isinstance(t.get("items"), list) else []
+        themes.append({
+            "id": tid,
+            "name": str(t.get("name") or "Perfil").strip() or "Perfil",
+            "background": str(t.get("background") or ""),
+            "game": str(t.get("game") or ""),
+            "items": [w for w in (normalize_widget(i) for i in items) if w is not None],
+        })
+    return themes
+
+
+def themes(cfg: dict) -> list[dict]:
+    """Perfis salvos do editor do WC (fundo + elementos, com jogo opcional)."""
+    cfg["themes"] = _normalize_themes(cfg.get("themes"))
+    return cfg["themes"]
+
+
+def get_theme(cfg: dict, theme_id: str) -> dict | None:
+    return next((t for t in themes(cfg) if t["id"] == theme_id), None)
+
+
+def save_theme(cfg: dict, name: str, items: list[dict], background: str = "", game: str = "",
+               theme_id: str = "") -> dict:
+    """Cria (sem ``theme_id``) ou atualiza um perfil. Um jogo só pode ter um perfil: o anterior perde o jogo."""
+    lst = themes(cfg)
+    theme = next((t for t in lst if theme_id and t["id"] == theme_id), None)
+    if theme is None:
+        theme = {"id": uuid.uuid4().hex}
+        lst.append(theme)
+    theme.update(name=str(name or "Perfil").strip() or "Perfil", background=str(background or ""),
+                 game=str(game or ""), items=[dict(i) for i in items])
+    if theme["game"]:
+        for other in lst:
+            if other is not theme and other.get("game") == theme["game"]:
+                other["game"] = ""
+    cfg["themes"] = _normalize_themes(lst)
+    return get_theme(cfg, theme["id"])
+
+
+def delete_theme(cfg: dict, theme_id: str) -> None:
+    cfg["themes"] = [t for t in themes(cfg) if t["id"] != theme_id]
+    if cfg.get("active_theme") == theme_id:
+        cfg["active_theme"] = ""
+
+
+def duplicate_theme(cfg: dict, theme_id: str) -> dict | None:
+    src = get_theme(cfg, theme_id)
+    if src is None:
+        return None
+    items = [{**i, "id": uuid.uuid4().hex} for i in src["items"]]
+    return save_theme(cfg, f"{src['name']} (cópia)", items, src["background"], "")
+
+
+def theme_for_game(cfg: dict, game_id: str) -> dict | None:
+    """Perfil ligado a um jogo (o LCD troca para ele com o jogo aberto e "Funcionar com RGB ON GAME" ligado)."""
+    if not game_id:
+        return None
+    return next((t for t in themes(cfg) if t["game"] == str(game_id)), None)
+
+
 # ------------------------------------------------------- migração
 def normalize_config(cfg: dict) -> bool:
     """Migra e completa ``config.round5`` no lugar. Devolve ``True`` se algo mudou (para salvar)."""
@@ -453,6 +597,8 @@ def normalize_config(cfg: dict) -> bool:
     cfg["media"] = [str(p) for p in media if str(p).strip()] if isinstance(media, list) else []
     cfg["game_media_enabled"] = bool(cfg.get("game_media_enabled", False))
     cfg["game_media"] = _normalize_game_media(cfg.get("game_media"))
+    cfg["themes"] = _normalize_themes(cfg.get("themes"))
+    cfg["active_theme"] = str(cfg.get("active_theme") or "")
 
     layout = cfg.get("layout")
     if not isinstance(layout, dict):

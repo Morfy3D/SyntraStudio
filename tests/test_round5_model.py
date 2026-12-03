@@ -206,3 +206,32 @@ def test_display_and_logical_points_are_inverse_under_preview_rotation(angle):
     # O canto lógico (0,0) cai no canto certo da prévia girada no sentido horário.
     corner = {0: (0, 0), 90: (height, 0), 180: (width, height), 270: (0, width)}[angle]
     assert model.logical_to_display(0, 0, angle, width, height) == corner
+
+
+def test_elements_of_the_editor_toolbar_become_normalized_shapes():
+    from syntra_studio import round5_model as model
+
+    shapes = {key: model.new_element(key)["shape"] for key, _name, _glyph in model.ELEMENTS}
+    assert shapes == {"text": "text", "data": "text", "progress": "progress", "arc": "arc", "media": "image",
+                      "block": "block", "chart": "chart"}
+    arc = model.new_element("arc", source="gpu_temp")
+    assert (arc["type"], arc["min"], arc["max"], arc["fill_mode"]) == ("gpu_temp", 0.0, 100.0, "gradient")
+    assert model.normalize_widget({**arc, "max": -5})["max"] > arc["min"]       # faixa sempre válida
+    assert model.normalize_widget({"shape": "estrela", "type": "cpu_temp"}) is None
+
+
+def test_wc_profiles_save_rename_duplicate_delete_and_one_profile_per_game():
+    from syntra_studio import round5_model as model
+
+    cfg = {}
+    a = model.save_theme(cfg, "A", [model.new_element("block")], "fundo.png", "cs2")
+    b = model.save_theme(cfg, "B", [], "", "cs2")
+    assert model.theme_for_game(cfg, "cs2")["id"] == b["id"] and model.get_theme(cfg, a["id"])["game"] == ""
+    model.save_theme(cfg, "A2", a["items"], "fundo.png", "", a["id"])
+    assert [t["name"] for t in model.themes(cfg)] == ["A2", "B"]
+    copy = model.duplicate_theme(cfg, a["id"])
+    assert copy["items"][0]["id"] != a["items"][0]["id"] and copy["game"] == ""
+    cfg["active_theme"] = b["id"]
+    model.delete_theme(cfg, b["id"])
+    assert cfg["active_theme"] == "" and model.theme_for_game(cfg, "cs2") is None
+    assert model.normalize_config(cfg) is True and cfg["themes"]

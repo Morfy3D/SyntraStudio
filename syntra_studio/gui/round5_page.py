@@ -23,13 +23,14 @@ import uuid
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import Qt, QTimer, QUrl
-from PySide6.QtGui import QColor, QFont, QIcon, QImage, QMovie, QPixmap
+from PySide6.QtCore import QSize, Qt, QTimer, QUrl
+from PySide6.QtGui import QColor, QFont, QIcon, QImage, QImageReader, QMovie, QPixmap
 from PySide6.QtMultimedia import QMediaPlayer, QVideoSink
 from PySide6.QtWidgets import (
-    QAbstractItemView, QBoxLayout, QCheckBox, QComboBox, QFileDialog, QFontComboBox, QFrame, QGridLayout,
-    QHBoxLayout, QListView, QListWidget, QListWidgetItem, QMessageBox, QSizePolicy, QSlider, QSpinBox,
-    QStackedWidget, QTabWidget, QLineEdit, QColorDialog, QVBoxLayout, QWidget,
+    QAbstractItemView, QBoxLayout, QButtonGroup, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog,
+    QFontComboBox, QFrame, QGridLayout, QHBoxLayout, QListView, QListWidget, QListWidgetItem, QMessageBox,
+    QPushButton, QRadioButton, QSizePolicy, QSlider, QSpinBox, QStackedWidget, QTabWidget, QToolButton,
+    QLineEdit, QColorDialog, QVBoxLayout, QWidget,
 )
 
 from .. import config as config_module
@@ -46,7 +47,7 @@ from .lcd.library_grid import (
 )
 from .lcd.stage import AspectStage, FlowLayout
 from .pages import page_base, section
-from .widgets import button, label, repolish
+from .widgets import ToggleSwitch, button, label, repolish
 
 if TYPE_CHECKING:
     from .app import MainWindow
@@ -103,12 +104,15 @@ class Round5Page(QWidget):
         self.library_tab = QWidget()
         self.monitor_tab = QWidget()
         self.layout_tab = QWidget()
+        self.themes_tab = QWidget()
         self._build_display_tab()
         self._build_library_tab()
         self._build_monitor_tab()
         self._build_layout_tab()
+        self._build_themes_tab()
         self.tabs.addTab(self.display_tab, "Tela")
-        self.tabs.addTab(self.layout_tab, "Personalizar")
+        self.tabs.addTab(self.themes_tab, "Perfis")
+        self.tabs.addTab(self.layout_tab, "Editor")
         self.tabs.addTab(self.library_tab, "Biblioteca")
         self.tabs.addTab(self.monitor_tab, "Monitoramento")
         lay.addWidget(self.tabs, 1)
@@ -152,6 +156,15 @@ class Round5Page(QWidget):
         self.connection = label("Aguardando identificação do LCD…", "muted", wrap=True)
         titles.addWidget(self.connection)
         top.addLayout(titles, 1)
+        self.game_media_toggle = ToggleSwitch("Funcionar com RGB ON GAME",
+                                              bool(self._round5_config().get("game_media_enabled", False)))
+        self.game_media_toggle.setMaximumWidth(280)
+        self.game_media_toggle.setToolTip("Com um jogo aberto, o LCD mostra as mídias escolhidas nas opções do jogo "
+                                          "(página RGB ON GAME). Ao fechar o jogo, volta à mídia de antes.")
+        self.game_media_toggle.toggled.connect(self._game_media_toggled)
+        if hasattr(self.win, "theme_widget"):
+            self.win.theme_widget(self.game_media_toggle)
+        top.addWidget(self.game_media_toggle, 0, Qt.AlignVCenter)
         self.scan_btn = button("Procurar novamente")
         self.scan_btn.clicked.connect(self._scan)
         top.addWidget(self.scan_btn, 0, Qt.AlignVCenter)
@@ -169,6 +182,21 @@ class Round5Page(QWidget):
         self.device_details.hide()
         outer.addWidget(self.device_details)
         return card
+
+    def _game_media_toggled(self, on: bool) -> None:
+        self._round5_config()["game_media_enabled"] = bool(on)
+        self.win.manager.save()
+        self.win.toast("ROUND5 com RGB ON GAME " + ("ligado" if on else "desligado"))
+        games = getattr(self.win, "games_page", None)
+        if games is not None:
+            games.refresh()
+
+    def _sync_game_media_toggle(self) -> None:
+        on = bool(self._round5_config().get("game_media_enabled", False))
+        if self.game_media_toggle.isChecked() != on:
+            self.game_media_toggle.blockSignals(True)
+            self.game_media_toggle.setChecked(on)
+            self.game_media_toggle.blockSignals(False)
 
     def _update_device_header(self, status: Round5Status) -> None:
         """Atualiza ponto de status, modelo, chips e motivo da falha a partir do estado do controlador."""
@@ -368,7 +396,7 @@ class Round5Page(QWidget):
         body_direction = QBoxLayout.TopToBottom if body_narrow else QBoxLayout.LeftToRight
         if self._layout_body.direction() != body_direction:
             self._layout_body.setDirection(body_direction)
-            self.layout_list.setMaximumWidth(16777215 if body_narrow else 240)
+            self.layout_side.setMaximumWidth(16777215 if body_narrow else 440)
 
     def _build_library_tab(self) -> None:
         layout = QVBoxLayout(self.library_tab)
@@ -504,143 +532,285 @@ class Round5Page(QWidget):
         layout.addWidget(current)
         layout.addStretch()
 
-    # O editor oferece todo o catálogo de round5_model.SENSOR_KINDS (mesmas leituras do Overlay).
-    EDITOR_WIDGET_TYPES = tuple(model.WIDGET_TYPES)
+    # Elementos e propriedades de cada tipo (round5_model.ELEMENTS / SHAPES).
+    PROP_ROWS = {
+        "text": ("text", "font", "size", "color", "bold", "pos", "rotate"),
+        "data": ("source", "text", "font", "size", "color", "bold", "flags", "decimals", "pos", "rotate"),
+        "progress": ("source", "pos", "size_wh", "rotate", "range", "track", "fill", "mode", "radius", "opacity"),
+        "arc": ("source", "text", "font", "color", "bold", "flags", "decimals", "pos", "size_wh", "keep", "rotate",
+                "range", "stroke", "gap", "track", "fill", "mode", "opacity"),
+        "block": ("color", "pos", "size_wh", "rotate", "radius", "opacity"),
+        "image": ("path", "pos", "size_wh", "keep", "rotate", "opacity"),
+        "chart": ("source", "text", "color", "flags", "decimals", "pos", "size_wh", "rotate", "range", "stroke",
+                  "track", "fill", "mode", "radius", "opacity"),
+    }
 
     def _build_layout_tab(self) -> None:
-        layout = QVBoxLayout(self.layout_tab)
-        layout.setContentsMargins(0, 4, 0, 4)
-        layout.setSpacing(12)
+        outer = QVBoxLayout(self.layout_tab)
+        outer.setContentsMargins(0, 4, 0, 4)
+        outer.setSpacing(12)
+        self._layout_body = QBoxLayout(QBoxLayout.LeftToRight)   # editor | painel lateral (empilha se estreito)
+        self._layout_body.setSpacing(14)
+        outer.addLayout(self._layout_body, 1)
 
-        editor, editor_layout = section(
-            "Editor visual do LCD",
-            "Arraste cada sensor para onde quiser na tela do LCD. A vista segue o \"Girar só na tela\"; "
-            "o layout é salvo localmente e vale para qualquer mídia.",
-        )
-        self.canvas = LayoutCanvas(
-            self, self._panel_size, self._sensor_values, self._save_layout_specs,
-        )
+        # ---------- coluna do quadro
+        left, ll = section()
+        bar = QHBoxLayout()
+        bar.setSpacing(8)
+        titles = QVBoxLayout()
+        titles.setSpacing(2)
+        titles.addWidget(label("Quadro de exibição", "h2"))
+        self.theme_name = label("", "muted")
+        titles.addWidget(self.theme_name)
+        bar.addLayout(titles, 1)
+        self.layout_save_btn = button("Salvar perfil", "primary")
+        self.layout_save_btn.setToolTip("Grava o quadro no perfil aberto (ou cria um perfil novo)")
+        self.layout_save_btn.clicked.connect(self._save_theme)
+        bar.addWidget(self.layout_save_btn)
+        self.layout_save_new_btn = button("Salvar como novo")
+        self.layout_save_new_btn.clicked.connect(lambda: self._save_theme(as_new=True))
+        bar.addWidget(self.layout_save_new_btn)
+        self.layout_send_btn = button("Enviar ao WC")
+        self.layout_send_btn.setToolTip("Mostra este quadro no LCD agora")
+        self.layout_send_btn.clicked.connect(self._send_editor)
+        bar.addWidget(self.layout_send_btn)
+        ll.addLayout(bar)
+
+        self.canvas = LayoutCanvas(self, self._panel_size, self._sensor_values, self._save_layout_specs)
         self.canvas.set_view_rotation(model.preview_rotation(self._round5_config()))
-        editor_layout.addWidget(self.canvas.view, 1)
+        self.canvas.view.setMinimumHeight(380)
+        self.canvas.view.setMaximumHeight(680)
+        ll.addWidget(self.canvas.view, 1)
 
-        add_row = QHBoxLayout()
-        self.layout_type_combo = QComboBox()
-        self.layout_type_combo.setAccessibleName("Tipo de widget a adicionar")
-        self.layout_type_combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
-        self.layout_type_combo.setMinimumContentsLength(8)
-        for group, kinds in model.catalog():
-            for kind in kinds:
-                self.layout_type_combo.addItem(f"{group} · {kind.name}", kind.id)
-        add_row.addWidget(self.layout_type_combo, 1)
-        self.layout_add_btn = button("Adicionar widget", "primary")
-        self.layout_add_btn.clicked.connect(self._add_layout_widget)
-        add_row.addWidget(self.layout_add_btn)
+        elems_head = QHBoxLayout()
+        elems_head.addWidget(label("Elementos", "h2"), 1)
+        self.layout_select_all = QCheckBox("Selecionar tudo")
+        self.layout_select_all.toggled.connect(self._select_all_elements)
+        elems_head.addWidget(self.layout_select_all)
         self.layout_duplicate_btn = button("Duplicar")
         self.layout_duplicate_btn.clicked.connect(self._duplicate_layout_widget)
-        add_row.addWidget(self.layout_duplicate_btn)
-        self.layout_remove_btn = button("Remover selecionado")
+        elems_head.addWidget(self.layout_duplicate_btn)
+        self.layout_remove_btn = button("Excluir")
         self.layout_remove_btn.clicked.connect(self._remove_layout_widget)
-        add_row.addWidget(self.layout_remove_btn)
-        editor_layout.addLayout(add_row)
-
-        self._layout_body = QBoxLayout(QBoxLayout.LeftToRight)   # lista ao lado das propriedades (empilha se estreito)
-        body = self._layout_body
-        body.setSpacing(12)
+        elems_head.addWidget(self.layout_remove_btn)
+        ll.addLayout(elems_head)
         self.layout_list = QListWidget()
-        self.layout_list.setMaximumWidth(240)
         self.layout_list.setMinimumHeight(120)
-        self.layout_list.setAccessibleName("Widgets do LCD (marque para exibir)")
-        self.layout_list.setToolTip("Marque para exibir ou ocultar. Clique para editar o widget.")
+        self.layout_list.setMaximumHeight(200)
+        self.layout_list.setAccessibleName("Elementos do quadro (marque para exibir)")
+        self.layout_list.setToolTip("Marque para exibir ou ocultar. Clique para editar o elemento.")
         self.layout_list.currentRowChanged.connect(self._layout_row_changed)
         self.layout_list.itemChanged.connect(self._layout_list_item_changed)
-        body.addWidget(self.layout_list)
+        ll.addWidget(self.layout_list)
+        self.layout_overlay_check = QCheckBox("Elementos por cima da mídia que estiver tocando")
+        self.layout_overlay_check.setChecked(self.show_overlay.isChecked())
+        self.layout_overlay_check.toggled.connect(self.show_overlay.setChecked)
+        self.show_overlay.toggled.connect(self._sync_overlay_check)
+        ll.addWidget(self.layout_overlay_check)
+        self._layout_body.addWidget(left, 1)
 
-        props = QVBoxLayout()
-        first = QHBoxLayout()
+        # ---------- painel lateral
+        self.layout_side = QWidget()
+        self.layout_side.setObjectName("clear")
+        self.layout_side.setMaximumWidth(440)
+        side = QVBoxLayout(self.layout_side)
+        side.setContentsMargins(0, 0, 0, 0)
+        side.setSpacing(12)
+
+        bg, bl = section("Plano de fundo")
+        brow = QHBoxLayout()
+        self.bg_btn = QPushButton()
+        self.bg_btn.setObjectName("r5BgThumb")
+        self.bg_btn.setFixedSize(92, 92)
+        self.bg_btn.setIconSize(QSize(84, 84))
+        self.bg_btn.setCursor(Qt.PointingHandCursor)
+        self.bg_btn.setToolTip("Escolher o fundo na Biblioteca")
+        self.bg_btn.clicked.connect(self._choose_background)
+        brow.addWidget(self.bg_btn)
+        bcol = QVBoxLayout()
+        self.bg_name = label("Sem fundo", "small", wrap=True)
+        bcol.addWidget(self.bg_name)
+        bclear = button("Remover fundo", "quiet")
+        bclear.clicked.connect(lambda: self._set_editor_background(""))
+        bcol.addWidget(bclear, 0, Qt.AlignLeft)
+        bcol.addStretch()
+        brow.addLayout(bcol, 1)
+        bl.addLayout(brow)
+        game_row = QHBoxLayout()
+        game_row.addWidget(label("Mostrar só no jogo", "field"))
+        self.theme_game = QComboBox()
+        self.theme_game.setAccessibleName("Jogo em que este perfil aparece no WC")
+        self.theme_game.setToolTip("Com \"Funcionar com RGB ON GAME\" ligado, o WC troca para este perfil enquanto "
+                                   "o jogo estiver aberto e volta ao anterior quando ele fechar.")
+        self.theme_game.addItem("Nenhum (perfil comum)", "")
+        from ..games import GAMES
+
+        for g in sorted(GAMES, key=lambda g: g.name.casefold()):
+            self.theme_game.addItem(g.name, g.id)
+        self.theme_game.currentIndexChanged.connect(self._theme_game_changed)
+        game_row.addWidget(self.theme_game, 1)
+        bl.addLayout(game_row)
+        side.addWidget(bg)
+
+        tools, tl = section("Adicionar elemento")
+        grid = QGridLayout()
+        grid.setSpacing(8)
+        self.element_btns: dict[str, QToolButton] = {}
+        for i, (key, name, glyph) in enumerate(model.ELEMENTS):
+            b = QToolButton()
+            b.setObjectName("r5Tool")
+            b.setText(f"{glyph}  {name}")
+            b.setToolButtonStyle(Qt.ToolButtonTextOnly)
+            b.setMinimumSize(0, 40)
+            b.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+            b.setCursor(Qt.PointingHandCursor)
+            b.clicked.connect(lambda _=False, k=key: self._add_element(k))
+            grid.addWidget(b, i // 3, i % 3)
+            self.element_btns[key] = b
+        tl.addLayout(grid)
+        side.addWidget(tools)
+
+        props, pl = section("Propriedades")
+        self.props_empty = label("Clique num elemento do quadro para editar.", "muted", wrap=True)
+        pl.addWidget(self.props_empty)
+        self.props_grid = QGridLayout()
+        self.props_grid.setHorizontalSpacing(10)
+        self.props_grid.setVerticalSpacing(8)
+        self.props_grid.setColumnStretch(1, 1)
+        self._prop_rows: dict[str, tuple[QWidget, QWidget]] = {}
+
+        self.layout_source = QComboBox()
+        self.layout_source.setAccessibleName("Fonte de dados")
+        for group, kinds in model.catalog():
+            for kind in kinds:
+                if kind.id != "text":
+                    self.layout_source.addItem(f"{group} · {kind.name}", kind.id)
+        self.layout_source.currentIndexChanged.connect(self._source_changed)
+        self._prop_row("source", "Fonte de dados", self.layout_source)
+
         self.layout_label_edit = QLineEdit()
-        self.layout_label_edit.setPlaceholderText("Rótulo ou texto do widget selecionado")
         self.layout_label_edit.editingFinished.connect(self._apply_layout_properties)
-        first.addWidget(self.layout_label_edit, 1)
+        self._prop_row("text", "Texto", self.layout_label_edit)
+
         self.layout_font_combo = QFontComboBox()
         self.layout_font_combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
         self.layout_font_combo.setMinimumContentsLength(8)
-        self.layout_label_edit.setMinimumWidth(120)
-        self.layout_font_combo.setAccessibleName("Fonte do widget")
         self.layout_font_combo.currentFontChanged.connect(self._layout_prop_changed)
-        first.addWidget(self.layout_font_combo, 1)
+        self._prop_row("font", "Fonte", self.layout_font_combo)
+
         self.layout_font_size = QSpinBox()
         self.layout_font_size.setRange(*model.FONT_SIZE_RANGE)
         self.layout_font_size.setValue(22)
         self.layout_font_size.setSuffix(" px")
-        self.layout_font_size.setAccessibleName("Tamanho da fonte")
         self.layout_font_size.valueChanged.connect(self._layout_prop_changed)
-        first.addWidget(self.layout_font_size)
-        self.layout_color_btn = button("Cor do texto")
-        self.layout_color_btn.clicked.connect(self._choose_layout_color)
-        first.addWidget(self.layout_color_btn)
-        props.addLayout(first)
+        self._prop_row("size", "Tamanho", self.layout_font_size)
 
-        second = QHBoxLayout()
+        self.layout_color_btn = button("Cor")
+        self.layout_color_btn.clicked.connect(self._choose_layout_color)
+        self._prop_row("color", "Cor", self.layout_color_btn)
+
         self.layout_bold = QCheckBox("Negrito")
+        self.layout_bold.toggled.connect(self._layout_prop_changed)
+        self._prop_row("bold", "", self.layout_bold)
+
+        flags = QWidget()
+        flags.setObjectName("clear")
+        fl = QHBoxLayout(flags)
+        fl.setContentsMargins(0, 0, 0, 0)
         self.layout_show_label = QCheckBox("Rótulo")
         self.layout_show_unit = QCheckBox("Unidade")
-        for box in (self.layout_bold, self.layout_show_label, self.layout_show_unit):
+        for box in (self.layout_show_label, self.layout_show_unit):
             box.toggled.connect(self._layout_prop_changed)
-            second.addWidget(box)
+            fl.addWidget(box)
+        fl.addStretch()
+        self._prop_row("flags", "Mostrar", flags)
+
         self.layout_decimals = QSpinBox()
         self.layout_decimals.setRange(0, 3)
-        self.layout_decimals.setPrefix("casas: ")
-        self.layout_decimals.setAccessibleName("Casas decimais")
         self.layout_decimals.valueChanged.connect(self._layout_prop_changed)
-        second.addWidget(self.layout_decimals)
-        second.addStretch()
-        props.addLayout(second)
+        self._prop_row("decimals", "Casas decimais", self.layout_decimals)
 
-        third = QHBoxLayout()
-        third.addStretch()
-        third.addWidget(label("X", "field"))
-        self.layout_x = QSpinBox()
-        self.layout_y = QSpinBox()
+        self.layout_x, self.layout_y = QSpinBox(), QSpinBox()
         for spin, name in ((self.layout_x, "Posição X"), (self.layout_y, "Posição Y")):
             spin.setRange(-2000, 4000)
             spin.setAccessibleName(name)
             spin.valueChanged.connect(self._layout_position_changed)
-        third.addWidget(self.layout_x)
-        third.addWidget(label("Y", "field"))
-        third.addWidget(self.layout_y)
-        self.layout_apply_btn = button("Aplicar")
-        self.layout_apply_btn.clicked.connect(self._apply_layout_properties)
-        third.addWidget(self.layout_apply_btn)
-        props.addLayout(third)
-        props.addStretch()
-        body.addLayout(props, 1)
-        editor_layout.addLayout(body)
+        self._prop_row("pos", "Posição X / Y", self._pair(self.layout_x, self.layout_y))
 
-        self.layout_overlay_check = QCheckBox("Exibir sobre a mídia (imagem, GIF, vídeo e jogos)")
-        self.layout_overlay_check.setChecked(self.show_overlay.isChecked())
-        self.layout_overlay_check.toggled.connect(self.show_overlay.setChecked)
-        self.show_overlay.toggled.connect(self._sync_overlay_check)
-        editor_layout.addWidget(self._divider())
-        editor_layout.addWidget(self.layout_overlay_check)
-        action_row = QHBoxLayout()
-        action_row.addStretch()
-        self.layout_save_btn = button("Salvar layout")
-        self.layout_save_btn.clicked.connect(self._persist_layout)
-        self.layout_send_btn = button("Enviar layout personalizado", "primary")
-        self.layout_send_btn.clicked.connect(self._send_layout_only)
-        action_row.addWidget(self.layout_save_btn)
-        action_row.addWidget(self.layout_send_btn)
-        editor_layout.addLayout(action_row)
-        layout.addWidget(editor, 1)
+        self.layout_w, self.layout_h = QSpinBox(), QSpinBox()
+        for spin, key in ((self.layout_w, "w"), (self.layout_h, "h")):
+            spin.setRange(8, 4000)
+            spin.valueChanged.connect(lambda v, k=key: self._shape_size_changed(k, v))
+        self._prop_row("size_wh", "Largura / Altura", self._pair(self.layout_w, self.layout_h))
+
+        self.layout_keep = ToggleSwitch("Manter proporção")
+        self.layout_keep.setMaximumWidth(220)
+        self.layout_keep.toggled.connect(lambda on: self._set_spec("keep_ratio", bool(on)))
+        self._prop_row("keep", "", self.layout_keep)
+
+        self.layout_rotate = self._slider(0, 359, lambda v: self._set_spec("rotation", float(v)))
+        self._prop_row("rotate", "Girar", self.layout_rotate)
+
+        self.layout_min, self.layout_max = QDoubleSpinBox(), QDoubleSpinBox()
+        for spin, key in ((self.layout_min, "min"), (self.layout_max, "max")):
+            spin.setRange(-100000, 100000)
+            spin.setDecimals(1)
+            spin.valueChanged.connect(lambda v, k=key: self._set_spec(k, float(v)))
+        self._prop_row("range", "Intervalo de dados", self._pair(self.layout_min, self.layout_max, "~"))
+
+        self.layout_stroke = QSpinBox()
+        self.layout_stroke.setRange(1, 200)
+        self.layout_stroke.valueChanged.connect(lambda v: self._set_spec("stroke", float(v)))
+        self._prop_row("stroke", "Largura do traço", self.layout_stroke)
+
+        self.layout_gap = self._slider(0, 300, lambda v: self._set_spec("gap", float(v)))
+        self._prop_row("gap", "Ângulo de abertura", self.layout_gap)
+
+        self.layout_track_btn = self._color_button("track", "Cor da trilha")
+        self._prop_row("track", "Cor da trilha", self.layout_track_btn)
+        self.layout_fill_btn = self._color_button("fill", "Cor inicial do preenchimento")
+        self.layout_fill2_btn = self._color_button("fill2", "Cor final do preenchimento")
+        self._prop_row("fill", "Preenchimento", self._pair(self.layout_fill_btn, self.layout_fill2_btn, "→"))
+
+        mode = QWidget()
+        mode.setObjectName("clear")
+        ml = QHBoxLayout(mode)
+        ml.setContentsMargins(0, 0, 0, 0)
+        self.layout_modes = QButtonGroup(self)
+        for i, (key, name) in enumerate((("gradient", "Gradiente"), ("segmented", "Segmentado"),
+                                         ("mono", "Uma cor"))):
+            r = QRadioButton(name)
+            r.setProperty("mode", key)
+            self.layout_modes.addButton(r, i)
+            ml.addWidget(r)
+        ml.addStretch()
+        self.layout_modes.buttonClicked.connect(lambda b: self._set_spec("fill_mode", b.property("mode")))
+        self._prop_row("mode", "Tipo", mode)
+
+        self.layout_radius = QSpinBox()
+        self.layout_radius.setRange(0, 200)
+        self.layout_radius.valueChanged.connect(lambda v: self._set_spec("radius", float(v)))
+        self._prop_row("radius", "Cantos arredondados", self.layout_radius)
+
+        self.layout_opacity = self._slider(5, 100, lambda v: self._set_spec("opacity", v / 100))
+        self._prop_row("opacity", "Opacidade", self.layout_opacity)
+
+        self.layout_path_btn = button("Escolher na Biblioteca…")
+        self.layout_path_btn.clicked.connect(self._choose_element_media)
+        self._prop_row("path", "Mídia", self.layout_path_btn)
+
+        pl.addLayout(self.props_grid)
+        pl.addStretch()
+        side.addWidget(props, 1)
+        self._layout_body.addWidget(self.layout_side)
 
         self.layout_hint = label(
-            "Dica: arraste o sensor sobre a tela ou digite X/Y. Ele usa as mesmas leituras do Overlay; "
-            "CPU/GPU/bomba/fans seguem os sensores escolhidos em Monitoramento e o FPS só tem valor com o "
-            "Overlay ligado.",
-            "muted", wrap=True,
-        )
-        layout.addWidget(self.layout_hint)
+            "Arraste os elementos no quadro e use as bolinhas para mudar o tamanho. Os dados usam as mesmas leituras "
+            "do Overlay; o FPS só tem valor com o Overlay ligado.", "muted", wrap=True)
+        outer.addWidget(self.layout_hint)
+
         self._updating_props = False
+        self._editor_bg = str(self._round5_config().get("editor_background") or "")
         self.canvas.structureChanged.connect(self._refresh_layout_list)
         self.canvas.itemMoved.connect(self._layout_item_moved)
         self.layout_scene.selectionChanged.connect(self._layout_selection_changed)
@@ -648,6 +818,48 @@ class Round5Page(QWidget):
         self._load_layout_items()
         self._set_layout_background(QImage())
         self._load_layout_props(None)
+        self._update_theme_header()
+
+    # -- pequenos construtores do painel ----------------------------------------------------
+    def _prop_row(self, key: str, title: str, widget: QWidget) -> None:
+        row = self.props_grid.rowCount()
+        cap = label(title, "field")
+        self.props_grid.addWidget(cap, row, 0)
+        self.props_grid.addWidget(widget, row, 1)
+        self._prop_rows[key] = (cap, widget)
+
+    @staticmethod
+    def _pair(a: QWidget, b: QWidget, sep: str = "") -> QWidget:
+        w = QWidget()
+        w.setObjectName("clear")
+        lay = QHBoxLayout(w)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(6)
+        lay.addWidget(a, 1)
+        if sep:
+            lay.addWidget(label(sep, "muted"))
+        lay.addWidget(b, 1)
+        return w
+
+    def _slider(self, lo: int, hi: int, on_change) -> QSlider:
+        s = QSlider(Qt.Horizontal)
+        s.setRange(lo, hi)
+        s.valueChanged.connect(lambda v: None if self._updating_props else on_change(v))
+        return s
+
+    def _color_button(self, key: str, title: str) -> QPushButton:
+        b = button("")
+        b.setFixedWidth(56)
+        b.setToolTip(title)
+        b.clicked.connect(lambda: self._choose_spec_color(key, title))
+        return b
+
+    @staticmethod
+    def _swatch(btn, color_text: str) -> None:
+        pixmap = QPixmap(14, 14)
+        color = QColor(color_text)
+        pixmap.fill(color if color.isValid() else Qt.transparent)
+        btn.setIcon(QIcon(pixmap))
 
     # -- acesso ao canvas (nomes mantidos para o caminho de envio e os testes) --------------
     @property
@@ -663,7 +875,7 @@ class Round5Page(QWidget):
         return self.canvas.bg_item
 
     @property
-    def _layout_text_items(self) -> list[DraggableLayoutTextItem]:
+    def _layout_text_items(self) -> list:
         return self.canvas.items
 
     def _panel_size(self) -> tuple[int, int]:
@@ -699,8 +911,21 @@ class Round5Page(QWidget):
     def _persist_layout(self) -> None:
         self.canvas.persist()
 
-    def _add_layout_widget(self) -> None:
-        self.canvas.add(str(self.layout_type_combo.currentData() or "text"))
+    def _add_element(self, element: str) -> None:
+        source = "cpu_temp"
+        current = self._editing_item()
+        if current is not None and current.spec.get("type") in model.SENSOR_TYPES:
+            source = current.spec["type"]   # novo elemento de dados herda a fonte do selecionado
+        path = ""
+        if element == "media":
+            path = self._pick_library_media("Mídia do elemento")
+            if path is None:
+                return
+        self.canvas.add_element(element, source, path)
+        self._layout_selection_changed()
+
+    def _add_layout_widget(self, widget_type: str = "text") -> None:
+        self.canvas.add(widget_type)
         self._layout_selection_changed()
 
     def _duplicate_layout_widget(self) -> None:
@@ -710,26 +935,56 @@ class Round5Page(QWidget):
             self._layout_selection_changed()
 
     def _remove_layout_widget(self) -> None:
+        chosen = [i for i in self.canvas.items if i.isSelected()]
         item = self._editing_item()
-        if item is not None:
-            self.canvas.remove([item])   # também remove widget oculto (o Qt não seleciona oculto na cena)
+        if item is not None and item not in chosen:
+            chosen.append(item)   # também remove elemento oculto (o Qt não seleciona oculto na cena)
+        if chosen:
+            self.canvas.remove(chosen)
+        self.layout_select_all.blockSignals(True)
+        self.layout_select_all.setChecked(False)
+        self.layout_select_all.blockSignals(False)
         self._layout_selection_changed()
+
+    def _select_all_elements(self, on: bool) -> None:
+        self.layout_scene.clearSelection()
+        if on:
+            for item in self.canvas.items:
+                if item.isVisible():
+                    item.setSelected(True)
 
     def _sync_overlay_check(self, enabled: bool) -> None:
         self.layout_overlay_check.blockSignals(True)
         self.layout_overlay_check.setChecked(bool(enabled))
         self.layout_overlay_check.blockSignals(False)
 
-    # -- lista de widgets e painel de propriedades -----------------------------------------
+    # -- lista de elementos e painel de propriedades ---------------------------------------
     @staticmethod
-    def _layout_item_title(spec: dict) -> str:
-        kind = model.SENSOR_KINDS.get(str(spec.get("type")))
-        name = kind.name if kind else str(spec.get("type"))
-        detail = spec.get("text") if spec.get("type") == "text" else spec.get("label")
-        return f"{name} · {detail}" if detail and detail != name else name
+    def _element_kind(spec: dict) -> str:
+        shape = spec.get("shape", "text")
+        if shape == "text":
+            return "text" if spec.get("type") == "text" else "data"
+        return shape
 
-    def _editing_item(self) -> DraggableLayoutTextItem | None:
-        """Widget em edição: o da lista (inclui os ocultos) ou, sem lista, o selecionado na cena."""
+    @classmethod
+    def _layout_item_title(cls, spec: dict) -> str:
+        kind = model.SENSOR_KINDS.get(str(spec.get("type")))
+        element = cls._element_kind(spec)
+        names = {"progress": "Barra", "arc": "Arco", "block": "Bloco de cor", "image": "Mídia", "chart": "Gráfico"}
+        if element == "text":
+            return f"Texto · {spec.get('text')}"
+        if element == "block":
+            return "Bloco de cor"
+        if element == "image":
+            return f"Mídia · {Path(str(spec.get('path') or '')).stem or 'sem arquivo'}"
+        name = kind.name if kind else str(spec.get("type"))
+        if element == "data":
+            detail = spec.get("label")
+            return f"{name} · {detail}" if detail and detail != name else name
+        return f"{names[element]} · {name}"
+
+    def _editing_item(self):
+        """Elemento em edição: o da lista (inclui os ocultos) ou, sem lista, o selecionado na cena."""
         row = self.layout_list.currentRow() if hasattr(self, "layout_list") else -1
         if 0 <= row < len(self.canvas.items):
             return self.canvas.items[row]
@@ -781,53 +1036,71 @@ class Round5Page(QWidget):
                 self.layout_list.blockSignals(False)
         self._load_layout_props(self._editing_item())
 
-    def _load_layout_props(self, item: DraggableLayoutTextItem | None) -> None:
+    def _load_layout_props(self, item) -> None:
         self._updating_props = True
         try:
-            controls = (
-                self.layout_label_edit, self.layout_font_combo, self.layout_font_size, self.layout_color_btn,
-                self.layout_bold, self.layout_show_label, self.layout_show_unit, self.layout_decimals,
-                self.layout_x, self.layout_y, self.layout_apply_btn, self.layout_duplicate_btn,
-                self.layout_remove_btn,
-            )
-            for control in controls:
+            element = self._element_kind(item.spec) if item is not None else ""
+            rows = set(self.PROP_ROWS.get(element, ()))
+            for key, (cap, widget) in self._prop_rows.items():
+                cap.setVisible(key in rows)
+                widget.setVisible(key in rows)
+            self.props_empty.setVisible(item is None)
+            for control in (self.layout_duplicate_btn, self.layout_remove_btn):
                 control.setEnabled(item is not None)
             if item is None:
                 self.layout_label_edit.clear()
-                self._set_color_swatch("")
                 return
             spec = item.spec
-            is_text = spec.get("type") == "text"
-            has_value = spec.get("type") not in ("text", "clock")
+            kind = model.SENSOR_KINDS.get(str(spec.get("type")))
+            is_text = element == "text"
+            self._prop_rows["text"][0].setText("Texto" if is_text else "Rótulo")
             text_value = spec.get("text") if is_text else spec.get("label", "")
             self.layout_label_edit.setText(str(text_value or ""))
             self.layout_label_edit.setPlaceholderText("Texto exibido" if is_text else "Rótulo do sensor")
+            index = self.layout_source.findData(spec.get("type"))
+            if index >= 0:
+                self.layout_source.setCurrentIndex(index)
             self.layout_font_combo.setCurrentFont(QFont(str(spec.get("font") or model.DEFAULT_FONT)))
             self.layout_font_size.setValue(max(8, min(72, int(spec.get("font_size", 22)))))
             self.layout_bold.setChecked(bool(spec.get("bold", True)))
             self.layout_show_label.setChecked(bool(spec.get("show_label", True)))
             self.layout_show_unit.setChecked(bool(spec.get("show_unit", True)))
-            self.layout_decimals.setValue(int(spec.get("decimals", 0)))
-            self.layout_show_label.setEnabled(has_value)
-            self.layout_show_unit.setEnabled(has_value)
-            self.layout_decimals.setEnabled(has_value)
+            self.layout_decimals.setValue(int(spec.get("decimals", kind.decimals if kind else 0)))
             self.layout_x.setValue(int(round(item.pos().x())))
             self.layout_y.setValue(int(round(item.pos().y())))
-            self._set_color_swatch(str(spec.get("color") or "#FFFFFF"))
+            self.layout_rotate.setValue(int(spec.get("rotation", 0)))
+            self._swatch(self.layout_color_btn, str(spec.get("color") or "#FFFFFF"))
+            if element not in ("text", "data"):
+                self.layout_w.setValue(int(spec.get("w", 100)))
+                self.layout_h.setValue(int(spec.get("h", 100)))
+                self.layout_keep.setChecked(bool(spec.get("keep_ratio", False)))
+                self.layout_min.setValue(float(spec.get("min", 0)))
+                self.layout_max.setValue(float(spec.get("max", 100)))
+                self.layout_stroke.setValue(int(spec.get("stroke", 3)))
+                self.layout_gap.setValue(int(spec.get("gap", 90)))
+                self.layout_radius.setValue(int(spec.get("radius", 0)))
+                self.layout_opacity.setValue(int(round(float(spec.get("opacity", 1)) * 100)))
+                for key, btn in (("track", self.layout_track_btn), ("fill", self.layout_fill_btn),
+                                 ("fill2", self.layout_fill2_btn)):
+                    self._swatch(btn, str(spec.get(key) or ""))
+                for b in self.layout_modes.buttons():
+                    b.setChecked(b.property("mode") == spec.get("fill_mode", "gradient"))
+                name = Path(str(spec.get("path") or "")).name
+                self.layout_path_btn.setText(name[:28] or "Escolher na Biblioteca…")
         finally:
             self._updating_props = False
 
     def _set_color_swatch(self, color_text: str) -> None:
-        pixmap = QPixmap(14, 14)
-        color = QColor(color_text)
-        pixmap.fill(color if color.isValid() else Qt.transparent)
-        self.layout_color_btn.setIcon(QIcon(pixmap))
+        self._swatch(self.layout_color_btn, color_text)
 
     def _layout_item_moved(self, item) -> None:
         if item is self._editing_item() and not self._updating_props:
             self._updating_props = True
             self.layout_x.setValue(int(round(item.pos().x())))
             self.layout_y.setValue(int(round(item.pos().y())))
+            if "w" in item.spec:
+                self.layout_w.setValue(int(item.spec["w"]))
+                self.layout_h.setValue(int(item.spec["h"]))
             self._updating_props = False
 
     def _layout_position_changed(self, *_args) -> None:
@@ -835,6 +1108,53 @@ class Round5Page(QWidget):
         if item is None or self._updating_props:
             return
         self.canvas.move_item(item, self.layout_x.value(), self.layout_y.value())
+
+    def _set_spec(self, key: str, value) -> None:
+        item = self._editing_item()
+        if item is None or self._updating_props:
+            return
+        item.spec[key] = value
+        self.canvas.restyle(item, defer=True)
+
+    def _shape_size_changed(self, key: str, value: int) -> None:
+        item = self._editing_item()
+        if item is None or self._updating_props or "w" not in item.spec:
+            return
+        spec = item.spec
+        if spec.get("keep_ratio") and spec.get("w") and spec.get("h"):
+            ratio = float(spec["h"]) / float(spec["w"])
+            if key == "w":
+                spec["h"] = round(value * ratio, 1)
+            else:
+                spec["w"] = round(value / ratio, 1)
+        spec[key] = float(value)
+        self.canvas.restyle(item, defer=True)
+        self._layout_item_moved(item)
+
+    def _source_changed(self, *_args) -> None:
+        item = self._editing_item()
+        if item is None or self._updating_props:
+            return
+        kind_id = str(self.layout_source.currentData() or "cpu_temp")
+        kind = model.SENSOR_KINDS[kind_id]
+        spec = item.spec
+        spec["type"] = kind_id
+        spec["label"] = kind.label
+        spec["decimals"] = kind.decimals
+        if "min" in spec:
+            spec["min"], spec["max"] = model.default_range(kind_id)
+        if hasattr(item, "history"):
+            item.history.clear()
+        self.canvas.restyle(item)
+        self._load_layout_props(item)
+        self._retitle(item)
+
+    def _retitle(self, item) -> None:
+        row = self.canvas.items.index(item)
+        if 0 <= row < self.layout_list.count():
+            self.layout_list.blockSignals(True)
+            self.layout_list.item(row).setText(self._layout_item_title(item.spec))
+            self.layout_list.blockSignals(False)
 
     def _layout_prop_changed(self, *_args) -> None:
         if not self._updating_props:
@@ -846,11 +1166,11 @@ class Round5Page(QWidget):
             return
         spec = selected.spec
         text_value = self.layout_label_edit.text().strip()
-        if spec.get("type") == "text":
+        if spec.get("type") == "text" and spec.get("shape", "text") == "text":
             spec["text"] = text_value or "TEXTO"
-        else:
+        elif spec.get("type") != "text":
             kind = model.SENSOR_KINDS.get(str(spec.get("type")))
-            spec["label"] = text_value or (kind.label if kind else "SENSOR")   # sem rótulo: use "Rótulo" desmarcado
+            spec["label"] = text_value or (kind.label if kind else "SENSOR")   # sem rótulo: desmarque "Rótulo"
         spec["font"] = self.layout_font_combo.currentFont().family() or model.DEFAULT_FONT
         spec["font_size"] = int(self.layout_font_size.value())
         spec["bold"] = self.layout_bold.isChecked()
@@ -859,23 +1179,339 @@ class Round5Page(QWidget):
             spec["show_unit"] = self.layout_show_unit.isChecked()
             spec["decimals"] = int(self.layout_decimals.value())
         self.canvas.restyle(selected, defer=live)
-        row = self.canvas.items.index(selected)
-        if 0 <= row < self.layout_list.count():
-            self.layout_list.blockSignals(True)
-            self.layout_list.item(row).setText(self._layout_item_title(spec))
-            self.layout_list.blockSignals(False)
+        self._retitle(selected)
 
     def _choose_layout_color(self) -> None:
+        self._choose_spec_color("color", "Cor do elemento")
+
+    def _choose_spec_color(self, key: str, title: str) -> None:
         selected = self._editing_item()
         if selected is None:
             return
-        current = QColor(str(selected.spec.get("color") or "#FFFFFF"))
-        color = QColorDialog.getColor(current, self, "Cor do widget ROUND5")
+        current = QColor(str(selected.spec.get(key) or "#FFFFFF"))
+        color = QColorDialog.getColor(current, self, title)
         if not color.isValid():
             return
-        selected.spec["color"] = color.name()
-        self._set_color_swatch(color.name())
+        selected.spec[key] = color.name()
         self.canvas.restyle(selected)
+        self._load_layout_props(selected)
+
+    # -- mídia do elemento e plano de fundo ------------------------------------------------
+    def _pick_library_media(self, title: str, kinds: tuple = ("image", "gif")) -> str | None:
+        """Escolhe uma mídia da Biblioteca (``None`` se cancelou)."""
+        from .lcd.game_media import _PickDialog
+
+        paths = [p for p in self._library() if model.media_kind(p) in kinds and Path(p).is_file()]
+        if not paths:
+            QMessageBox.information(self, title, "A Biblioteca não tem mídias desse tipo. Adicione na aba Biblioteca.")
+            return None
+        dialog = _PickDialog(self, paths)
+        dialog.setWindowTitle(title)
+        dialog.list.setSelectionMode(QAbstractItemView.SingleSelection)
+        if not dialog.exec():
+            return None
+        chosen = dialog.chosen()
+        return chosen[0] if chosen else None
+
+    def _choose_element_media(self) -> None:
+        item = self._editing_item()
+        if item is None:
+            return
+        path = self._pick_library_media("Mídia do elemento")
+        if path is not None:
+            item.spec["path"] = path
+            self.canvas.restyle(item)
+            self._load_layout_props(item)
+            self._retitle(item)
+
+    def _choose_background(self) -> None:
+        path = self._pick_library_media("Plano de fundo", ("image", "gif", "video"))
+        if path is not None:
+            self._set_editor_background(path)
+
+    @staticmethod
+    def _background_image(path: str) -> QImage:
+        """Primeiro quadro de uma imagem/GIF (vídeo: o quadro fica escuro no editor até tocar)."""
+        if not path or not Path(path).is_file() or model.media_kind(path) == "video":
+            return QImage()
+        reader = QImageReader(path)
+        image = reader.read()
+        return image if not image.isNull() else QImage()
+
+    def _set_editor_background(self, path: str) -> None:
+        self._editor_bg = str(path or "")
+        self._round5_config()["editor_background"] = self._editor_bg
+        self.win.manager.save()
+        self._show_editor_background()
+
+    def _show_editor_background(self) -> None:
+        path = self._editor_bg
+        image = self._background_image(path)
+        if image.isNull() and path and str(self._selected_path or "") == path:
+            image = self._media_background
+        self._set_layout_background(image)
+        icon = QPixmap.fromImage(image.scaled(84, 84, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)) \
+            if not image.isNull() else QPixmap()
+        self.bg_btn.setIcon(QIcon(icon))
+        self.bg_btn.setText("" if not icon.isNull() else ("🎞" if path else "+"))
+        self.bg_name.setText(display_name(path) if path else "Sem fundo: cor escura")
+
+    # -- perfis (temas) ---------------------------------------------------------------------
+    def active_theme_id(self) -> str:
+        return str(self._round5_config().get("active_theme") or "")
+
+    def _update_theme_header(self) -> None:
+        theme = model.get_theme(self._round5_config(), self.active_theme_id())
+        if theme is None:
+            self.theme_name.setText("Perfil novo (ainda não salvo)")
+        else:
+            game = self.theme_game.itemText(max(0, self.theme_game.findData(theme["game"])))
+            self.theme_name.setText(f"Perfil: {theme['name']}" + (f" · só em {game}" if theme["game"] else ""))
+        self.theme_game.blockSignals(True)
+        index = self.theme_game.findData(theme["game"] if theme else "")
+        self.theme_game.setCurrentIndex(max(0, index))
+        self.theme_game.blockSignals(False)
+        self._show_editor_background()
+
+    def _theme_game_changed(self, *_args) -> None:
+        theme = model.get_theme(self._round5_config(), self.active_theme_id())
+        if theme is None:
+            return   # o jogo vai junto quando o perfil for salvo
+        self._save_theme()
+
+    def _save_theme(self, as_new: bool = False, name: str | None = None) -> dict | None:
+        cfg = self._round5_config()
+        current = None if as_new else model.get_theme(cfg, self.active_theme_id())
+        if current is None and name is None:
+            from PySide6.QtWidgets import QInputDialog
+
+            name, ok = QInputDialog.getText(self, "Salvar perfil do WC", "Nome do perfil:",
+                                            text=f"Perfil {len(model.themes(cfg)) + 1}")
+            if not ok:
+                return None
+        self.canvas.persist()
+        theme = model.save_theme(cfg, name or (current["name"] if current else "Perfil"), self.canvas.specs(),
+                                 self._editor_bg, str(self.theme_game.currentData() or ""),
+                                 current["id"] if current else "")
+        cfg["active_theme"] = theme["id"]
+        self._write_theme_thumb(theme)
+        self.win.manager.save()
+        self._update_theme_header()
+        self._refresh_themes()
+        self.win.toast(f"Perfil \"{theme['name']}\" salvo")
+        return theme
+
+    def _themes_dir(self) -> Path:
+        path = self._media_root() / "themes"
+        path.mkdir(parents=True, exist_ok=True)
+        return path
+
+    def _theme_thumb_path(self, theme_id: str) -> Path:
+        return self._themes_dir() / f"{theme_id}.png"
+
+    def _write_theme_thumb(self, theme: dict) -> None:
+        image = self.canvas.render(self._background_image(theme["background"]))
+        image.scaled(160, 160, Qt.KeepAspectRatio, Qt.SmoothTransformation).save(
+            str(self._theme_thumb_path(theme["id"])), "PNG")
+
+    def apply_theme(self, theme_id: str, send: bool = True) -> bool:
+        """Abre um perfil no editor e, com ``send``, mostra no WC (fundo + elementos por cima)."""
+        cfg = self._round5_config()
+        theme = model.get_theme(cfg, theme_id)
+        if theme is None:
+            return False
+        cfg["active_theme"] = theme["id"]
+        self._layout_config()["items"] = [dict(i) for i in theme["items"]]
+        self._load_layout_items()
+        self._editor_bg = theme["background"]
+        cfg["editor_background"] = self._editor_bg
+        self._update_theme_header()
+        if send and self.win.round5.status().detected:
+            path = theme["background"]
+            row = self._library_row(path) if path else -1
+            if row >= 0 and Path(path).is_file():
+                self.show_overlay.setChecked(True)
+                self.media_list.blockSignals(True)
+                self.media_list.setCurrentRow(row)
+                self.media_list.blockSignals(False)
+                self._media_selected(row)
+                self._send_selected()
+            else:
+                self._send_layout_only()
+        self.win.manager.save()
+        self._refresh_themes()
+        return True
+
+    def _library_row(self, path: str) -> int:
+        for row in range(self.media_list.count()):
+            if str(self.media_list.item(row).data(Qt.UserRole)) == str(path):
+                return row
+        return -1
+
+    def _send_editor(self) -> None:
+        """Mostra o quadro do editor no WC: com fundo da Biblioteca, toca a mídia com os elementos por cima."""
+        self.canvas.persist()
+        path = self._editor_bg
+        row = self._library_row(path) if path else -1
+        if row >= 0 and Path(path).is_file() and self.win.round5.status().detected:
+            self.show_overlay.setChecked(True)
+            self.media_list.blockSignals(True)
+            self.media_list.setCurrentRow(row)
+            self.media_list.blockSignals(False)
+            self._media_selected(row)
+            self._send_selected()
+        else:
+            self._send_layout_only()
+
+    # -- galeria de perfis --------------------------------------------------------------------
+    def _build_themes_tab(self) -> None:
+        layout = QVBoxLayout(self.themes_tab)
+        layout.setContentsMargins(0, 4, 0, 4)
+        layout.setSpacing(12)
+        box, bl = section("Perfis do WC", "Clique num perfil para mostrar no WC. Um perfil ligado a um jogo aparece "
+                                          "sozinho enquanto o jogo estiver aberto (com \"Funcionar com RGB ON GAME\").")
+        self.themes_list = QListWidget()
+        self.themes_list.setObjectName("r5Themes")
+        self.themes_list.setViewMode(QListView.IconMode)
+        self.themes_list.setResizeMode(QListView.Adjust)
+        self.themes_list.setMovement(QListView.Static)
+        self.themes_list.setIconSize(QSize(150, 150))
+        self.themes_list.setGridSize(QSize(176, 206))
+        self.themes_list.setSpacing(8)
+        self.themes_list.setWordWrap(True)
+        self.themes_list.setUniformItemSizes(True)
+        self.themes_list.setMinimumHeight(250)
+        self.themes_list.setAccessibleName("Perfis do WC")
+        self.themes_list.itemClicked.connect(self._theme_clicked)
+        self.themes_list.itemDoubleClicked.connect(lambda _i: self._edit_selected_theme())
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        self.theme_edit_btn = button("Editar", "primary")
+        self.theme_edit_btn.clicked.connect(self._edit_selected_theme)
+        self.theme_rename_btn = button("Renomear")
+        self.theme_rename_btn.clicked.connect(self._rename_selected_theme)
+        self.theme_dup_btn = button("Duplicar")
+        self.theme_dup_btn.clicked.connect(self._duplicate_selected_theme)
+        self.theme_del_btn = button("Excluir", "quiet")
+        self.theme_del_btn.clicked.connect(self._delete_selected_theme)
+        for b in (self.theme_edit_btn, self.theme_rename_btn, self.theme_dup_btn, self.theme_del_btn):
+            row.addWidget(b)
+        row.addStretch()
+        bl.addLayout(row)
+        bl.addWidget(self.themes_list, 1)
+        layout.addWidget(box, 1)
+        self._refresh_themes()
+
+    def _refresh_themes(self) -> None:
+        if not hasattr(self, "themes_list"):
+            return
+        cfg = self._round5_config()
+        games = {self.theme_game.itemData(i): self.theme_game.itemText(i) for i in range(self.theme_game.count())}
+        keep = self._selected_theme_id() or self.active_theme_id()
+        self.themes_list.blockSignals(True)
+        self.themes_list.clear()
+        tile = QSize(166, 196)
+        new = QListWidgetItem("Novo perfil")
+        new.setData(Qt.UserRole, "")
+        new.setIcon(QIcon(self._plus_tile()))
+        new.setSizeHint(tile)
+        self.themes_list.addItem(new)
+        for theme in model.themes(cfg):
+            text = theme["name"] + (f"\n🎮 {games.get(theme['game'], theme['game'])}" if theme["game"] else "")
+            if theme["id"] == self.active_theme_id():
+                text = "● " + text
+            item = QListWidgetItem(text)
+            item.setData(Qt.UserRole, theme["id"])
+            item.setSizeHint(tile)
+            item.setIcon(QIcon(self._plus_tile("")))
+            thumb = self._theme_thumb_path(theme["id"])
+            if thumb.is_file():
+                item.setIcon(QIcon(QPixmap(str(thumb))))
+            self.themes_list.addItem(item)
+            if theme["id"] == keep:
+                self.themes_list.setCurrentItem(item)
+        self.themes_list.blockSignals(False)
+        has = bool(self._selected_theme_id())
+        for b in (self.theme_edit_btn, self.theme_rename_btn, self.theme_dup_btn, self.theme_del_btn):
+            b.setEnabled(has)
+
+    @staticmethod
+    def _plus_tile(glyph: str = "+") -> QPixmap:
+        from PySide6.QtGui import QPainter
+
+        pix = QPixmap(150, 150)
+        pix.fill(QColor("#05080D"))
+        if glyph:
+            p = QPainter(pix)
+            p.setPen(QColor("#7C8799"))
+            font = QFont()
+            font.setPixelSize(54)
+            p.setFont(font)
+            p.drawText(pix.rect(), Qt.AlignCenter, glyph)
+            p.end()
+        return pix
+
+    def _selected_theme_id(self) -> str:
+        item = self.themes_list.currentItem() if hasattr(self, "themes_list") else None
+        return str(item.data(Qt.UserRole) or "") if item is not None else ""
+
+    def _theme_clicked(self, item: QListWidgetItem) -> None:
+        theme_id = str(item.data(Qt.UserRole) or "")
+        if not theme_id:   # "Novo perfil": editor vazio
+            self._round5_config()["active_theme"] = ""
+            self._layout_config()["items"] = []
+            self._load_layout_items()
+            self._set_editor_background("")
+            self._update_theme_header()
+            self.tabs.setCurrentWidget(self.layout_tab)
+            return
+        self.apply_theme(theme_id, send=True)
+
+    def _edit_selected_theme(self) -> None:
+        theme_id = self._selected_theme_id()
+        if theme_id:
+            self.apply_theme(theme_id, send=False)
+            self.tabs.setCurrentWidget(self.layout_tab)
+
+    def _rename_selected_theme(self) -> None:
+        from PySide6.QtWidgets import QInputDialog
+
+        cfg = self._round5_config()
+        theme = model.get_theme(cfg, self._selected_theme_id())
+        if theme is None:
+            return
+        name, ok = QInputDialog.getText(self, "Renomear perfil", "Nome do perfil:", text=theme["name"])
+        if ok and name.strip():
+            theme["name"] = name.strip()
+            self.win.manager.save()
+            self._refresh_themes()
+            self._update_theme_header()
+
+    def _duplicate_selected_theme(self) -> None:
+        cfg = self._round5_config()
+        src = self._selected_theme_id()
+        theme = model.duplicate_theme(cfg, src)
+        if theme is None:
+            return
+        old = self._theme_thumb_path(src)
+        if old.is_file():
+            shutil.copyfile(old, self._theme_thumb_path(theme["id"]))
+        self.win.manager.save()
+        self._refresh_themes()
+
+    def _delete_selected_theme(self) -> None:
+        cfg = self._round5_config()
+        theme = model.get_theme(cfg, self._selected_theme_id())
+        if theme is None:
+            return
+        answer = QMessageBox.question(self, "Excluir perfil", f"Excluir o perfil \"{theme['name']}\"?")
+        if answer != QMessageBox.Yes:
+            return
+        model.delete_theme(cfg, theme["id"])
+        self._theme_thumb_path(theme["id"]).unlink(missing_ok=True)
+        self.win.manager.save()
+        self._refresh_themes()
+        self._update_theme_header()
 
     def _update_layout_values(self, force: bool = False) -> None:
         if hasattr(self, "canvas"):
@@ -947,7 +1583,7 @@ class Round5Page(QWidget):
 
     def _tab_changed(self, index: int) -> None:
         if self.tabs.widget(index) is self.layout_tab:
-            self._set_layout_background(self._media_background)
+            self._show_editor_background()
             self._update_layout_values(force=True)
 
     @staticmethod
@@ -1366,7 +2002,7 @@ class Round5Page(QWidget):
         top = max(0, (scaled.height() - target_h) // 2)
         image = scaled.copy(left, top, target_w, target_h)
         self._media_background = image
-        if self.show_overlay.isChecked() or self.tabs.currentWidget() is self.layout_tab:
+        if self.show_overlay.isChecked():
             self._set_layout_background(image)
 
         output = self._render_layout_image() if self.show_overlay.isChecked() else image
@@ -1503,6 +2139,7 @@ class Round5Page(QWidget):
         else:
             self.connection.setText(status.state)
         self._update_device_header(status)
+        self._sync_game_media_toggle()
         snap = self.win.fans.snapshot()
         cfg = self.win.manager.config.fans
         self._sync_combo(self.temperature, temperature_options(snap, cfg),

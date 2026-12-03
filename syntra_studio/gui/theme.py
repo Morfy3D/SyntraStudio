@@ -269,4 +269,15 @@ QWidget#round5Page QListWidget::item {{ padding: 6px 8px; border-radius: 8px; }}
 QWidget#round5Page QListWidget::item:hover {{ background: {t(.08)}; }}
 QWidget#round5Page QListWidget::item:selected {{ background: {t(.18)}; color: {p.text}; }}
 QWidget#round5Page QListWidget#r5Library {{ background: transparent; border: none; padding: 0; }}
+QWidget#round5Page QListWidget#r5Themes {{ background: transparent; border: none; padding: 0; }}
+QWidget#round5Page QListWidget#r5Themes::item {{ background: {p.raised}; border: 1px solid {t(.65, p.line)};
+    border-radius: 14px; padding: 6px; color: {p.text}; }}
+QWidget#round5Page QListWidget#r5Themes::item:hover {{ border: 1px solid {t(.55)}; }}
+QWidget#round5Page QListWidget#r5Themes::item:selected {{ background: {t(.14)}; border: 1px solid {p.accent}; }}
+QToolButton#r5Tool {{ background: {p.raised}; border: 1px solid {t(.65, p.line)}; border-radius: 10px;
+    padding: 6px 4px; color: {p.text}; font-size: 12px; }}
+QToolButton#r5Tool:hover {{ border: 1px solid {p.accent}; background: {t(.1)}; }}
+QPushButton#r5BgThumb {{ background: {screen_bg}; border: 1px dashed {t(.8, p.line)}; border-radius: 10px;
+    color: {p.muted}; font-size: 22px; }}
+QPushButton#r5BgThumb:hover {{ border: 1px solid {p.accent}; }}
 """

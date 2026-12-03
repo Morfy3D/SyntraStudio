@@ -10,13 +10,12 @@ from typing import TYPE_CHECKING
 from PySide6.QtCore import QAbstractAnimation, QEasingCurve, QPropertyAnimation, QRectF, QSize, Qt, QVariantAnimation, Signal
 from PySide6.QtGui import (QColor, QFont, QKeySequence, QLinearGradient, QPainter, QPainterPath, QPen,
                            QPixmap, QShortcut)
-from PySide6.QtWidgets import (QAbstractButton, QFileDialog, QGridLayout, QHBoxLayout, QLineEdit, QScrollArea, QSizePolicy,
+from PySide6.QtWidgets import (QAbstractButton, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLineEdit, QScrollArea, QSizePolicy,
                                QVBoxLayout, QWidget)
 
 from ..color import RGB
 from ..games import GAMES, gsi_installed, install_gsi, key_id, key_selected, key_set, uninstall_gsi
 from .covers import Covers
-from .lcd.game_media import GameMediaEditor
 from .pages import page_base, section
 from .widgets import ColorButton, KeyMap, ToggleSwitch, button, label
 
@@ -185,6 +184,21 @@ class KeyPicker(KeyMap):
         self.paint_enabled = True
 
 
+def _card(title: str | None = None, hint: str | None = None) -> tuple[QFrame, QVBoxLayout]:
+    """Card de uma parte do detalhe do jogo (mesmo visual das seções das páginas, mais compacto)."""
+    f, lay = section(title, hint)
+    lay.setContentsMargins(18, 14, 18, 16)
+    lay.setSpacing(10)
+    return f, lay
+
+
+def _line() -> QWidget:
+    sep = QWidget()
+    sep.setFixedHeight(1)
+    sep.setObjectName("line")
+    return sep
+
+
 class GameDetail(QWidget):
     """Opções de um jogo: estado, instalar/ativar, capa e as teclas destacadas no teclado da pessoa."""
 
@@ -198,121 +212,139 @@ class GameDetail(QWidget):
         self.info = info
         self._zone = None
         self.picker: KeyPicker | None = None
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(6, 14, 6, 18)
-        lay.setSpacing(12)
+        root = QVBoxLayout(self)
+        root.setContentsMargins(6, 14, 6, 18)
+        root.setSpacing(14)
 
+        # cabeçalho: nome, estado e ações num card só
+        top, tl = _card()
         head = QHBoxLayout()
-        head.addWidget(label(info.name, "h2"), 1)
+        head.setSpacing(12)
+        col = QVBoxLayout()
+        col.setSpacing(4)
+        col.addWidget(label(info.name, "h2"))
+        col.addWidget(label(info.note, "muted", wrap=True))
+        self.status = label("", "small", wrap=True)
+        col.addWidget(self.status)
+        head.addLayout(col, 1)
+        self.action = button("", "primary")
+        self.action.setMinimumWidth(130)
+        self.action.clicked.connect(self._toggle)
+        head.addWidget(self.action, 0, Qt.AlignVCenter)
+        self.cover_btn = button("Trocar capa")
+        self.cover_btn.clicked.connect(self._cover)
+        head.addWidget(self.cover_btn, 0, Qt.AlignVCenter)
         close = button("✕", "square", tip="Fechar (Esc)")
         close.setFixedSize(34, 34)
         close.clicked.connect(self.closed.emit)
         head.addWidget(close, 0, Qt.AlignTop)
-        lay.addLayout(head)
-        lay.addWidget(label(info.note, "muted", wrap=True))
-        self.status = label("", "small", wrap=True)
-        lay.addWidget(self.status)
-        actions = QHBoxLayout()
-        actions.setSpacing(10)
-        self.action = button("", "primary")
-        self.action.setMinimumWidth(130)
-        self.action.clicked.connect(self._toggle)
-        actions.addWidget(self.action)
-        self.cover_btn = button("Trocar capa")
-        self.cover_btn.clicked.connect(self._cover)
-        actions.addWidget(self.cover_btn)
-        actions.addStretch()
-        lay.addLayout(actions)
+        tl.addLayout(head)
+        root.addWidget(top)
 
-        sep = QWidget()
-        sep.setFixedHeight(1)
-        sep.setObjectName("line")
-        lay.addSpacing(6)
-        lay.addWidget(sep)
-        lay.addSpacing(6)
-
-        # Mídia do LCD ROUND5 enquanto este jogo está aberto (só aparece com o LCD conectado ou já configurado).
-        self.media_editor = GameMediaEditor(self.win, info.id)
-        lay.addWidget(self.media_editor)
-        self.media_sep = QWidget()
-        self.media_sep.setFixedHeight(1)
-        self.media_sep.setObjectName("line")
-        lay.addSpacing(6)
-        lay.addWidget(self.media_sep)
-        lay.addSpacing(6)
-
-        self.ult_status = None
-        if info.id == "overwatch":  # ultimate pronta, lida da tela
-            lay.addWidget(label("Luz que reage à partida (experimental)", "h2"))
-            ucfg = self.win.games.ult_config("overwatch")
-            self.screen_on = ToggleSwitch("Ler o HUD na tela (experimental, desligado por enquanto)",
-                                          bool(ucfg.get("screen_on", False)))
-            self.screen_on.toggled.connect(self._screen_toggle)
-            self.win.theme_widget(self.screen_on)
-            lay.addWidget(self.screen_on)
-            self._screen_box = QWidget()
-            self._screen_box.setObjectName("clear")
-            outer_lay, lay = lay, QVBoxLayout(self._screen_box)
-            lay.setContentsMargins(0, 0, 0, 0)
-            self.ult_on = ToggleSwitch("Ultimate pronta: todos os LEDs piscam em laranja até você usar",
-                                       bool(ucfg.get("on", True)))
-            self.ult_on.toggled.connect(self._ult_toggle)
-            self.win.theme_widget(self.ult_on)
-            lay.addWidget(self.ult_on)
-            self.hp_on = ToggleSwitch("Vida: barra no teclado, pulsa em vermelho com vida baixa, clarão no dano, "
-                                      "verde na cura, escurece na morte", bool(ucfg.get("hp_on", True)))
-            self.hp_on.toggled.connect(self._hp_toggle)
-            self.win.theme_widget(self.hp_on)
-            lay.addWidget(self.hp_on)
-            lay.addWidget(label(
-                "O Overwatch não manda esses dados para fora, então o Syntra lê o HUD na tela, sem tocar no jogo. "
-                "Calibre uma vez dentro da partida, em modo janela sem bordas: Ctrl+Shift+U com a ultimate PRONTA "
-                "(botão branco), Ctrl+Shift+Y com ela CARREGANDO e Ctrl+Shift+H com a vida CHEIA.", "muted",
-                wrap=True))
-            self.ult_status = label("", "small", wrap=True)
-            lay.addWidget(self.ult_status)
-            urow = QHBoxLayout()
-            test = button("Testar o efeito (3 s)")
-            test.clicked.connect(self._ult_test)
-            urow.addWidget(test)
-            clear = button("Apagar calibração", "quiet")
-            clear.clicked.connect(self._ult_clear)
-            urow.addWidget(clear)
-            urow.addStretch()
-            lay.addLayout(urow)
-            lay = outer_lay
-            lay.addWidget(self._screen_box)
-            self._screen_box.setVisible(bool(ucfg.get("screen_on", False)))
-            lay.addSpacing(6)
+        # cards de recursos lado a lado (2 por linha)
+        cards: list[QFrame] = []
 
         self.dll_status = None
-        if info.kind == "chroma" and info.processes:  # método avançado: DLL do Chroma na pasta do jogo
-            lay.addWidget(label("Luz do próprio jogo", "h2"))
+        if info.kind == "chroma" and info.processes:  # luz que o jogo manda ao Razer Chroma
             from ..chroma_wrapper import RISK
 
-            lay.addWidget(label(
-                "Pelo Razer Synapse (recomendado): com o Synapse instalado, o Syntra recebe a luz que o jogo manda "
-                "para o Razer Chroma sozinho, sem mexer no jogo. Funciona mesmo sem aparelhos Razer.", "muted",
-                wrap=True))
+            card, cl = _card("Luz do próprio jogo", "A iluminação que o jogo manda ao Razer Chroma.")
+            cl.addWidget(label("Razer Synapse · recomendado", "field"))
             self.razer_status = label("", "small", wrap=True)
-            lay.addWidget(self.razer_status)
-            lay.addWidget(label("Pela DLL (alternativa): ⓘ " + RISK, "muted", wrap=True))
+            cl.addWidget(self.razer_status)
+            cl.addWidget(_line())
+            dll_head = QHBoxLayout()
+            dll_head.addWidget(label("DLL na pasta do jogo · alternativa", "field"))
+            info_dot = label("ⓘ", "muted")
+            info_dot.setToolTip(RISK)
+            dll_head.addWidget(info_dot)
+            dll_head.addStretch()
+            cl.addLayout(dll_head)
             self.dll_status = label("", "small", wrap=True)
-            lay.addWidget(self.dll_status)
+            cl.addWidget(self.dll_status)
             drow = QHBoxLayout()
             self.dll_install = button("Instalar a DLL no jogo…")
+            self.dll_install.setToolTip(RISK)
             self.dll_install.clicked.connect(self._dll_install)
             drow.addWidget(self.dll_install)
             self.dll_remove = button("Remover (desfazer)", "quiet")
             self.dll_remove.clicked.connect(self._dll_remove)
             drow.addWidget(self.dll_remove)
             drow.addStretch()
-            lay.addLayout(drow)
-            lay.addSpacing(6)
+            cl.addLayout(drow)
+            cl.addStretch()
+            cards.append(card)
 
-        lay.addWidget(label("Teclas destacadas", "h2"))
-        lay.addWidget(label("Clique nas teclas que ficam na cor escolhida enquanto o jogo está aberto. Ctrl, Shift, "
-                            "Alt e os números do teclado numérico contam separados de cada lado.", "small", wrap=True))
+        self.ult_status = None
+        if info.id == "overwatch":  # ultimate pronta e vida, lidas da tela
+            ucfg = self.win.games.ult_config("overwatch")
+            card, cl = _card("Luz que reage à partida", "Experimental: lê o HUD na tela, sem tocar no jogo.")
+            self.screen_on = ToggleSwitch("Ler o HUD na tela", bool(ucfg.get("screen_on", False)))
+            self.screen_on.setMaximumWidth(200)
+            self.screen_on.toggled.connect(self._screen_toggle)
+            self.win.theme_widget(self.screen_on)
+            cl.addWidget(self.screen_on)
+            self._screen_box = QWidget()
+            self._screen_box.setObjectName("clear")
+            sl = QVBoxLayout(self._screen_box)
+            sl.setContentsMargins(0, 0, 0, 0)
+            sl.setSpacing(8)
+            self.ult_on = ToggleSwitch("Ultimate pronta: LEDs piscam em laranja", bool(ucfg.get("on", True)))
+            self.ult_on.toggled.connect(self._ult_toggle)
+            self.win.theme_widget(self.ult_on)
+            sl.addWidget(self.ult_on)
+            self.hp_on = ToggleSwitch("Vida no teclado (dano, cura e morte)", bool(ucfg.get("hp_on", True)))
+            self.hp_on.toggled.connect(self._hp_toggle)
+            self.win.theme_widget(self.hp_on)
+            sl.addWidget(self.hp_on)
+            how = label("Como calibrar  ⓘ", "muted")
+            how.setToolTip(
+                "Calibre uma vez dentro da partida, em janela sem bordas:\n"
+                "Ctrl+Shift+U com a ultimate PRONTA (botão branco)\n"
+                "Ctrl+Shift+Y com ela CARREGANDO\n"
+                "Ctrl+Shift+H com a vida CHEIA")
+            sl.addWidget(how)
+            self.ult_status = label("", "small", wrap=True)
+            sl.addWidget(self.ult_status)
+            urow = QHBoxLayout()
+            test = button("Testar (3 s)")
+            test.clicked.connect(self._ult_test)
+            urow.addWidget(test)
+            clear = button("Apagar calibração", "quiet")
+            clear.clicked.connect(self._ult_clear)
+            urow.addWidget(clear)
+            urow.addStretch()
+            sl.addLayout(urow)
+            cl.addWidget(self._screen_box)
+            self._screen_box.setVisible(bool(ucfg.get("screen_on", False)))
+            cl.addStretch()
+            cards.append(card)
+
+        # Mídia do LCD ROUND5 enquanto este jogo está aberto (só aparece com o LCD conectado ou já configurado).
+        self.media_card, ml = _card("WC ROUND5", "Com o jogo aberto, o WC mostra o perfil ligado a ele; ao fechar, "
+                                                 "volta ao de antes.")
+        self.lcd_status = label("", "small", wrap=True)
+        ml.addWidget(self.lcd_status)
+        lrow = QHBoxLayout()
+        self.lcd_btn = button("Abrir perfis do WC")
+        self.lcd_btn.clicked.connect(self._open_wc_profiles)
+        lrow.addWidget(self.lcd_btn)
+        lrow.addStretch()
+        ml.addLayout(lrow)
+        ml.addStretch()
+        cards.append(self.media_card)
+
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(14)
+        grid.setVerticalSpacing(14)
+        for i, card in enumerate(cards):
+            grid.addWidget(card, i // 2, i % 2)
+        grid.setColumnStretch(0, 1)
+        grid.setColumnStretch(1, 1)
+        root.addLayout(grid)
+
+        keys, kl = _card("Teclas destacadas", "Clique nas teclas que ficam na cor escolhida enquanto o jogo está "
+                                              "aberto.")
         bar = QHBoxLayout()
         bar.setSpacing(8)
         cfg = self.win.games.keys_for(info.id)
@@ -321,17 +353,18 @@ class GameDetail(QWidget):
         self.color.committed.connect(self._color_changed)
         bar.addWidget(self.color)
         bar.addStretch()
-        for name, keys in PRESETS:
+        for name, keys_preset in PRESETS:
             b = button(name, "quiet")
-            b.clicked.connect(lambda _=False, k=keys: self._set(k))
+            b.clicked.connect(lambda _=False, k=keys_preset: self._set(k))
             bar.addWidget(b)
-        lay.addLayout(bar)
+        kl.addLayout(bar)
         self.picker_host = QVBoxLayout()
-        lay.addLayout(self.picker_host)
+        kl.addLayout(self.picker_host)
         self.no_kb = label("Nenhum teclado encontrado. Conecte o teclado e procure os dispositivos de novo.", "muted",
                            wrap=True)
-        lay.addWidget(self.no_kb)
-        lay.addStretch()
+        kl.addWidget(self.no_kb)
+        root.addWidget(keys)
+        root.addStretch()
         self.refresh()
 
     # -- teclas ---------------------------------------------------------------
@@ -392,6 +425,11 @@ class GameDetail(QWidget):
         self.win._save_timer.start()
         self._sync_picker()
 
+    def _open_wc_profiles(self) -> None:
+        page = self.win.round5_page
+        page.tabs.setCurrentWidget(page.themes_tab)
+        self.win.go("round5")
+
     # -- capa -----------------------------------------------------------------
     def _cover(self) -> None:
         covers = self.page.covers
@@ -412,10 +450,20 @@ class GameDetail(QWidget):
         snap = self.page.snap
         self._sync_picker()
         show_media = self.page.media_available(self.info.id)
-        self.media_editor.setVisible(show_media)
-        self.media_sep.setVisible(show_media)
+        self.media_card.setVisible(show_media)
         if show_media:
-            self.media_editor.refresh()
+            from .. import round5_model
+
+            cfg = self.win.manager.config.round5 or {}
+            theme = round5_model.theme_for_game(cfg, self.info.id)
+            if theme is None:
+                text = "Nenhum perfil do WC ligado a este jogo. No editor do WC, escolha este jogo em \"Mostrar só " \
+                       "no jogo\" e salve o perfil."
+            else:
+                text = f"Perfil do WC: {theme['name']}."
+                if not cfg.get("game_media_enabled", False):
+                    text += " Ligue \"Funcionar com RGB ON GAME\" na página do ROUND5 para ele aparecer no jogo."
+            self.lcd_status.setText(text)
         self.cover_btn.setText("Capa original" if self.info.id in self.page.covers.custom else "Trocar capa")
         self.action.setText(("Remover" if self.info.kind == "gsi" else "Desativar") if on
                             else ("Instalar" if self.info.kind == "gsi" else "Ativar"))
@@ -788,14 +836,6 @@ class GamesPage(QWidget):
         outer.addWidget(page)
         self.state = label("", "small", wrap=True)
         lay.addWidget(self.state)
-        # Liga a troca de mídia do LCD ROUND5 por jogo (vale para todos; a playlist é de cada jogo).
-        self.media_master = ToggleSwitch("Mídia do jogo no LCD ROUND5",
-                                         bool((win.manager.config.round5 or {}).get("game_media_enabled", False)))
-        self.media_master.setToolTip("Com o jogo aberto, o LCD do water cooler mostra as mídias escolhidas nas "
-                                     "opções dele. Ao fechar o jogo, volta à mídia de antes.")
-        self.media_master.toggled.connect(self._media_master)
-        lay.addWidget(self.media_master)
-
         gsec, gl = section("Jogos", "Clique num jogo para ver as opções dele. Nada aqui lê a memória do jogo nem "
                                     "injeta código: só APIs oficiais.")
         self.search = QLineEdit()
@@ -933,13 +973,7 @@ class GamesPage(QWidget):
         from .. import round5_model
 
         cfg = self.win.manager.config.round5 or {}
-        return self.win.round5.status().detected or bool(round5_model.game_playlist(cfg, game_id))
-
-    def _media_master(self, on: bool) -> None:
-        self.win.round5_page._round5_config()["game_media_enabled"] = bool(on)
-        self.win._save_timer.start()
-        self.win.toast("Mídia do jogo no LCD " + ("ativada" if on else "desativada"))
-        self.refresh()
+        return self.win.round5.status().detected or round5_model.theme_for_game(cfg, game_id) is not None
 
     def _master(self, on: bool) -> None:
         self.win.games.set_rgb_on_game(on)
@@ -955,13 +989,6 @@ class GamesPage(QWidget):
             self._order_key = key
             if self.expander.h.state() != QAbstractAnimation.Running:
                 self._relayout(force=True)
-        cfg = self.win.manager.config.round5 or {}
-        any_media = bool(cfg.get("game_media")) or bool(cfg.get("game_media_enabled", False))
-        self.media_master.setVisible(self.win.round5.status().detected or any_media)
-        if self.media_master.isChecked() != bool(cfg.get("game_media_enabled", False)):
-            self.media_master.blockSignals(True)
-            self.media_master.setChecked(bool(cfg.get("game_media_enabled", False)))
-            self.media_master.blockSignals(False)
         self.on = {g.id: is_on(self.win, g) for g in GAMES}
         for c in self.cards:
             c.update()

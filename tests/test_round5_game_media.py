@@ -288,68 +288,54 @@ def _open_detail(qapp, win, game="cs2"):
     return page, page.expander.content
 
 
-def test_game_detail_edits_the_playlist_and_persists_it(qapp, env, monkeypatch):
-    from syntra_studio.gui.lcd import game_media
-
-    page, detail = _open_detail(qapp, env.win)
-    editor = detail.media_editor
-    assert not editor.isHidden() and detail.media_sep.isVisibleTo(detail)
-    assert editor.list.count() == 0 and not editor.empty.isHidden()
-
-    monkeypatch.setattr(game_media._PickDialog, "exec", lambda self: (self.list.selectAll(), 1)[1])
-    editor._add()
-    paths = [i.path for i in model.game_playlist(env.cfg, "cs2")]
-    assert sorted(paths) == sorted(env.paths.values()) and editor.list.count() == 4
-    assert all(i.duration == model.DEFAULT_ITEM_DURATION for i in model.game_playlist(env.cfg, "cs2"))
-
-    editor.list.setCurrentRow(1)
-    editor.duration.setValue(7)
-    assert model.game_playlist(env.cfg, "cs2")[1].duration == 7.0
-    editor.list.setCurrentRow(1)
-    editor._move(-1)
-    assert [i.path for i in model.game_playlist(env.cfg, "cs2")][0] == paths[1]
-    assert editor.list.currentRow() == 0
-
-    editor.shuffle.setChecked(True)
-    assert model.game_shuffle(env.cfg, "cs2") is True
-
-    editor.list.setCurrentRow(0)
-    editor._remove()
-    assert len(model.game_playlist(env.cfg, "cs2")) == 3
-    assert env.win._save_timer.isActive()   # a configuração é gravada em disco pelo temporizador da janela
-
-
-def test_detail_shows_the_status_of_the_running_playlist(qapp, env):
+def test_wc_profile_linked_to_a_game_shows_while_it_runs_and_the_previous_one_returns(env):
     env.cfg["game_media_enabled"] = True
-    env.playlist("cs2", ["a"])
-    page, detail = _open_detail(qapp, env.win)
-    env.game = "cs2"
+    before = [dict(i) for i in env.cfg["layout"]["items"]]
+    theme = model.save_theme(env.cfg, "CS", [model.new_element("arc")], env.paths["a"], "cs2")
+    env.default_playing()
     env.tick(0.0)
-    detail.media_editor.refresh()
-    assert "a" in detail.media_editor.status.text() and "Tocando" in detail.media_editor.status.text()
-    env.page._media_selected(env.ctl._row_for(env.paths["c"]))
+    assert env.shown() == env.paths["padrao"] and env.page.active_theme_id() == ""
+
+    env.game = "cs2"
     env.tick(1.0)
-    detail.media_editor.refresh()
-    assert "assumiu" in detail.media_editor.status.text()
+    assert env.page.active_theme_id() == theme["id"] and env.shown() == env.paths["a"]
+    assert [i["shape"] for i in env.cfg["layout"]["items"]] == ["arc"]
+    assert env.page.show_overlay.isChecked()
+    env.tick(2.0)   # continua no mesmo perfil, sem reenviar
+    assert env.ctl.current_path == "theme:" + theme["id"] and not env.ctl.override
+
+    env.game = ""
+    env.tick(3.0)
+    assert env.page.active_theme_id() == "" and env.shown() == env.paths["padrao"]
+    assert [i["id"] for i in env.cfg["layout"]["items"]] == [i["id"] for i in before]
 
 
-def test_media_section_and_master_switch_hide_without_the_lcd_and_the_switch_persists(qapp, env):
+def test_game_detail_shows_the_wc_profile_linked_to_the_game(qapp, env):
+    page, detail = _open_detail(qapp, env.win)
+    assert detail.media_card.isVisibleTo(detail)
+    assert "Nenhum perfil" in detail.lcd_status.text()
+    model.save_theme(env.cfg, "Perfil CS", [], "", "cs2")
+    detail.refresh()
+    assert "Perfil CS" in detail.lcd_status.text() and "Funcionar com RGB ON GAME" in detail.lcd_status.text()
+
+
+def test_rgb_on_game_switch_lives_on_the_wc_page_and_the_card_hides_without_the_lcd(qapp, env):
     from syntra_studio.round5 import Round5Status
 
-    page, detail = _open_detail(qapp, env.win)
-    assert page.media_master.isVisibleTo(page)
-    page.media_master.setChecked(True)
+    toggle = env.page.game_media_toggle
+    toggle.setChecked(True)
     assert env.cfg["game_media_enabled"] is True
-    page.media_master.setChecked(False)
+    toggle.setChecked(False)
     assert env.cfg["game_media_enabled"] is False
+    assert not hasattr(env.win.games_page, "media_master")
 
+    page, detail = _open_detail(qapp, env.win)
     env.win.round5._set_status(Round5Status(detected=False))
     page.refresh()
-    assert not page.media_master.isVisibleTo(page)
-    assert detail.media_editor.isHidden()                 # sem LCD e sem playlist: não aparece
-    env.playlist("cs2", ["a"])
+    assert detail.media_card.isHidden()                  # sem LCD e sem perfil ligado: não aparece
+    model.save_theme(env.cfg, "CS", [], "", "cs2")
     page.refresh()
-    assert not detail.media_editor.isHidden()             # já tem playlist: continua editável
+    assert not detail.media_card.isHidden()
 
 
 def test_gif_item_goes_through_the_page_movie_player(env):
