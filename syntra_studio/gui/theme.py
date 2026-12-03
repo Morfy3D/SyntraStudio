@@ -214,4 +214,59 @@ QMenu::item {{ padding: 7px 22px 7px 12px; border-radius: 6px; font-size: 13px; 
 QMenu::item:selected {{ background: {t(.14)}; }}
 QMenu::icon {{ padding-left: 8px; }}
 QMenu::separator {{ height: 1px; background: {p.line}; margin: 4px 6px; }}
+{_round5_rules(p)}
+"""
+
+
+def _round5_rules(p: Palette) -> str:
+    """Estilo da página ROUND5 (``Round5Page``, ``objectName="round5Page"``). Os seletores genéricos (abas, lista,
+    caixa de marcação) ficam presos a ela para não mudar as demais telas."""
+    t = p.tint
+    screen_bg = "#05080D"
+    return f"""
+QFrame#r5Header {{ background: {p.surface}; border: 1px solid {t(.65, p.line)}; border-radius: 16px; }}
+QLabel#r5Dot {{ background: {p.warn}; border-radius: 6px; }}
+QLabel#r5Dot[state="ok"] {{ background: {p.ok}; }}
+QLabel#r5Dot[state="error"] {{ background: {p.error}; }}
+QLabel#r5Chip {{ background: {p.raised}; border: 1px solid {t(.65, p.line)}; border-radius: 10px; padding: 3px 10px;
+    color: {p.muted}; font-size: 12px; }}
+QLabel#r5Pill {{ background: {p.raised}; border: 1px solid {p.line}; border-radius: 11px; padding: 3px 12px;
+    color: {p.muted}; font-size: 12px; font-weight: 600; }}
+QLabel#r5Pill[state="live"] {{ background: {t(.16, p.ok)}; border: 1px solid {t(.6, p.ok)}; color: {p.ok}; }}
+QLabel#r5Pill[state="paused"] {{ background: {t(.16, p.warn)}; border: 1px solid {t(.6, p.warn)}; color: {p.warn}; }}
+QLabel#r5Screen {{ background: {screen_bg}; border: 1px solid {t(.45)}; border-radius: 14px; padding: 6px;
+    color: {p.muted}; font-size: 14px; }}
+QLabel#r5Field {{ color: {p.text}; font-size: 13px; font-weight: 600; }}
+QLabel#r5Badge {{ background: {t(.2)}; border: 1px solid {t(.6)}; border-radius: 8px; padding: 1px 8px;
+    color: {p.accent}; font-size: 10px; font-weight: 700; letter-spacing: 1px; }}
+QLabel#r5Badge[kind="gif"], QLabel#r5Badge[kind="lcd"] {{ background: {t(.2, p.amber)}; border: 1px solid {t(.6, p.amber)};
+    color: {p.amber}; }}
+QLabel#r5Badge[kind="video"] {{ background: {t(.2, p.warn)}; border: 1px solid {t(.6, p.warn)}; color: {p.warn}; }}
+QFrame#r5Tile {{ background: {p.raised}; border: 1px solid {t(.65, p.line)}; border-radius: 14px; }}
+QFrame#r5Empty {{ background: {p.raised}; border: 1px dashed {t(.8, p.line)}; border-radius: 14px; }}
+QWidget#round5Page QLabel#tempValue {{ font-size: 22px; }}
+
+QWidget#round5Page QTabWidget::pane {{ border: none; background: transparent; }}
+QWidget#round5Page QTabWidget::tab-bar {{ alignment: left; }}
+QWidget#round5Page QTabBar {{ background: transparent; }}
+QWidget#round5Page QTabBar::tab {{ background: {p.surface}; border: 1px solid {t(.65, p.line)}; border-radius: 10px;
+    padding: 8px 20px; margin: 0 8px 12px 0; color: {p.muted}; font-size: 14px; }}
+QWidget#round5Page QTabBar::tab:hover {{ border: 1px solid {t(.55)}; color: {p.text}; }}
+QWidget#round5Page QTabBar::tab:selected {{ background: {t(.14)}; border: 1px solid {p.accent}; color: {p.text};
+    font-weight: 600; }}
+
+QWidget#round5Page QCheckBox {{ spacing: 10px; font-size: 13px; }}
+QWidget#round5Page QCheckBox::indicator, QWidget#round5Page QListView::indicator {{ width: 16px; height: 16px;
+    border-radius: 5px; border: 1px solid {p.faint}; background: {p.raised}; }}
+QWidget#round5Page QCheckBox::indicator:hover {{ border: 1px solid {p.accent}; }}
+QWidget#round5Page QCheckBox::indicator:checked, QWidget#round5Page QListView::indicator:checked {{
+    background: {p.accent}; border: 1px solid {p.accent}; }}
+QWidget#round5Page QCheckBox::indicator:disabled {{ border: 1px solid {p.line}; background: {p.surface}; }}
+
+QWidget#round5Page QListWidget {{ background: {p.raised}; border: 1px solid {t(.65, p.line)}; border-radius: 12px;
+    padding: 4px; outline: 0; }}
+QWidget#round5Page QListWidget::item {{ padding: 6px 8px; border-radius: 8px; }}
+QWidget#round5Page QListWidget::item:hover {{ background: {t(.08)}; }}
+QWidget#round5Page QListWidget::item:selected {{ background: {t(.18)}; color: {p.text}; }}
+QWidget#round5Page QListWidget#r5Library {{ background: transparent; border: none; padding: 0; }}
 """

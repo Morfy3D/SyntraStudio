@@ -740,3 +740,156 @@ def test_settings_shows_drivers(qapp, window, monkeypatch):
     page = win.settings_page
     assert "não instalado" in page.drv_rows["pawnio"][1].text() and page.drv_rows["pawnio"][2].isVisibleTo(page)
     assert not page.drv_rows["rtss"][2].isVisibleTo(page)
+
+
+def test_round5_page_migrates_single_rotation_to_lcd_and_preview_keys(qapp, tmp_path, monkeypatch):
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    from syntra_studio.gui import app as gui
+
+    cfg = Config()
+    cfg.round5 = {"rotation": 180, "rotation_auto_migrated": True}
+    m = Manager(cfg, config_path=tmp_path / "config.json", openrgb_backend=FakeBackend())
+    win = gui.MainWindow(m)
+    win.tray = None
+    try:
+        page = win.round5_page
+        assert m.config.round5["rotation_lcd"] == 180
+        assert m.config.round5["rotation_preview"] == 0
+        assert m.config.round5["schema"] == 2
+        assert page.rotation.currentData() == 180
+        page.rotation.setCurrentIndex(page.rotation.findData(270))
+        assert m.config.round5["rotation_lcd"] == 270 and m.config.round5["rotation"] == 270
+        assert (tmp_path / "config.json").is_file()
+    finally:
+        win._quitting = True
+        win.close()
+
+
+def test_round5_preview_and_lcd_rotation_are_independent(qapp, window):
+    from PySide6.QtGui import QColor, QImage
+    from syntra_studio.round5 import Round5Status
+
+    win = window
+    page = win.round5_page
+    win.round5._set_status(Round5Status(
+        detected=True, port="COM9", model="TXW818-ST7701S-4.0inch",
+        firmware="3.1", width=50, height=50, max_frame_kb=60, live_rate=30,
+    ))
+    frame = QImage(50, 50, QImage.Format.Format_ARGB32)
+    frame.fill(QColor("#000000"))
+    frame.setPixelColor(0, 0, QColor("#FFFFFF"))
+    page._preview_frame = frame
+    cfg = win.manager.config.round5
+
+    # Girar só na tela: grava rotation_preview, não mexe em rotation_lcd nem no quadro do LCD.
+    page.rotation.setCurrentIndex(page.rotation.findData(0))
+    page.preview_rotation.setCurrentIndex(page.preview_rotation.findData(90))
+    assert cfg["rotation_preview"] == 90
+    assert cfg["rotation_lcd"] == 0 and cfg["rotation"] == 0
+    assert page._preview_rotation_angle() == 90
+    assert page._apply_display_rotation(frame).pixelColor(0, 0) == QColor("#FFFFFF")
+
+    # Girar só no WC: grava rotation_lcd, não mexe em rotation_preview.
+    page.preview_rotation.setCurrentIndex(page.preview_rotation.findData(0))
+    page.rotation.setCurrentIndex(page.rotation.findData(180))
+    assert cfg["rotation_lcd"] == 180 and cfg["rotation"] == 180
+    assert cfg["rotation_preview"] == 0
+    assert page._apply_display_rotation(frame).pixelColor(49, 49) == QColor("#FFFFFF")
+    assert page._preview_rotation_angle() == 0
+
+
+
+def test_round5_layout_editor_offers_the_whole_sensor_catalog_and_edits_every_property(qapp, window):
+    from PySide6.QtCore import Qt
+    from syntra_studio import round5_model as model
+
+    page = window.round5_page
+    assert {page.layout_type_combo.itemData(i) for i in range(page.layout_type_combo.count())} == set(
+        model.WIDGET_TYPES)
+    assert page.layout_list.count() == len(page._layout_text_items) == 5
+
+    page.layout_type_combo.setCurrentIndex(page.layout_type_combo.findData("gpu_load"))
+    page._add_layout_widget()
+    item = page._layout_text_items[-1]
+    assert item.isSelected() and page.layout_list.currentRow() == page.layout_list.count() - 1
+
+    # Fonte, tamanho, negrito, rótulo/unidade/casas e posição aplicam na hora e vão para a config salva.
+    page.layout_font_size.setValue(31)
+    page.layout_bold.setChecked(False)
+    page.layout_show_unit.setChecked(False)
+    page.layout_decimals.setValue(2)
+    page.layout_label_edit.setText("PLACA")
+    page.layout_label_edit.editingFinished.emit()
+    page.layout_x.setValue(222)
+    page.layout_y.setValue(111)
+    page.canvas.persist()
+    saved = next(s for s in window.manager.config.round5["layout"]["items"] if s["id"] == item.spec["id"])
+    assert (saved["font_size"], saved["bold"], saved["show_unit"], saved["decimals"]) == (31, False, False, 2)
+    assert (saved["label"], saved["x"], saved["y"]) == ("PLACA", 222, 111)
+    assert item.pos().x() == 222 and item.font().pixelSize() == 31 and not item.font().bold()
+    assert item.toPlainText().startswith("PLACA")
+
+    # Arrastar atualiza os campos X/Y.
+    item.setPos(40, 50)
+    assert (page.layout_x.value(), page.layout_y.value()) == (40, 50)
+
+    # Oculto some do quadro, continua na lista, pode ser editado, reexibido e removido.
+    row = page._layout_text_items.index(item)
+    page.layout_list.item(row).setCheckState(Qt.Unchecked)
+    assert not item.isVisible() and page.layout_list.currentRow() == row
+    page.layout_font_size.setValue(20)
+    assert item.spec["font_size"] == 20
+    page.layout_list.item(row).setCheckState(Qt.Checked)
+    assert item.isVisible()
+    page.layout_list.item(row).setCheckState(Qt.Unchecked)
+    page._duplicate_layout_widget()
+    assert len(page._layout_text_items) == 7
+    page.layout_list.setCurrentRow(row)
+    page._remove_layout_widget()
+    assert item not in page._layout_text_items and len(page._layout_text_items) == 6
+    assert page.layout_list.count() == 6
+
+
+def test_round5_layout_editor_follows_preview_rotation_and_overlay_toggle_is_shared(qapp, window):
+    page = window.round5_page
+    assert page.canvas.view_rotation == 0
+    page.preview_rotation.setCurrentIndex(page.preview_rotation.findData(90))
+    assert page.canvas.view_rotation == 90
+    # O giro da prévia não mexe nas posições gravadas nem na rotação do WC.
+    assert window.manager.config.round5["layout"]["items"][0]["x"] == 18
+    assert window.manager.config.round5["rotation_preview"] == 90
+    page.preview_rotation.setCurrentIndex(page.preview_rotation.findData(0))
+    assert page.canvas.view_rotation == 0
+
+    assert not page.show_overlay.isChecked() and not page.layout_overlay_check.isChecked()
+    page.layout_overlay_check.setChecked(True)
+    assert page.show_overlay.isChecked() and window.manager.config.round5["show_overlay"] is True
+    page.show_overlay.setChecked(False)
+    assert not page.layout_overlay_check.isChecked()
+
+
+def test_round5_sensor_widgets_are_drawn_on_media_frames_and_sent_rotated(qapp, window, monkeypatch):
+    from PySide6.QtGui import QColor, QImage
+    from syntra_studio import round5_model as model
+    from syntra_studio.round5 import Round5Status
+
+    win, page = window, window.round5_page
+    win.round5._set_status(Round5Status(
+        detected=True, port="COM9", model="TXW818-ST7701S-4.0inch", firmware="3.1",
+        width=200, height=120, max_frame_kb=60, live_rate=30,
+    ))
+    monkeypatch.setattr(page, "_sensor_values", lambda: {"cpu_temp": 55.0})
+    page.canvas.load([model.normalize_widget({"type": "cpu_temp", "x": 10, "y": 10, "font_size": 30,
+                                              "color": "#00FF00"})])
+    page.show_overlay.setChecked(True)
+    media = QImage(200, 120, QImage.Format.Format_RGB32)
+    media.fill(QColor("#000000"))
+    page._display_image(media, send=False)
+    drawn = page._preview_frame
+    greens = [(x, y) for x in range(200) for y in range(120) if drawn.pixelColor(x, y).green() > 150]
+    assert greens and min(x for x, _y in greens) >= 8  # o sensor aparece em cima da mídia, na posição salva
+
+    page.show_overlay.setChecked(False)
+    page._display_image(media, send=False)
+    assert not any(page._preview_frame.pixelColor(x, y).green() > 150 for x in range(0, 200, 3)
+                   for y in range(0, 120, 3))

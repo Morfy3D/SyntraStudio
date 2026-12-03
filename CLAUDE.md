@@ -62,6 +62,9 @@ Feche o Razer Synapse e o software da Nollie antes de testar (disputam o USB).
 
 - **DLL do Chroma** (0.8.2, método avançado com risco de ban, opt-in no card do jogo): `native/chroma_wrapper/syntra_chroma.c` vira `RzChromaSDK64.dll` (CRT estático, só KERNEL32) e vai para a pasta do jogo; repassa os efeitos por `Local\SyntraStudioChroma` (a DLL cria, o Syntra elevado abre). `chroma_wrapper.install/uninstall` guardam a original como `.syntra-backup`. Só 64 bits. Jogos que conferem a assinatura da Razer ignoram a DLL.
 
+- **ROUND5 (LCD do WC), estrutura**: `round5_model.py` (sem Qt) guarda migração de `config.round5` (schema 2), rotação só no WC (`rotation_lcd`, espelhada em `rotation` para versões antigas) e só na prévia (`rotation_preview`), playlists de mídia por jogo (`game_media`, `game_media_enabled`, `resolve_playlist` + `PlaylistCursor`, jogo vindo de `GameService.current_game()`) e o catálogo de widgets de sensor (`SENSOR_KINDS`, mesmas leituras do overlay). `gui/lcd/frames.py` faz recorte/rotação/JPEG e `gui/lcd/layout_canvas.py` o editor arrastável. O caminho de reprodução/envio (GIF/vídeo/imagem → quadro → LCD) continua em `gui/round5_page.py`.
+- **Mídia por jogo no LCD** (RGB ON GAME): `gui/lcd/game_media.py` tem o `GameMediaController` (QTimer de 500 ms na `Round5Page`; usa `GameService.current_game()`, só age com `game_media_enabled` e o LCD detectado, chama `_media_selected`/`_send_selected` da página sem duplicar o envio) e o `GameMediaEditor` (bloco "Mídia no LCD ROUND5" em `GameDetail`; interruptor geral em `GamesPage`). A mídia padrão fica em `last_media_before_game` enquanto uma mídia de jogo está no LCD (recuperação se o app cair). Usuário que troca/para/pausa durante o jogo assume o controle até o jogo fechar.
+
 ## Ideias pendentes
 
 - "Iniciar com o Windows" como administrador (tarefa agendada) para RAM/placa-mãe via PawnIO.

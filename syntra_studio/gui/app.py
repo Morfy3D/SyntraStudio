@@ -8,8 +8,10 @@ Preferências, personalização e perfis ficam em ``store.py``.
 from __future__ import annotations
 
 import argparse
+import faulthandler
 import logging
 import logging.handlers
+import os
 import sys
 import time
 from pathlib import Path
@@ -1142,6 +1144,7 @@ class MainWindow(QMainWindow):
         self.canvas_feed.stop()
         self.games.stop()
         self.isengard.stop()
+        self.round5_page.shutdown()   # para o vídeo (FFmpeg) antes de o Qt destruir a janela
         self.round5.stop()
         self.overlay.shutdown()
         self.ult_watch.stop()
@@ -1164,6 +1167,41 @@ def _setup_logging(verbose: bool) -> None:
     except OSError:
         pass
     logging.basicConfig(level=level, format="%(asctime)s %(levelname)s %(name)s: %(message)s", handlers=handlers)
+    _enable_crash_log()
+
+
+_crash_log = None  # mantém o arquivo aberto: o faulthandler escreve nele no crash
+
+
+def _enable_crash_log() -> None:
+    """Grava a pilha Python de crashes nativos (access violation em Qt/FFmpeg/driver).
+
+    O app empacotado não tem console, então sem isso um crash fechava o Syntra
+    sem deixar nada no log.
+    """
+    global _crash_log
+    try:
+        path = config_dir() / "syntra-studio-crash.log"
+        mode = "w" if path.exists() and path.stat().st_size > 1_000_000 else "a"
+        _crash_log = open(path, mode, encoding="utf-8")
+        _crash_log.write(f"\n--- Syntra Studio {__version__} iniciado em {time.strftime('%Y-%m-%d %H:%M:%S')} ---\n")
+        _crash_log.flush()
+        faulthandler.enable(_crash_log, all_threads=True)
+    except (OSError, RuntimeError, ValueError):
+        log.debug("Não foi possível ativar o registro de crashes.", exc_info=True)
+
+
+def configure_video_decoding() -> None:
+    """Decodifica vídeo (ROUND5/Canvas) na CPU.
+
+    Os quadros sempre viram QImage na CPU (``QVideoFrame.toImage``) para o LCD
+    de 480x480 ou para amostrar cores. Com decodificação por hardware (D3D11),
+    cada quadro exige cópia GPU→CPU síncrona na thread da interface, um caminho
+    que depende do driver de vídeo e pode travar a janela. Respeita um valor
+    já definido pelo usuário. Precisa rodar antes do primeiro QMediaPlayer.
+    """
+    # "," = lista vazia de backends de hardware (documentação do Qt Multimedia).
+    os.environ.setdefault("QT_FFMPEG_DECODING_HW_DEVICE_TYPES", ",")
 
 
 def _notify_running_instance() -> bool:
@@ -1204,6 +1242,7 @@ def main(argv: list[str] | None = None) -> int:
     _setup_logging(args.verbose)
 
     log.info("Syntra Studio %s iniciando", __version__)
+    configure_video_decoding()
     QApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
     app = QApplication(sys.argv[:1])
     app.setApplicationName("Syntra Studio")

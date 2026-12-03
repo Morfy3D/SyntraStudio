@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (QAbstractButton, QFileDialog, QGridLayout, QHBoxL
 from ..color import RGB
 from ..games import GAMES, gsi_installed, install_gsi, key_id, key_selected, key_set, uninstall_gsi
 from .covers import Covers
+from .lcd.game_media import GameMediaEditor
 from .pages import page_base, section
 from .widgets import ColorButton, KeyMap, ToggleSwitch, button, label
 
@@ -230,6 +231,16 @@ class GameDetail(QWidget):
         lay.addWidget(sep)
         lay.addSpacing(6)
 
+        # Mídia do LCD ROUND5 enquanto este jogo está aberto (só aparece com o LCD conectado ou já configurado).
+        self.media_editor = GameMediaEditor(self.win, info.id)
+        lay.addWidget(self.media_editor)
+        self.media_sep = QWidget()
+        self.media_sep.setFixedHeight(1)
+        self.media_sep.setObjectName("line")
+        lay.addSpacing(6)
+        lay.addWidget(self.media_sep)
+        lay.addSpacing(6)
+
         self.ult_status = None
         if info.id == "overwatch":  # ultimate pronta, lida da tela
             lay.addWidget(label("Luz que reage à partida (experimental)", "h2"))
@@ -400,6 +411,11 @@ class GameDetail(QWidget):
         on = is_on(self.win, self.info)
         snap = self.page.snap
         self._sync_picker()
+        show_media = self.page.media_available(self.info.id)
+        self.media_editor.setVisible(show_media)
+        self.media_sep.setVisible(show_media)
+        if show_media:
+            self.media_editor.refresh()
         self.cover_btn.setText("Capa original" if self.info.id in self.page.covers.custom else "Trocar capa")
         self.action.setText(("Remover" if self.info.kind == "gsi" else "Desativar") if on
                             else ("Instalar" if self.info.kind == "gsi" else "Ativar"))
@@ -772,6 +788,13 @@ class GamesPage(QWidget):
         outer.addWidget(page)
         self.state = label("", "small", wrap=True)
         lay.addWidget(self.state)
+        # Liga a troca de mídia do LCD ROUND5 por jogo (vale para todos; a playlist é de cada jogo).
+        self.media_master = ToggleSwitch("Mídia do jogo no LCD ROUND5",
+                                         bool((win.manager.config.round5 or {}).get("game_media_enabled", False)))
+        self.media_master.setToolTip("Com o jogo aberto, o LCD do water cooler mostra as mídias escolhidas nas "
+                                     "opções dele. Ao fechar o jogo, volta à mídia de antes.")
+        self.media_master.toggled.connect(self._media_master)
+        lay.addWidget(self.media_master)
 
         gsec, gl = section("Jogos", "Clique num jogo para ver as opções dele. Nada aqui lê a memória do jogo nem "
                                     "injeta código: só APIs oficiais.")
@@ -905,6 +928,19 @@ class GamesPage(QWidget):
     def tick(self) -> None:
         pass  # nada animado por quadro aqui; o estado atualiza em refresh()
 
+    def media_available(self, game_id: str) -> bool:
+        """A mídia do LCD só é oferecida com a ROUND5 conectada ou quando já há playlist configurada."""
+        from .. import round5_model
+
+        cfg = self.win.manager.config.round5 or {}
+        return self.win.round5.status().detected or bool(round5_model.game_playlist(cfg, game_id))
+
+    def _media_master(self, on: bool) -> None:
+        self.win.round5_page._round5_config()["game_media_enabled"] = bool(on)
+        self.win._save_timer.start()
+        self.win.toast("Mídia do jogo no LCD " + ("ativada" if on else "desativada"))
+        self.refresh()
+
     def _master(self, on: bool) -> None:
         self.win.games.set_rgb_on_game(on)
         self.win._save_timer.start()
@@ -919,6 +955,13 @@ class GamesPage(QWidget):
             self._order_key = key
             if self.expander.h.state() != QAbstractAnimation.Running:
                 self._relayout(force=True)
+        cfg = self.win.manager.config.round5 or {}
+        any_media = bool(cfg.get("game_media")) or bool(cfg.get("game_media_enabled", False))
+        self.media_master.setVisible(self.win.round5.status().detected or any_media)
+        if self.media_master.isChecked() != bool(cfg.get("game_media_enabled", False)):
+            self.media_master.blockSignals(True)
+            self.media_master.setChecked(bool(cfg.get("game_media_enabled", False)))
+            self.media_master.blockSignals(False)
         self.on = {g.id: is_on(self.win, g) for g in GAMES}
         for c in self.cards:
             c.update()

@@ -186,6 +186,13 @@ A reprodução de vídeo usa Qt Multimedia e depende dos codecs disponíveis; MP
 - Editor visual Personalizar com sensores CPU/GPU, bomba/fans, texto livre, posição arrastável, cor, fonte, salvamento local e envio de layout puro ou sobre mídia.
 - Rotação aplicada ao quadro final composto, para manter fundo e widgets na mesma orientação.
 
+### Mídia por jogo no LCD ROUND5 (RGB ON GAME)
+
+- Em RGB ON GAME, a opção **Mídia do jogo no LCD ROUND5** (visível com o LCD conectado) liga a troca de mídia por jogo. Nas opções de cada jogo, o bloco **Mídia no LCD ROUND5** monta a playlist com itens da Biblioteca (imagens, GIFs e vídeos), com tempo na tela por item, ordem manual ou aleatória.
+- Com um jogo vinculado aberto, o LCD passa pelos itens da playlist em loop; ao fechar o jogo, volta à mídia de antes (e, se nada estava sendo enviado, deixa de transmitir).
+- Se você escolher outra mídia, pausar ou parar durante o jogo, a playlist deixa de mexer até o jogo fechar. Itens que saíram da Biblioteca são ignorados.
+- Teste automatizado cobre a ordem e o tempo dos itens, a volta à mídia padrão, a retomada pelo usuário, arquivos ausentes e a edição da playlist; reproduzir vídeo no LCD físico precisa ser validado no hardware.
+
 ### Perfis e experiência de uso
 
 - Criação, aplicação, duplicação, renomeação e exclusão de perfis.

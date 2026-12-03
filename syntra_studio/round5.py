@@ -26,6 +26,9 @@ SUPPORTED_MODEL = "TXW818-ST7701S-4.0inch"
 SERIAL_BAUDRATE = 2_000_000
 SERIAL_TIMEOUT = 0.05
 SERIAL_WRITE_TIMEOUT = 1.0
+# Enumerar portas (SetupAPI no Windows) a cada ciclo de 5–80 ms disputava o GIL
+# com a interface durante o vídeo. Falhas de escrita já detectam a desconexão.
+PRESENCE_CHECK_INTERVAL = 1.0
 
 PACKET_MAGIC = b"\x55\xAA"
 CMD_GET_DEVICE_INFO = 0x06
@@ -443,6 +446,17 @@ class Round5Service:
         self._wake = threading.Event()
         self._thread: threading.Thread | None = None
         self._last_frame_at = 0.0
+        # A busca roda a cada 2 s sem o LCD. Repetir o mesmo INFO enchia o log
+        # rotativo (512 KB) em ~15 min e apagava o registro de crashes.
+        self._last_scan_log: dict[str, str] = {}
+        self._next_presence_check = 0.0
+
+    def _log_scan(self, kind: str, message: str) -> None:
+        if self._last_scan_log.get(kind) == message:
+            log.debug("ROUND5: %s", message)
+            return
+        self._last_scan_log[kind] = message
+        log.info("ROUND5: %s", message)
 
     def status(self) -> Round5Status:
         with self._lock:
@@ -551,7 +565,7 @@ class Round5Service:
             f"{item.device} ({item.name}, {item.vid!s}:{item.pid!s}, {item.hwid})"
             for item in ports
         ) or "nenhuma porta serial COM/USB foi enumerada"
-        log.info("ROUND5: portas seriais enumeradas: %s", port_summary)
+        self._log_scan("ports", f"portas seriais enumeradas: {port_summary}")
         candidates = [item for item in ports if candidate_matches(item)]
         failures: list[str] = []
         for candidate in candidates:
@@ -621,7 +635,7 @@ class Round5Service:
             )
         else:
             detail = "Controlador USB encontrado, mas a identificação do painel falhou: " + "; ".join(failures)
-        log.info("ROUND5: %s", detail)
+        self._log_scan("result", detail)
         self._set_status(Round5Status(
             state="Aguardando LCD ROUND5 compatível (identificação ainda não confirmada).",
             error=detail,
@@ -630,6 +644,7 @@ class Round5Service:
     def _disconnect(self, message: str = "LCD desconectado.") -> None:
         self._transport.close()
         self._live_started = False
+        self._next_presence_check = 0.0
         self._set_status(Round5Status(state=message))
 
     def _stream_cycle(self, status: Round5Status, now: float | None = None) -> float:
@@ -699,6 +714,14 @@ class Round5Service:
             waits.append(max(0.005, self._last_frame_at + frame_interval - current))
         return min(waits)
 
+    def _lcd_still_present(self, status: Round5Status, now: float) -> bool:
+        """Confere se a porta do LCD continua enumerada, no máximo 1x por segundo."""
+        if now < self._next_presence_check:
+            return True
+        self._next_presence_check = now + PRESENCE_CHECK_INTERVAL
+        candidates = (self._normalize_candidate(p) for p in self._port_provider())
+        return any(c.device == status.port for c in candidates if candidate_matches(c))
+
     def _run(self) -> None:
         next_scan = 0.0
         while not self._stop.is_set():
@@ -714,11 +737,7 @@ class Round5Service:
                 continue
 
             try:
-                connected_candidates = [
-                    self._normalize_candidate(p) for p in self._port_provider()
-                    if candidate_matches(self._normalize_candidate(p))
-                ]
-                if not any(candidate.device == status.port for candidate in connected_candidates):
+                if not self._lcd_still_present(status, now):
                     self._disconnect()
                     next_scan = 0.0
                     continue

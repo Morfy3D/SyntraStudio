@@ -387,3 +387,167 @@ def test_set_render_mode_updates_current_device_profile():
     assert status.render_mode == "highQuality"
     assert config.round5["render_mode"] == "highQuality"
     service.stop()
+
+
+def test_scan_without_lcd_logs_the_same_port_list_only_once(caplog):
+    # Sem o LCD, a busca a cada 2 s repetia dois INFO longos e o log rotativo
+    # de 512 KB perdia em minutos o registro do crash de vídeo.
+    from syntra_studio.round5 import Round5Service
+
+    ports = [SerialCandidate("COM1", "Communications Port (COM1)", None, None, "ACPI\\PNP0501\\0")]
+    service = Round5Service(config=type("Config", (), {"round5": {}})(), port_provider=lambda: ports)
+    caplog.set_level("INFO", logger="syntra_studio.round5")
+
+    for _ in range(5):
+        service._detect()
+    assert len([r for r in caplog.records if r.levelname == "INFO"]) == 2
+
+    ports.append(SerialCandidate("COM7", "USB Serial Device", None, None, "USB\\VID_1234"))
+    service._detect()
+    assert len([r for r in caplog.records if r.levelname == "INFO"]) == 4
+    assert not service.status().detected
+    service.stop()
+
+
+# ------------------------------------------------- caminho de vídeo da página (Qt)
+@pytest.fixture
+def round5_page(tmp_path, monkeypatch):
+    import os
+
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    pytest.importorskip("PySide6.QtMultimedia")
+    from PySide6.QtWidgets import QApplication
+
+    app = QApplication.instance() or QApplication([])
+    from syntra_studio import config as config_module
+    from syntra_studio.config import Config
+    from syntra_studio.fans import Snapshot
+    from syntra_studio.gui.round5_page import Round5Page
+    from syntra_studio.round5 import Round5Status
+
+    monkeypatch.setattr(config_module, "config_dir", lambda: tmp_path)
+
+    class FakeService:
+        def __init__(self):
+            self.frames = []
+
+        def status(self):
+            return Round5Status(detected=True, port="COM3", model=SUPPORTED_MODEL, firmware="3.1",
+                                width=480, height=480, max_frame_kb=30, live_rate=25, state="ok")
+
+        def render_mode(self):
+            return "highPerformance"
+
+        def set_frame(self, jpeg):
+            self.frames.append(bytes(jpeg))
+
+        def set_streaming(self, enabled):
+            pass
+
+        def set_brightness(self, value):
+            return value
+
+        def request_scan(self):
+            pass
+
+    win = type("Win", (), {})()
+    win.round5 = FakeService()
+    win.manager = type("Manager", (), {"config": Config(), "save": lambda self: None})()
+    win.fans = type("Fans", (), {"snapshot": lambda self: Snapshot()})()
+    win.current = "round5"
+    page = Round5Page(win)
+    page._selected_path = tmp_path / "clipe.mp4"
+    page._sending = True
+    yield page
+    page._stop()
+    page.deleteLater()
+    app.processEvents()
+
+
+class FakeVideoFrame:
+    def __init__(self, image, pixel_format="PixelFormat.Format_YUV420P10", fail=False):
+        self._image, self._format, self._fail = image, pixel_format, fail
+
+    def isValid(self):
+        return True
+
+    def toImage(self):
+        if self._fail:
+            raise RuntimeError("buffer do decoder indisponível")
+        return self._image
+
+    def pixelFormat(self):
+        return self._format
+
+
+def test_video_frame_that_qt_cannot_convert_reports_instead_of_sending_nothing(round5_page, caplog):
+    # Vídeo de 10 bits (HEVC de celular): QVideoFrame.toImage() devolve imagem nula.
+    from PySide6.QtGui import QImage
+
+    caplog.set_level("WARNING")
+    for _ in range(3):
+        round5_page._last_video_frame_at = 0.0
+        round5_page._video_frame(FakeVideoFrame(QImage()))
+
+    assert round5_page.win.round5.frames == []
+    assert "Format_YUV420P10" in round5_page.preview.text()
+    assert "H.264" in round5_page.connection.text()
+    assert len([r for r in caplog.records if "formato de cor" in r.getMessage()]) == 1
+
+
+def test_video_frame_error_is_logged_and_playback_keeps_running(round5_page, caplog):
+    from PySide6.QtGui import QColor, QImage
+
+    caplog.set_level("WARNING")
+    round5_page._video_frame(FakeVideoFrame(QImage(), fail=True))
+    assert any("quadro de vídeo" in r.getMessage() for r in caplog.records)
+
+    image = QImage(1920, 1080, QImage.Format_RGB32)
+    image.fill(QColor("#3366cc"))
+    round5_page._last_video_frame_at = 0.0
+    round5_page._video_frame(FakeVideoFrame(image, "PixelFormat.Format_NV12"))
+    frames = round5_page.win.round5.frames
+    assert len(frames) == 1
+    assert frames[0][:2] == b"\xff\xd8" and len(frames[0]) <= 30 * 1024
+
+
+def test_streaming_does_not_enumerate_serial_ports_on_every_cycle():
+    # Durante o vídeo o ciclo roda a cada 5–80 ms; enumerar portas em todos
+    # disputava o GIL com a interface. A presença é conferida 1x por segundo.
+    from syntra_studio.round5 import PRESENCE_CHECK_INTERVAL, Round5Service, Round5Status
+
+    calls = []
+    candidate = SerialCandidate("COM3", "USB Serial LCD", USB_VID, 0x7788)
+    service = Round5Service(config=type("Config", (), {"round5": {}})(),
+                            port_provider=lambda: calls.append(1) or [candidate])
+    status = Round5Status(detected=True, port="COM3")
+
+    now = 100.0
+    for _ in range(50):  # 50 ciclos de 20 ms = 1 s de vídeo
+        assert service._lcd_still_present(status, now)
+        now += 0.02
+    assert len(calls) == 1
+
+    assert service._lcd_still_present(status, 100.0 + PRESENCE_CHECK_INTERVAL)
+    assert len(calls) == 2
+
+    gone = Round5Status(detected=True, port="COM9")
+    assert not service._lcd_still_present(gone, 100.0 + 2 * PRESENCE_CHECK_INTERVAL)
+    service.stop()
+
+
+def test_app_decodes_video_on_cpu_unless_user_overrides(monkeypatch):
+    pytest.importorskip("PySide6.QtWidgets")
+    try:
+        from syntra_studio.gui.app import configure_video_decoding
+    except (AttributeError, OSError) as exc:  # janela usa APIs do Windows
+        pytest.skip(f"app indisponível fora do Windows: {exc}")
+    import os
+
+    monkeypatch.delenv("QT_FFMPEG_DECODING_HW_DEVICE_TYPES", raising=False)
+    configure_video_decoding()
+    assert os.environ["QT_FFMPEG_DECODING_HW_DEVICE_TYPES"] == ","
+
+    monkeypatch.setenv("QT_FFMPEG_DECODING_HW_DEVICE_TYPES", "d3d11va")
+    configure_video_decoding()
+    assert os.environ["QT_FFMPEG_DECODING_HW_DEVICE_TYPES"] == "d3d11va"
