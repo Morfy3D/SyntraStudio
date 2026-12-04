@@ -77,3 +77,4 @@ Feche o Razer Synapse e o software da Nollie antes de testar (disputam o USB).
   - Avisar quando houver conflito com Steam Input ou DS4Windows.
   - Controles de Xbox também devem aparecer na lista de dispositivos, mesmo sem RGB (bateria e vibração via XInput/GameInput).
   - Página do controle conectado com o desenho (layout) do modelo, PS5 ou Xbox. Em tempo real, destaca o botão pressionado e mostra a porcentagem dos gatilhos e dos analógicos no próprio desenho. A leitura vem do report de entrada HID (DualSense) ou do XInput/GameInput (Xbox).
+  - Controles de outras marcas (GameSir, 8BitDo, Flydigi...): no modo XInput usam o layout do Xbox, com o nome certo pelo VID/PID. Nos modos DirectInput/Switch, usar o SDL GameControllerDB e, sem mapeamento, um layout genérico. Paddles e botões M não aparecem no XInput. O RGB dessas marcas é proprietário e fica fora.
