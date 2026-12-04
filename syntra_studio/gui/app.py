@@ -312,6 +312,13 @@ class MainWindow(QMainWindow):
         self.fans = FanService(manager.config)
         self.isengard = IsengardService(self.fans, manager.config)
         self.round5 = Round5Service(manager.config)
+        from ..gamepads import GamepadService
+
+        self.gamepads = GamepadService(lambda pid: self.prefs.devices.get(pid, {}).get("pad", {}))
+        manager.gamepads = self.gamepads
+        self._pad_version = -1
+        self._pad_lights: frozenset[str] = frozenset()
+        self.pad_page = None
         self.games = GameService(manager.config.games)
         manager.engine.game = self.games
         self.games.start()
@@ -348,6 +355,7 @@ class MainWindow(QMainWindow):
         self._preview.start()
         self._watch = QTimer(self, interval=1000)
         self._watch.timeout.connect(self._watch_state)
+        self._watch.timeout.connect(self._watch_pads)
         self._watch.start()
         self._save_timer = QTimer(self, singleShot=True, interval=800)
         self._save_timer.timeout.connect(self._save_config)
@@ -450,14 +458,48 @@ class MainWindow(QMainWindow):
             it.hide()
             it.deleteLater()
         for d in self.devices:
+            if getattr(d, "kind", "") == "dualsense":
+                continue  # aparece como controle (pad:), com a página própria
             it = self._nav(f"dev:{d.id}", self.device_name(d), self.device_icon(d), True)
             it.set_theme(self.palette)
             self.dev_list.insertWidget(self.dev_list.indexOf(self.isengard_item), it)
         detected = bool(getattr(self, "isengard", None) and self.isengard.status().detected)
         self.isengard_item.setVisible(detected)
         self.dev_empty.setText("Procurando…" if self.scanning else "Nenhum dispositivo encontrado.")
-        self.dev_empty.setVisible(not self.devices and not detected)
+        self.dev_empty.setVisible(not self.devices and not detected and not self.gamepads.pads())
+        self._rebuild_pad_nav()
         self._mark_nav()
+
+    def _rebuild_pad_nav(self) -> None:
+        for key in [k for k in self.nav_items if k.startswith("pad:")]:
+            it = self.nav_items.pop(key)
+            self.nav_group.removeButton(it)
+            it.hide()
+            it.deleteLater()
+        for pad in self.gamepads.pads():
+            it = self._nav(f"pad:{pad.id}", self.prefs.device_name(pad.id, pad.name), "game", True)
+            it.set_theme(self.palette)
+            it.setToolTip(f"{pad.name} · {pad.connection}")
+            self.dev_list.insertWidget(self.dev_list.indexOf(self.isengard_item), it)
+
+    def _watch_pads(self) -> None:
+        """Controles entram e saem da lateral; DualSense novo/removido refaz a lista (barra de luz)."""
+        v = self.gamepads.version
+        if v == self._pad_version:
+            return
+        self._pad_version = v
+        lights = self.gamepads.light_ids()
+        if lights != self._pad_lights:
+            self._pad_lights = lights
+            if not self.scanning:
+                self.scan()
+        self._rebuild_pad_nav()
+        self.dev_empty.setVisible(not self.devices and not self.gamepads.pads()
+                                  and not (self.isengard.status().detected))
+        if self.current.startswith("pad:") and self.gamepads.pad(self.current[4:]) is None:
+            self.go("all")
+        else:
+            self._mark_nav()
 
     # ======================================================== personalização
     def device_name(self, d: Device) -> str:
@@ -497,11 +539,25 @@ class MainWindow(QMainWindow):
                 self.theme_widget(self.device_page)
                 self.stack.addWidget(self.device_page)
                 self.stack.setCurrentWidget(self.device_page)
+        if key.startswith("pad:"):
+            if self.gamepads.pad(key[4:]) is None:
+                key = "all"
+            else:
+                if self.pad_page is not None:
+                    self.stack.removeWidget(self.pad_page)
+                    self.pad_page.hide()
+                    self.pad_page.deleteLater()
+                from .gamepad_page import GamepadPage
+
+                self.pad_page = GamepadPage(self, key[4:])
+                self.theme_widget(self.pad_page)
+                self.stack.addWidget(self.pad_page)
+                self.stack.setCurrentWidget(self.pad_page)
         if key == "isengard" and not self.isengard.status().detected:
             key = "all"
         if key == "round5" and not self.round5.status().detected:
             key = "all"
-        if not key.startswith("dev:"):
+        if not key.startswith(("dev:", "pad:")):
             self.stack.setCurrentWidget({"all": self.all_page, "canvas": self.canvas_page, "games": self.games_page,
                                          "fans": self.fans_page, "isengard": self.isengard_page,
                                          "round5": self.round5_page, "overlay": self.overlay_page,
@@ -1151,6 +1207,7 @@ class MainWindow(QMainWindow):
         self.canvas_feed.stop()
         self.games.stop()
         self.isengard.stop()
+        self.gamepads.stop()
         self.round5_page.shutdown()   # para o vídeo (FFmpeg) antes de o Qt destruir a janela
         self.round5.stop()
         self.overlay.shutdown()
@@ -1266,6 +1323,7 @@ def main(argv: list[str] | None = None) -> int:
     manager.start()
     win.fans.start()
     win.isengard.start()
+    win.gamepads.start()
     win.round5.start()
     win.canvas_feed.apply()
     if not (args.minimized and win.tray):

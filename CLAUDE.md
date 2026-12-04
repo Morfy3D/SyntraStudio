@@ -67,14 +67,10 @@ Feche o Razer Synapse e o software da Nollie antes de testar (disputam o USB).
 
 - **Editor e perfis do WC** (0.9.0): abas Perfis (galeria) e Editor na `Round5Page`. Elementos do editor em `round5_model.ELEMENTS` (texto, dados, barra, arco, mídia, bloco de cor, gráfico); formas não-texto são `layout_canvas.ShapeItem` (alças para redimensionar, giro, faixa min/max, trilha, preenchimento gradiente/segmentado/uma cor). Perfis em `config.round5.themes` (`save_theme`, `theme_for_game`; um perfil por jogo) com miniatura em `<mídia>/themes/<id>.png`. O interruptor "Funcionar com RGB ON GAME" (`game_media_enabled`) fica no cabeçalho do WC; com ele ligado, o `GameMediaController` aplica o perfil ligado ao jogo aberto e devolve perfil/quadro/mídia de antes ao fechar. A playlist por jogo antiga continua no modelo, mas não tem mais tela.
 
+- **Controles** (0.10.0): `gamepad.py` (puro: parse DualSense USB 0x01/BT 0x31/BT simples, DS4, XInput; relatório de saída USB 0x02 de 48 bytes e BT 0x31 de 78 bytes com CRC32 seed 0xA2; gatilhos 0x05/0x21/0x25/0x26; marca por VID/PID), `gamepad_win.py` (ctypes: HID aberto compartilhado com OVERLAPPED, HidP para genéricos, XInput 1.4 ordinal 100), `gamepads.py` (`GamepadService`: thread de detecção a cada 2 s + XInput a 60 Hz, uma thread de leitura por controle HID; no BT lê o Feature 0x05 para ligar o relatório completo). Ajustes por controle em `ui.json` → `devices[<id>]["pad"]` (light sync/color/off, color, players, mute, tl/tr). A barra de luz é `devices/dualsense.DualSenseLight` (entra em Todos os dispositivos; o manager tira a cópia "DualSense" do OpenRGB). Lateral: itens `pad:<id>`, página `gui/gamepad_page.py` (desenho ao vivo PS/Xbox/genérico). Sem hardware nos testes: só dados simulados.
+
 ## Ideias pendentes
 
 - "Iniciar com o Windows" como administrador (tarefa agendada) para RAM/placa-mãe via PawnIO.
 - Assinatura digital do instalador (hoje o SmartScreen avisa).
-- **Próxima atualização — controles** (pedido em 04/12/2026):
-  - DualSense (PS5) com driver HID próprio, sem depender do OpenRGB. USB usa o report `0x02`; Bluetooth usa o report `0x31`, que leva CRC32 e só entra no modo completo depois do primeiro report estendido. Hoje o OpenRGB só o reconhece por USB.
-  - Controlar a barra de luz, os gatilhos adaptativos, os LEDs de jogador, o LED de mudo e a vibração.
-  - Avisar quando houver conflito com Steam Input ou DS4Windows.
-  - Controles de Xbox também devem aparecer na lista de dispositivos, mesmo sem RGB (bateria e vibração via XInput/GameInput).
-  - Página do controle conectado com o desenho (layout) do modelo, PS5 ou Xbox. Em tempo real, destaca o botão pressionado e mostra a porcentagem dos gatilhos e dos analógicos no próprio desenho. A leitura vem do report de entrada HID (DualSense) ou do XInput/GameInput (Xbox).
-  - Controles de outras marcas (GameSir, 8BitDo, Flydigi...): no modo XInput usam o layout do Xbox, com o nome certo pelo VID/PID. Nos modos DirectInput/Switch, usar o SDL GameControllerDB e, sem mapeamento, um layout genérico. Paddles e botões M não aparecem no XInput. O RGB dessas marcas é proprietário e fica fora.
+- Controles: testar no hardware real (DualSense USB/Bluetooth, Xbox, GameSir); SDL GameControllerDB para nomear botões de controles DirectInput (hoje numerados).

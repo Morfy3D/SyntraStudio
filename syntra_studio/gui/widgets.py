@@ -259,7 +259,7 @@ ICON_NAMES = dict(DEVICE_ICONS)
 
 def default_icon(type_name: str) -> str:
     t = type_name.lower()
-    for key, icon in (("teclado", "keyboard"), ("keypad", "keyboard"), ("mousepad", "generic"), ("mouse", "mouse"),
+    for key, icon in (("controle de jogo", "game"), ("teclado", "keyboard"), ("keypad", "keyboard"), ("mousepad", "generic"), ("mouse", "mouse"),
                       ("placa-mãe", "motherboard"), ("placa de vídeo", "gpu"), ("memória", "ram"), ("cooler", "cooler"),
                       ("fita", "controller"), ("headset", "headset"), ("gabinete", "case"), ("caixa de som", "speaker"),
                       ("luz", "light")):

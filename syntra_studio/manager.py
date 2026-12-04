@@ -134,6 +134,12 @@ class Manager:
             if kb is not None:
                 kb.mapping = self.config.ucal_map
                 self.devices.append(kb)
+        pads = getattr(self, "gamepads", None)
+        if pads is not None:
+            lights = pads.light_devices()
+            if lights:
+                # o Syntra fala direto com o DualSense (USB e Bluetooth): tira a cópia USB do OpenRGB
+                self.devices = [d for d in self.devices if "dualsense" not in d.name.lower()] + lights
         if getattr(self.config, "icue_enabled", False):
             from .devices import icue
 
