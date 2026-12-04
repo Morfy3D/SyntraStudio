@@ -1400,6 +1400,12 @@ class Round5Page(QWidget):
             image = self._media_background
         self._set_layout_background(image)
         self._swatch(self.bg_color_btn, self.canvas.bg_color)
+        # com foto/GIF/vídeo no fundo a cor da tela não aparece: a opção fica desligada
+        has_media = bool(self._editor_bgs)
+        self.bg_color_btn.setEnabled(not has_media)
+        self.bg_color_btn.setText("Coberta pela mídia" if has_media else "Alterar")
+        self.bg_color_btn.setToolTip("Com mídia no fundo, a cor da tela não aparece. Remova os fundos para usar uma cor."
+                                     if has_media else "Cor de fundo da tela (sem mídia)")
 
     # -- camadas ---------------------------------------------------------------------------
     def _move_layer(self, where: str) -> None:

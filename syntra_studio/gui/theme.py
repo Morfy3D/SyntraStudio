@@ -141,17 +141,20 @@ QLabel#error {{ color: {p.error}; font-size: 12px; }}
 QLabel#toast {{ background: {p.text}; color: {p.bg}; border-radius: 10px; padding: 10px 18px; font-size: 13px; }}
 QLabel#toast[kind="error"] {{ background: {p.error}; color: {"#1B0B0D" if p.dark else "#FFFFFF"}; }}
 
-QPushButton {{ background: {p.surface}; border: 1px solid {p.tint(.65, p.line)}; border-radius: 10px; padding: 8px 15px; font-size: 13px; }}
-QPushButton:hover {{ border: 1px solid {t(.55)}; }}
-QPushButton:pressed {{ background: {t(.12)}; }}
-QPushButton:focus {{ border: 2px solid {p.accent}; padding: 6px 13px; }}
-QPushButton:disabled {{ color: {p.faint}; border: 1px solid {p.line}; }}
-QPushButton#primary {{ background: {p.accent}; color: {p.on_accent}; border: 1px solid {p.accent}; font-weight: 600; }}
-QPushButton#primary:hover {{ background: {t(.88)}; }}
-QPushButton#primary:focus {{ border: 2px solid {p.text}; }}
-QPushButton#quiet {{ background: transparent; border: 1px solid transparent; color: {p.muted}; }}
-QPushButton#quiet:hover {{ color: {p.text}; background: {p.raised}; }}
-QPushButton#quiet:focus {{ border: 2px solid {p.accent}; padding: 6px 13px; }}
+QPushButton {{ background: transparent; border: 1px solid transparent; color: {p.text}; border-radius: 17px; padding: 7px 18px; min-height: 18px; font-size: 13px; font-weight: 600; }}
+QPushButton:hover {{ border: 1px solid transparent; background: transparent; }}
+QPushButton:pressed {{ background: transparent; }}
+QPushButton:focus {{ border: 2px solid transparent; padding: 6px 17px; }}
+QPushButton:disabled {{ color: {p.faint}; border: 1px solid transparent; background: transparent; }}
+QPushButton#primary {{ background: transparent;
+    color: #FFFFFF; border: 1px solid transparent; font-weight: 600; padding: 9px 19px; }}
+QPushButton#primary:hover {{ background: transparent; }}
+QPushButton#primary:pressed {{ background: transparent; }}
+QPushButton#primary:disabled {{ background: transparent; color: {p.faint}; }}
+QPushButton#primary:focus {{ border: 2px solid transparent; padding: 6px 17px; }}
+QPushButton#quiet {{ background: transparent; border: 1px solid transparent; color: {p.text}; font-weight: 600; }}
+QPushButton#quiet:hover {{ color: {p.text}; border: 1px solid transparent; background: transparent; }}
+QPushButton#quiet:focus {{ border: 2px solid transparent; padding: 6px 13px; }}
 QPushButton#icon {{ background: transparent; border: 1px solid transparent; border-radius: 8px; padding: 0; }}
 QPushButton#icon:hover {{ background: {p.raised}; border: 1px solid {p.line}; }}
 QPushButton#icon:focus {{ border: 2px solid {p.accent}; }}
@@ -159,10 +162,10 @@ QPushButton#titleBtn {{ background: transparent; border: none; border-radius: 0;
 QPushButton#titleBtn:hover {{ background: #0F1823; }}
 QPushButton#closeBtn {{ background: transparent; border: none; border-radius: 0; padding: 0; }}
 QPushButton#closeBtn:hover {{ background: #C42B1C; }}
-QPushButton#chip {{ background: {p.surface}; border: 1px solid {p.tint(.65, p.line)}; border-radius: 10px; padding: 5px 12px; font-size: 13px; }}
-QPushButton#chip:hover {{ border: 1px solid {t(.55)}; }}
-QPushButton#chip:checked {{ background: {p.tint(.20, p.amber)}; border: 1px solid {p.amber}; color: {p.text}; }}
-QPushButton#chip:focus {{ border: 2px solid {p.accent}; padding: 4px 11px; }}
+QPushButton#chip {{ background: transparent; border: 1px solid transparent; border-radius: 14px; padding: 5px 12px; min-height: 16px; font-size: 13px; font-weight: 600; }}
+QPushButton#chip:hover {{ border: 1px solid transparent; }}
+QPushButton#chip:checked {{ background: transparent; border: 1px solid transparent; color: #FFFFFF; }}
+QPushButton#chip:focus {{ border: 2px solid transparent; padding: 4px 11px; }}
 QPushButton#square {{ background: {p.surface}; border: 1px solid {p.tint(.65, p.line)}; border-radius: 10px; padding: 0; font-size: 18px; color: {p.text}; }}
 QPushButton#square:hover {{ border: 1px solid {p.accent}; }}
 QPushButton#square:disabled {{ color: {p.faint}; }}
@@ -274,9 +277,9 @@ QWidget#round5Page QListWidget#r5Themes::item {{ background: {p.raised}; border:
     border-radius: 14px; padding: 6px; color: {p.text}; }}
 QWidget#round5Page QListWidget#r5Themes::item:hover {{ border: 1px solid {t(.55)}; }}
 QWidget#round5Page QListWidget#r5Themes::item:selected {{ background: {t(.14)}; border: 1px solid {p.accent}; }}
-QToolButton#r5Tool {{ background: {p.raised}; border: 1px solid {t(.65, p.line)}; border-radius: 10px;
+QToolButton#r5Tool {{ background: transparent; border: 1px solid transparent; border-radius: 17px; font-weight: 600;
     padding: 6px 4px; color: {p.text}; font-size: 12px; }}
-QToolButton#r5Tool:hover {{ border: 1px solid {p.accent}; background: {t(.1)}; }}
+QToolButton#r5Tool:hover {{ border: 1px solid transparent; background: transparent; }}
 QPushButton#r5BgThumb {{ background: {screen_bg}; border: 1px dashed {t(.8, p.line)}; border-radius: 10px;
     color: {p.muted}; font-size: 22px; }}
 QPushButton#r5BgThumb:hover {{ border: 1px solid {p.accent}; }}

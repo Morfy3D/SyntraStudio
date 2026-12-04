@@ -582,6 +582,11 @@ class MainWindow(QMainWindow):
         app = QApplication.instance()
         app.setPalette(themes.qpalette(p))
         app.setStyleSheet(themes.stylesheet(p))
+        if getattr(self, "_smooth_buttons", None) is None:
+            from .smooth_buttons import SmoothButtons
+            self._smooth_buttons = SmoothButtons(p, app)
+            app.installEventFilter(self._smooth_buttons)
+        self._smooth_buttons.set_palette(p)
         self.scan_btn.setIcon(make_icon("refresh", p.muted, 16))
         self.theme_widget(self.root)
         for it in self.nav_items.values():
@@ -666,6 +671,8 @@ class MainWindow(QMainWindow):
                             f"<td><span style='color:{p.text}; font-size:14px'>{title}</span><br>"
                             f"<span style='color:{p.muted}; font-size:12px'>{detail}</span></td></tr></table>")
         self.status.setToolTip(text)
+        self.status.setStyleSheet(f"QLabel {{ background: {p.tint(.14, color)}; border: 1px solid {p.tint(.6, color)};"
+                                  f" border-radius: 12px; padding: 8px 10px; }}")
         for d in self.devices:
             it = self.nav_items.get(f"dev:{d.id}")
             if it:
