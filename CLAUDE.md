@@ -76,3 +76,4 @@ Feche o Razer Synapse e o software da Nollie antes de testar (disputam o USB).
   - Controlar a barra de luz, os gatilhos adaptativos, os LEDs de jogador, o LED de mudo e a vibração.
   - Avisar quando houver conflito com Steam Input ou DS4Windows.
   - Controles de Xbox também devem aparecer na lista de dispositivos, mesmo sem RGB (bateria e vibração via XInput/GameInput).
+  - Página do controle conectado com o desenho (layout) do modelo, PS5 ou Xbox. Em tempo real, destaca o botão pressionado e mostra a porcentagem dos gatilhos e dos analógicos no próprio desenho. A leitura vem do report de entrada HID (DualSense) ou do XInput/GameInput (Xbox).
