@@ -71,3 +71,8 @@ Feche o Razer Synapse e o software da Nollie antes de testar (disputam o USB).
 
 - "Iniciar com o Windows" como administrador (tarefa agendada) para RAM/placa-mãe via PawnIO.
 - Assinatura digital do instalador (hoje o SmartScreen avisa).
+- **Próxima atualização — controles** (pedido em 04/12/2026):
+  - DualSense (PS5) com driver HID próprio, sem depender do OpenRGB. USB usa o report `0x02`; Bluetooth usa o report `0x31`, que leva CRC32 e só entra no modo completo depois do primeiro report estendido. Hoje o OpenRGB só o reconhece por USB.
+  - Controlar a barra de luz, os gatilhos adaptativos, os LEDs de jogador, o LED de mudo e a vibração.
+  - Avisar quando houver conflito com Steam Input ou DS4Windows.
+  - Controles de Xbox também devem aparecer na lista de dispositivos, mesmo sem RGB (bateria e vibração via XInput/GameInput).
