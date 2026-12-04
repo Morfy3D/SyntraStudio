@@ -809,7 +809,7 @@ def test_round5_layout_editor_offers_the_whole_sensor_catalog_and_edits_every_pr
 
     page._add_layout_widget("gpu_load")
     item = page._layout_text_items[-1]
-    assert item.isSelected() and page.layout_list.currentRow() == page.layout_list.count() - 1
+    assert item.isSelected() and page.layout_list.currentRow() == 0   # o novo fica na frente (topo da lista)
 
     # Fonte, tamanho, negrito, rótulo/unidade/casas e posição aplicam na hora e vão para a config salva.
     page.layout_font_size.setValue(31)
@@ -832,7 +832,7 @@ def test_round5_layout_editor_offers_the_whole_sensor_catalog_and_edits_every_pr
     assert (page.layout_x.value(), page.layout_y.value()) == (40, 50)
 
     # Oculto some do quadro, continua na lista, pode ser editado, reexibido e removido.
-    row = page._layout_text_items.index(item)
+    row = page._row_of(item)
     page.layout_list.item(row).setCheckState(Qt.Unchecked)
     assert not item.isVisible() and page.layout_list.currentRow() == row
     page.layout_font_size.setValue(20)
@@ -842,7 +842,7 @@ def test_round5_layout_editor_offers_the_whole_sensor_catalog_and_edits_every_pr
     page.layout_list.item(row).setCheckState(Qt.Unchecked)
     page._duplicate_layout_widget()
     assert len(page._layout_text_items) == 7
-    page.layout_list.setCurrentRow(row)
+    page.layout_list.setCurrentRow(page._row_of(item))
     page._remove_layout_widget()
     assert item not in page._layout_text_items and len(page._layout_text_items) == 6
     assert page.layout_list.count() == 6

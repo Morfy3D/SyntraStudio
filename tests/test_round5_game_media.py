@@ -355,3 +355,38 @@ def test_gif_item_goes_through_the_page_movie_player(env):
     env.game = ""
     env.tick(3.0)
     assert not env.page._sending and env.page._movie is None
+
+
+def test_profile_backgrounds_rotate_on_the_wc_and_a_library_click_takes_over(env):
+    backgrounds = [{"path": env.paths["a"], "duration": 2}, {"path": env.paths["b"], "duration": 3}]
+    theme = model.save_theme(env.cfg, "Rotação", [model.new_element("text")], backgrounds, bg_color="#FF0000")
+    env.page.apply_theme(theme["id"], send=True)
+    assert env.shown() == env.paths["a"] and env.page._rot_timer.isActive()
+    assert env.page.canvas.bg_color == "#FF0000" and env.page.bg_list.count() == 2
+    t0 = env.page._rot_cursor.started_at
+    env.page._rotation_tick(t0 + 2.1)
+    assert env.shown() == env.paths["b"]
+    env.page._rotation_tick(t0 + 5.2)
+    assert env.shown() == env.paths["a"]
+    env.page._user_media_selected(env.ctl._row_for(env.paths["c"]))   # clique na Biblioteca
+    assert not env.page._rot_timer.isActive() and env.shown() == env.paths["c"]
+
+
+def test_game_detail_picks_the_wc_profile_in_a_dialog(qapp, env, monkeypatch):
+    from syntra_studio.gui.lcd import game_media
+
+    theme = model.save_theme(env.cfg, "OV1", [], "")
+    page, detail = _open_detail(qapp, env.win, "overwatch")
+
+    def pick(self):
+        self.list.setCurrentRow(1)   # 0 = "Nenhum"
+        return 1
+    monkeypatch.setattr(game_media.ProfilePickDialog, "exec", pick)
+    detail._pick_wc_profile()
+    assert model.theme_for_game(env.cfg, "overwatch")["id"] == theme["id"]
+    assert "OV1" in detail.lcd_status.text()
+    assert env.win.stack.currentWidget() is env.win.games_page   # não troca de página
+
+    monkeypatch.setattr(game_media.ProfilePickDialog, "exec", lambda self: (self.list.setCurrentRow(0), 1)[1])
+    detail._pick_wc_profile()
+    assert model.theme_for_game(env.cfg, "overwatch") is None

@@ -284,7 +284,7 @@ class Round5Page(QWidget):
         self.pause_btn = button("Pausar")
         self.pause_btn.clicked.connect(self._pause)
         self.stop_btn = button("Parar")
-        self.stop_btn.clicked.connect(self._stop)
+        self.stop_btn.clicked.connect(self._user_stop)
         media_row.addWidget(self.pause_btn, 1)
         media_row.addWidget(self.stop_btn, 1)
         controls_layout.addLayout(media_row)
@@ -396,7 +396,11 @@ class Round5Page(QWidget):
         body_direction = QBoxLayout.TopToBottom if body_narrow else QBoxLayout.LeftToRight
         if self._layout_body.direction() != body_direction:
             self._layout_body.setDirection(body_direction)
-            self.layout_side.setMaximumWidth(16777215 if body_narrow else 440)
+            if body_narrow:
+                self.layout_side.setMinimumWidth(0)
+                self.layout_side.setMaximumWidth(16777215)
+            else:
+                self.layout_side.setFixedWidth(430)
 
     def _build_library_tab(self) -> None:
         layout = QVBoxLayout(self.library_tab)
@@ -437,7 +441,7 @@ class Round5Page(QWidget):
         self.media_list.setFrameShape(QFrame.NoFrame)
         self.media_list.setMouseTracking(True)
         self.media_list.setMinimumHeight(300)
-        self.media_list.currentRowChanged.connect(self._media_selected)
+        self.media_list.currentRowChanged.connect(self._user_media_selected)
         self.media_list.currentRowChanged.connect(lambda *_: self._update_library_selection())
 
         empty = QFrame()
@@ -578,8 +582,7 @@ class Round5Page(QWidget):
 
         self.canvas = LayoutCanvas(self, self._panel_size, self._sensor_values, self._save_layout_specs)
         self.canvas.set_view_rotation(model.preview_rotation(self._round5_config()))
-        self.canvas.view.setMinimumHeight(380)
-        self.canvas.view.setMaximumHeight(680)
+        self.canvas.view.setFixedHeight(560)
         ll.addWidget(self.canvas.view, 1)
 
         elems_head = QHBoxLayout()
@@ -587,6 +590,12 @@ class Round5Page(QWidget):
         self.layout_select_all = QCheckBox("Selecionar tudo")
         self.layout_select_all.toggled.connect(self._select_all_elements)
         elems_head.addWidget(self.layout_select_all)
+        self.layout_front_btn = button("▲ Frente", tip="Uma camada para a frente (com Shift: por cima de todos)")
+        self.layout_front_btn.clicked.connect(lambda: self._move_layer("up"))
+        elems_head.addWidget(self.layout_front_btn)
+        self.layout_back_btn = button("▼ Trás", tip="Uma camada para trás (com Shift: atrás de todos)")
+        self.layout_back_btn.clicked.connect(lambda: self._move_layer("down"))
+        elems_head.addWidget(self.layout_back_btn)
         self.layout_duplicate_btn = button("Duplicar")
         self.layout_duplicate_btn.clicked.connect(self._duplicate_layout_widget)
         elems_head.addWidget(self.layout_duplicate_btn)
@@ -602,6 +611,7 @@ class Round5Page(QWidget):
         self.layout_list.currentRowChanged.connect(self._layout_row_changed)
         self.layout_list.itemChanged.connect(self._layout_list_item_changed)
         ll.addWidget(self.layout_list)
+        ll.addWidget(label("Camadas: o primeiro da lista fica por cima dos outros no quadro.", "muted"))
         self.layout_overlay_check = QCheckBox("Elementos por cima da mídia que estiver tocando")
         self.layout_overlay_check.setChecked(self.show_overlay.isChecked())
         self.layout_overlay_check.toggled.connect(self.show_overlay.setChecked)
@@ -612,30 +622,65 @@ class Round5Page(QWidget):
         # ---------- painel lateral
         self.layout_side = QWidget()
         self.layout_side.setObjectName("clear")
-        self.layout_side.setMaximumWidth(440)
+        self.layout_side.setFixedWidth(430)
         side = QVBoxLayout(self.layout_side)
         side.setContentsMargins(0, 0, 0, 0)
         side.setSpacing(12)
 
-        bg, bl = section("Plano de fundo")
+        bg, bl = section("Plano de fundo", "Imagens, GIFs e vídeos da Biblioteca. Com mais de um, eles se revezam "
+                                           "no WC, cada um pelo tempo escolhido.")
+        crow = QHBoxLayout()
+        crow.addWidget(label("Cor da tela", "field"))
+        self.bg_color_btn = button("Alterar")
+        self.bg_color_btn.setMinimumWidth(110)
+        self.bg_color_btn.setToolTip("Cor de fundo da tela (aparece onde não há mídia)")
+        self.bg_color_btn.clicked.connect(self._choose_bg_color)
+        crow.addWidget(self.bg_color_btn)
+        crow.addStretch()
+        bl.addLayout(crow)
+        self.bg_list = QListWidget()
+        self.bg_list.setObjectName("r5Themes")
+        self.bg_list.setViewMode(QListView.IconMode)
+        self.bg_list.setFlow(QListView.LeftToRight)
+        self.bg_list.setWrapping(False)
+        self.bg_list.setMovement(QListView.Static)
+        self.bg_list.setIconSize(QSize(64, 64))
+        self.bg_list.setGridSize(QSize(84, 98))
+        self.bg_list.setFixedHeight(116)
+        self.bg_list.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        self.bg_list.setAccessibleName("Fundos do perfil, em rotação")
+        self.bg_list.currentRowChanged.connect(self._bg_row_changed)
+        bl.addWidget(self.bg_list)
+        self.bg_empty = label("Sem fundo: a tela fica na cor escolhida.", "muted", wrap=True)
+        bl.addWidget(self.bg_empty)
         brow = QHBoxLayout()
-        self.bg_btn = QPushButton()
-        self.bg_btn.setObjectName("r5BgThumb")
-        self.bg_btn.setFixedSize(92, 92)
-        self.bg_btn.setIconSize(QSize(84, 84))
-        self.bg_btn.setCursor(Qt.PointingHandCursor)
-        self.bg_btn.setToolTip("Escolher o fundo na Biblioteca")
-        self.bg_btn.clicked.connect(self._choose_background)
-        brow.addWidget(self.bg_btn)
-        bcol = QVBoxLayout()
-        self.bg_name = label("Sem fundo", "small", wrap=True)
-        bcol.addWidget(self.bg_name)
-        bclear = button("Remover fundo", "quiet")
-        bclear.clicked.connect(lambda: self._set_editor_background(""))
-        bcol.addWidget(bclear, 0, Qt.AlignLeft)
-        bcol.addStretch()
-        brow.addLayout(bcol, 1)
+        brow.setSpacing(6)
+        self.bg_add_btn = button("Adicionar…", "primary")
+        self.bg_add_btn.clicked.connect(self._add_backgrounds)
+        brow.addWidget(self.bg_add_btn)
+        self.bg_remove_btn = button("Remover", "quiet")
+        self.bg_remove_btn.clicked.connect(self._remove_background)
+        brow.addWidget(self.bg_remove_btn)
+        self.bg_left_btn = button("◀", "square", tip="Antes na rotação")
+        self.bg_left_btn.clicked.connect(lambda: self._move_background(-1))
+        brow.addWidget(self.bg_left_btn)
+        self.bg_right_btn = button("▶", "square", tip="Depois na rotação")
+        self.bg_right_btn.clicked.connect(lambda: self._move_background(1))
+        brow.addWidget(self.bg_right_btn)
+        brow.addStretch()
         bl.addLayout(brow)
+        drow = QHBoxLayout()
+        drow.addWidget(label("Tempo na tela", "field"))
+        self.bg_duration = QSpinBox()
+        lo, hi = model.ITEM_DURATION_RANGE
+        self.bg_duration.setRange(int(lo), int(hi))
+        self.bg_duration.setValue(int(model.DEFAULT_ITEM_DURATION))
+        self.bg_duration.setSuffix(" s")
+        self.bg_duration.setAccessibleName("Segundos do fundo selecionado na tela")
+        self.bg_duration.valueChanged.connect(self._bg_duration_changed)
+        drow.addWidget(self.bg_duration)
+        drow.addStretch()
+        bl.addLayout(drow)
         game_row = QHBoxLayout()
         game_row.addWidget(label("Mostrar só no jogo", "field"))
         self.theme_game = QComboBox()
@@ -680,6 +725,8 @@ class Round5Page(QWidget):
         self._prop_rows: dict[str, tuple[QWidget, QWidget]] = {}
 
         self.layout_source = QComboBox()
+        self.layout_source.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.layout_source.setMinimumContentsLength(10)
         self.layout_source.setAccessibleName("Fonte de dados")
         for group, kinds in model.catalog():
             for kind in kinds:
@@ -810,7 +857,15 @@ class Round5Page(QWidget):
         outer.addWidget(self.layout_hint)
 
         self._updating_props = False
-        self._editor_bg = str(self._round5_config().get("editor_background") or "")
+        cfg = self._round5_config()
+        self._editor_bgs = model.normalize_backgrounds(
+            cfg.get("editor_backgrounds") or ([cfg["editor_background"]] if cfg.get("editor_background") else []))
+        self.canvas.bg_color = str(cfg.get("editor_bg_color") or model.DEFAULT_BG_COLOR)
+        self._rot_items: list = []
+        self._rot_cursor = model.PlaylistCursor()
+        self._rot_timer = QTimer(self)
+        self._rot_timer.setInterval(500)
+        self._rot_timer.timeout.connect(self._rotation_tick)
         self.canvas.structureChanged.connect(self._refresh_layout_list)
         self.canvas.itemMoved.connect(self._layout_item_moved)
         self.layout_scene.selectionChanged.connect(self._layout_selection_changed)
@@ -818,6 +873,7 @@ class Round5Page(QWidget):
         self._load_layout_items()
         self._set_layout_background(QImage())
         self._load_layout_props(None)
+        self._fill_bg_list()
         self._update_theme_header()
 
     # -- pequenos construtores do painel ----------------------------------------------------
@@ -983,38 +1039,43 @@ class Round5Page(QWidget):
             return f"{name} · {detail}" if detail and detail != name else name
         return f"{names[element]} · {name}"
 
+    # A lista mostra as camadas de cima para baixo: linha 0 = elemento da frente (o último de canvas.items).
+    def _item_at(self, row: int):
+        n = len(self.canvas.items)
+        return self.canvas.items[n - 1 - row] if 0 <= row < n else None
+
+    def _row_of(self, item) -> int:
+        return len(self.canvas.items) - 1 - self.canvas.items.index(item) if item in self.canvas.items else -1
+
     def _editing_item(self):
         """Elemento em edição: o da lista (inclui os ocultos) ou, sem lista, o selecionado na cena."""
         row = self.layout_list.currentRow() if hasattr(self, "layout_list") else -1
-        if 0 <= row < len(self.canvas.items):
-            return self.canvas.items[row]
-        return self.canvas.selected()
+        item = self._item_at(row)
+        return item if item is not None else self.canvas.selected()
 
     def _refresh_layout_list(self) -> None:
         keep = self._editing_item()
         self.layout_list.blockSignals(True)
         self.layout_list.clear()
-        for item in self.canvas.items:
+        for item in reversed(self.canvas.items):
             row = QListWidgetItem(self._layout_item_title(item.spec))
             row.setFlags(row.flags() | Qt.ItemIsUserCheckable)
             row.setCheckState(Qt.Checked if item.spec.get("visible", True) else Qt.Unchecked)
             self.layout_list.addItem(row)
         selected = self.canvas.selected() or keep
-        index = self.canvas.items.index(selected) if selected in self.canvas.items else -1
-        self.layout_list.setCurrentRow(index)
+        self.layout_list.setCurrentRow(self._row_of(selected) if selected is not None else -1)
         self.layout_list.blockSignals(False)
         self._load_layout_props(self._editing_item())
 
     def _layout_row_changed(self, row: int) -> None:
-        item = self.canvas.items[row] if 0 <= row < len(self.canvas.items) else None
+        item = self._item_at(row)
         self.canvas.select(item)
         self._load_layout_props(item)
 
     def _layout_list_item_changed(self, row_item: QListWidgetItem) -> None:
-        row = self.layout_list.row(row_item)
-        if not 0 <= row < len(self.canvas.items):
+        item = self._item_at(self.layout_list.row(row_item))
+        if item is None:
             return
-        item = self.canvas.items[row]
         item.spec["visible"] = row_item.checkState() == Qt.Checked
         self.canvas.restyle(item, defer=True)
         if item is self._editing_item():
@@ -1023,7 +1084,7 @@ class Round5Page(QWidget):
     def _layout_selection_changed(self) -> None:
         selected = self.canvas.selected()
         if selected is not None:
-            index = self.canvas.items.index(selected)
+            index = self._row_of(selected)
             if self.layout_list.currentRow() != index:
                 self.layout_list.blockSignals(True)
                 self.layout_list.setCurrentRow(index)
@@ -1150,7 +1211,7 @@ class Round5Page(QWidget):
         self._retitle(item)
 
     def _retitle(self, item) -> None:
-        row = self.canvas.items.index(item)
+        row = self._row_of(item)
         if 0 <= row < self.layout_list.count():
             self.layout_list.blockSignals(True)
             self.layout_list.item(row).setText(self._layout_item_title(item.spec))
@@ -1197,8 +1258,8 @@ class Round5Page(QWidget):
         self._load_layout_props(selected)
 
     # -- mídia do elemento e plano de fundo ------------------------------------------------
-    def _pick_library_media(self, title: str, kinds: tuple = ("image", "gif")) -> str | None:
-        """Escolhe uma mídia da Biblioteca (``None`` se cancelou)."""
+    def _pick_library_media(self, title: str, kinds: tuple = ("image", "gif"), multi: bool = False):
+        """Escolhe mídia(s) da Biblioteca: o caminho (ou a lista, com ``multi``); ``None`` se cancelou."""
         from .lcd.game_media import _PickDialog
 
         paths = [p for p in self._library() if model.media_kind(p) in kinds and Path(p).is_file()]
@@ -1207,10 +1268,13 @@ class Round5Page(QWidget):
             return None
         dialog = _PickDialog(self, paths)
         dialog.setWindowTitle(title)
-        dialog.list.setSelectionMode(QAbstractItemView.SingleSelection)
+        if not multi:
+            dialog.list.setSelectionMode(QAbstractItemView.SingleSelection)
         if not dialog.exec():
             return None
         chosen = dialog.chosen()
+        if multi:
+            return chosen
         return chosen[0] if chosen else None
 
     def _choose_element_media(self) -> None:
@@ -1224,25 +1288,110 @@ class Round5Page(QWidget):
             self._load_layout_props(item)
             self._retitle(item)
 
-    def _choose_background(self) -> None:
-        path = self._pick_library_media("Plano de fundo", ("image", "gif", "video"))
-        if path is not None:
-            self._set_editor_background(path)
+    @property
+    def _editor_bg(self) -> str:
+        """Fundo mostrado no editor (o selecionado na lista ou o primeiro)."""
+        row = self.bg_list.currentRow() if hasattr(self, "bg_list") else -1
+        if 0 <= row < len(self._editor_bgs):
+            return self._editor_bgs[row]["path"]
+        return self._editor_bgs[0]["path"] if self._editor_bgs else ""
 
     @staticmethod
     def _background_image(path: str) -> QImage:
-        """Primeiro quadro de uma imagem/GIF (vídeo: o quadro fica escuro no editor até tocar)."""
+        """Primeiro quadro de uma imagem/GIF (vídeo: o quadro fica na cor de fundo no editor até tocar)."""
         if not path or not Path(path).is_file() or model.media_kind(path) == "video":
             return QImage()
         reader = QImageReader(path)
         image = reader.read()
         return image if not image.isNull() else QImage()
 
+    def _store_editor_backgrounds(self) -> None:
+        cfg = self._round5_config()
+        cfg["editor_backgrounds"] = [dict(b) for b in self._editor_bgs]
+        cfg.pop("editor_background", None)
+        self.win.manager.save()
+
+    def _set_editor_backgrounds(self, backgrounds: list[dict], keep_row: int = 0) -> None:
+        self._editor_bgs = [dict(b) for b in backgrounds]
+        self._store_editor_backgrounds()
+        self._fill_bg_list(keep_row)
+
     def _set_editor_background(self, path: str) -> None:
-        self._editor_bg = str(path or "")
-        self._round5_config()["editor_background"] = self._editor_bg
+        self._set_editor_backgrounds(model.normalize_backgrounds([path] if path else []))
+
+    def _bg_caption(self, bg: dict) -> str:
+        return f"{display_name(bg['path'])[:10]}\n{int(bg['duration'])} s"
+
+    def _fill_bg_list(self, keep_row: int = 0) -> None:
+        self.bg_list.blockSignals(True)
+        self.bg_list.clear()
+        for bg in self._editor_bgs:
+            item = QListWidgetItem(self._bg_caption(bg))
+            image = self._background_image(bg["path"])
+            if not image.isNull():
+                item.setIcon(QIcon(QPixmap.fromImage(
+                    image.scaled(64, 64, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation))))
+            else:
+                item.setIcon(QIcon(self._plus_tile("▶")))
+            item.setToolTip(bg["path"])
+            self.bg_list.addItem(item)
+        if self._editor_bgs:
+            self.bg_list.setCurrentRow(max(0, min(keep_row, len(self._editor_bgs) - 1)))
+        self.bg_list.blockSignals(False)
+        has = bool(self._editor_bgs)
+        self.bg_list.setVisible(has)
+        self.bg_empty.setVisible(not has)
+        for b in (self.bg_remove_btn, self.bg_left_btn, self.bg_right_btn, self.bg_duration):
+            b.setEnabled(has)
+        self._bg_row_changed(self.bg_list.currentRow())
+
+    def _bg_row_changed(self, row: int) -> None:
+        if 0 <= row < len(self._editor_bgs):
+            self.bg_duration.blockSignals(True)
+            self.bg_duration.setValue(int(self._editor_bgs[row]["duration"]))
+            self.bg_duration.blockSignals(False)
+        self._show_editor_background()
+
+    def _add_backgrounds(self) -> None:
+        paths = self._pick_library_media("Fundos do perfil", ("image", "gif", "video"), multi=True)
+        if not paths:
+            return
+        dur = float(self.bg_duration.value() or model.DEFAULT_ITEM_DURATION)
+        added = model.normalize_backgrounds([{"path": p, "duration": dur} for p in paths])
+        self._set_editor_backgrounds(self._editor_bgs + added, len(self._editor_bgs))
+
+    def _remove_background(self) -> None:
+        row = self.bg_list.currentRow()
+        if 0 <= row < len(self._editor_bgs):
+            self._set_editor_backgrounds(self._editor_bgs[:row] + self._editor_bgs[row + 1:], row)
+
+    def _move_background(self, step: int) -> None:
+        row = self.bg_list.currentRow()
+        new = row + step
+        if 0 <= row < len(self._editor_bgs) and 0 <= new < len(self._editor_bgs):
+            bgs = list(self._editor_bgs)
+            bgs[row], bgs[new] = bgs[new], bgs[row]
+            self._set_editor_backgrounds(bgs, new)
+
+    def _bg_duration_changed(self, value: int) -> None:
+        row = self.bg_list.currentRow()
+        if 0 <= row < len(self._editor_bgs):
+            self._editor_bgs[row]["duration"] = float(value)
+            self._store_editor_backgrounds()
+            self.bg_list.item(row).setText(self._bg_caption(self._editor_bgs[row]))
+
+    def _choose_bg_color(self) -> None:
+        color = QColorDialog.getColor(QColor(self.canvas.bg_color), self, "Cor da tela")
+        if color.isValid():
+            self._set_bg_color(color.name())
+
+    def _set_bg_color(self, color: str) -> None:
+        self.canvas.bg_color = color
+        self._round5_config()["editor_bg_color"] = color
         self.win.manager.save()
         self._show_editor_background()
+        if self._sending and self._layout_only:
+            self._render_and_send_layout()
 
     def _show_editor_background(self) -> None:
         path = self._editor_bg
@@ -1250,11 +1399,66 @@ class Round5Page(QWidget):
         if image.isNull() and path and str(self._selected_path or "") == path:
             image = self._media_background
         self._set_layout_background(image)
-        icon = QPixmap.fromImage(image.scaled(84, 84, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)) \
-            if not image.isNull() else QPixmap()
-        self.bg_btn.setIcon(QIcon(icon))
-        self.bg_btn.setText("" if not icon.isNull() else ("🎞" if path else "+"))
-        self.bg_name.setText(display_name(path) if path else "Sem fundo: cor escura")
+        self._swatch(self.bg_color_btn, self.canvas.bg_color)
+
+    # -- camadas ---------------------------------------------------------------------------
+    def _move_layer(self, where: str) -> None:
+        from PySide6.QtWidgets import QApplication
+
+        item = self._editing_item()
+        if item is None:
+            return
+        if QApplication.keyboardModifiers() & Qt.ShiftModifier:
+            where = {"up": "front", "down": "back"}[where]
+        self.canvas.move_layer(item, where)
+        self.canvas.select(item)
+        self._layout_selection_changed()
+
+    # -- rotação dos fundos do perfil no WC -----------------------------------------------
+    def _play_backgrounds(self, backgrounds: list[dict]) -> None:
+        """Mostra o quadro no WC: os fundos se revezam (cada um pelo seu tempo) com os elementos por cima."""
+        self._stop_rotation()
+        library = set(self._library())
+        items = [model.PlaylistItem(b["path"], b["duration"]) for b in backgrounds
+                 if b["path"] in library and Path(b["path"]).is_file()]
+        if not items or not self.win.round5.status().detected:
+            self._send_layout_only()
+            return
+        self.show_overlay.setChecked(True)
+        self._rot_items = items
+        self._rot_cursor = model.PlaylistCursor()
+        self._rotation_tick()
+        if len(items) > 1:
+            self._rot_timer.start()
+
+    def _rotation_tick(self, now: float | None = None) -> None:
+        if not self._rot_items:
+            self._rot_timer.stop()
+            return
+        item = self._rot_cursor.update("perfil", self._rot_items, now)
+        if item is None:
+            return
+        row = self._library_row(item.path)
+        if row < 0:
+            return
+        self.media_list.blockSignals(True)
+        self.media_list.setCurrentRow(row)
+        self.media_list.blockSignals(False)
+        self._media_selected(row)
+        self._send_selected()
+
+    def _stop_rotation(self) -> None:
+        self._rot_items = []
+        self._rot_timer.stop()
+
+    def _user_media_selected(self, row: int) -> None:
+        """Clique na Biblioteca: o usuário assume (a rotação do perfil para)."""
+        self._stop_rotation()
+        self._media_selected(row)
+
+    def _user_stop(self) -> None:
+        self._stop_rotation()
+        self._stop()
 
     # -- perfis (temas) ---------------------------------------------------------------------
     def active_theme_id(self) -> str:
@@ -1291,8 +1495,8 @@ class Round5Page(QWidget):
                 return None
         self.canvas.persist()
         theme = model.save_theme(cfg, name or (current["name"] if current else "Perfil"), self.canvas.specs(),
-                                 self._editor_bg, str(self.theme_game.currentData() or ""),
-                                 current["id"] if current else "")
+                                 self._editor_bgs, str(self.theme_game.currentData() or ""),
+                                 current["id"] if current else "", self.canvas.bg_color)
         cfg["active_theme"] = theme["id"]
         self._write_theme_thumb(theme)
         self.win.manager.save()
@@ -1311,6 +1515,7 @@ class Round5Page(QWidget):
 
     def _write_theme_thumb(self, theme: dict) -> None:
         image = self.canvas.render(self._background_image(theme["background"]))
+        self._show_editor_background()   # o render troca o fundo do quadro; volta ao do editor
         image.scaled(160, 160, Qt.KeepAspectRatio, Qt.SmoothTransformation).save(
             str(self._theme_thumb_path(theme["id"])), "PNG")
 
@@ -1323,21 +1528,12 @@ class Round5Page(QWidget):
         cfg["active_theme"] = theme["id"]
         self._layout_config()["items"] = [dict(i) for i in theme["items"]]
         self._load_layout_items()
-        self._editor_bg = theme["background"]
-        cfg["editor_background"] = self._editor_bg
+        self.canvas.bg_color = theme["bg_color"]
+        cfg["editor_bg_color"] = theme["bg_color"]
+        self._set_editor_backgrounds(theme["backgrounds"])
         self._update_theme_header()
         if send and self.win.round5.status().detected:
-            path = theme["background"]
-            row = self._library_row(path) if path else -1
-            if row >= 0 and Path(path).is_file():
-                self.show_overlay.setChecked(True)
-                self.media_list.blockSignals(True)
-                self.media_list.setCurrentRow(row)
-                self.media_list.blockSignals(False)
-                self._media_selected(row)
-                self._send_selected()
-            else:
-                self._send_layout_only()
+            self._play_backgrounds(theme["backgrounds"])
         self.win.manager.save()
         self._refresh_themes()
         return True
@@ -1351,17 +1547,7 @@ class Round5Page(QWidget):
     def _send_editor(self) -> None:
         """Mostra o quadro do editor no WC: com fundo da Biblioteca, toca a mídia com os elementos por cima."""
         self.canvas.persist()
-        path = self._editor_bg
-        row = self._library_row(path) if path else -1
-        if row >= 0 and Path(path).is_file() and self.win.round5.status().detected:
-            self.show_overlay.setChecked(True)
-            self.media_list.blockSignals(True)
-            self.media_list.setCurrentRow(row)
-            self.media_list.blockSignals(False)
-            self._media_selected(row)
-            self._send_selected()
-        else:
-            self._send_layout_only()
+        self._play_backgrounds(self._editor_bgs)
 
     # -- galeria de perfis --------------------------------------------------------------------
     def _build_themes_tab(self) -> None:
@@ -1461,6 +1647,7 @@ class Round5Page(QWidget):
             self._round5_config()["active_theme"] = ""
             self._layout_config()["items"] = []
             self._load_layout_items()
+            self._set_bg_color(model.DEFAULT_BG_COLOR)
             self._set_editor_background("")
             self._update_theme_header()
             self.tabs.setCurrentWidget(self.layout_tab)

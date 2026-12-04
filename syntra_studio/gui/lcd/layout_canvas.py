@@ -28,7 +28,8 @@ from ...round5_model import DEFAULT_FONT, FONT_SIZE_RANGE, format_widget, new_el
 BACKGROUND = "#101318"
 OUTSIDE = "#05080D"      # em volta do quadro do LCD no editor (o quadro fica destacado)
 SELECTION_COLOR = "#00D4FF"
-MIN_VISIBLE_PX = 12   # quanto de cada widget precisa ficar dentro do painel ao arrastar
+MIN_VISIBLE_PX = 12
+TEXT_HANDLE_R = 4.5   # quanto de cada widget precisa ficar dentro do painel ao arrastar
 
 
 class DraggableLayoutTextItem(QGraphicsTextItem):
@@ -42,6 +43,9 @@ class DraggableLayoutTextItem(QGraphicsTextItem):
         super().__init__()
         self.spec = spec
         self.on_moved = on_moved
+        self._handle = -1
+        self._start = None
+        self.setAcceptHoverEvents(True)
         self.setFlag(QGraphicsItem.ItemIsMovable, True)
         self.setFlag(QGraphicsItem.ItemIsSelectable, True)
         self.setFlag(QGraphicsItem.ItemSendsGeometryChanges, True)
@@ -72,6 +76,67 @@ class DraggableLayoutTextItem(QGraphicsTextItem):
             painter.setPen(pen)
             painter.setBrush(Qt.NoBrush)
             painter.drawRect(self.boundingRect())
+            painter.setPen(QPen(QColor(SELECTION_COLOR), 1.5))
+            painter.setBrush(QColor("#FFFFFF"))
+            for p in self._corners():
+                painter.drawEllipse(p, TEXT_HANDLE_R, TEXT_HANDLE_R)
+
+    # -- tamanho pelo mouse: arrastar um canto aumenta/diminui a fonte -------------------
+    def _corners(self) -> list[QPointF]:
+        r = self.boundingRect()
+        return [r.topLeft(), r.topRight(), r.bottomLeft(), r.bottomRight()]
+
+    def _corner_at(self, pos: QPointF) -> int:
+        if not self.isSelected():
+            return -1
+        return next((i for i, p in enumerate(self._corners())
+                     if (p - pos).manhattanLength() <= TEXT_HANDLE_R * 2.4), -1)
+
+    def hoverMoveEvent(self, ev) -> None:  # noqa: N802
+        i = self._corner_at(ev.pos())
+        self.setCursor((Qt.SizeFDiagCursor, Qt.SizeBDiagCursor, Qt.SizeBDiagCursor, Qt.SizeFDiagCursor)[i]
+                       if i >= 0 else Qt.SizeAllCursor)
+        super().hoverMoveEvent(ev)
+
+    def mousePressEvent(self, ev) -> None:  # noqa: N802
+        self._handle = self._corner_at(ev.pos())
+        if self._handle >= 0 and ev.button() == Qt.LeftButton:
+            self._start = (int(self.spec.get("font_size", 22)), self.boundingRect().width(), ev.scenePos(),
+                           QPointF(self.pos()))
+            ev.accept()
+            return
+        super().mousePressEvent(ev)
+
+    def mouseMoveEvent(self, ev) -> None:  # noqa: N802
+        if self._handle < 0 or self._start is None:
+            return super().mouseMoveEvent(ev)
+        size0, width0, press, pos0 = self._start
+        d = QTransform().rotate(-self.rotation()).map(ev.scenePos() - press)
+        dx = d.x() if self._handle in (1, 3) else -d.x()
+        scale = max(0.1, (width0 + dx) / max(1.0, width0))
+        size = max(FONT_SIZE_RANGE[0], min(FONT_SIZE_RANGE[1], round(size0 * scale)))
+        if size != self.spec.get("font_size"):
+            old = self.boundingRect()
+            self.spec["font_size"] = size
+            self.apply_style()
+            new = self.boundingRect()
+            # o canto oposto fica no lugar
+            ox = old.width() - new.width() if self._handle in (0, 2) else 0.0
+            oy = old.height() - new.height() if self._handle in (0, 1) else 0.0
+            self.setPos(self.pos() + QPointF(ox, oy))
+            if self.on_moved:
+                self.on_moved(self)
+        ev.accept()
+
+    def mouseReleaseEvent(self, ev) -> None:  # noqa: N802
+        if self._handle >= 0:
+            self._handle = -1
+            self._start = None
+            if self.on_moved:
+                self.on_moved(self)
+            ev.accept()
+            return
+        super().mouseReleaseEvent(ev)
 
     def itemChange(self, change, value):
         if change == QGraphicsItem.ItemPositionChange and self.scene() is not None:
@@ -435,7 +500,8 @@ class LayoutCanvas(QObject):
         self._on_changed = on_changed
         self._last_values_at = 0.0
         self._view_rotation = 0
-        self.items: list[DraggableLayoutTextItem] = []
+        self.bg_color = BACKGROUND   # cor da tela sem mídia (escolhida no perfil)
+        self.items: list = []
 
         self.scene = QGraphicsScene(self)
         self.scene.setBackgroundBrush(QColor(OUTSIDE))
@@ -475,6 +541,7 @@ class LayoutCanvas(QObject):
             if spec is not None:
                 self._add_item(spec)
         self.scene.blockSignals(False)
+        self._restack()
         self.update_values(force=True)
         self.fit()
         self.structureChanged.emit()
@@ -487,7 +554,24 @@ class LayoutCanvas(QObject):
         item.setPos(float(spec.get("x", 18)), float(spec.get("y", 18)))
         self.scene.addItem(item)
         self.items.append(item)
+        item.setZValue(len(self.items))
         return item
+
+    def _restack(self) -> None:
+        for z, item in enumerate(self.items, start=1):
+            item.setZValue(z)
+
+    def move_layer(self, item, where: str) -> None:
+        """``where``: "up" (uma camada para frente), "down", "front" (por cima de todos) ou "back"."""
+        if item not in self.items:
+            return
+        i = self.items.index(item)
+        self.items.pop(i)
+        target = {"up": i + 1, "down": i - 1, "front": len(self.items), "back": 0}[where]
+        self.items.insert(max(0, min(len(self.items), target)), item)
+        self._restack()
+        self.persist()
+        self.structureChanged.emit()
 
     def add(self, widget_type: str) -> DraggableLayoutTextItem:
         item = self._add_item(new_widget(widget_type, len(self.items)))
@@ -599,7 +683,7 @@ class LayoutCanvas(QObject):
             self.fit()
         if image.isNull():
             background = QImage(width, height, QImage.Format.Format_RGB32)
-            background.fill(QColor(BACKGROUND))
+            background.fill(QColor(self.bg_color))
         elif image.size().width() != width or image.size().height() != height:
             background = image.scaled(width, height, Qt.IgnoreAspectRatio, Qt.FastTransformation)
         else:
@@ -626,7 +710,7 @@ class LayoutCanvas(QObject):
         self.set_background(background)
         self.update_values()
         output = QImage(width, height, QImage.Format.Format_ARGB32)
-        output.fill(QColor(BACKGROUND))
+        output.fill(QColor(self.bg_color))
         painter = QPainter(output)
         DraggableLayoutTextItem.exporting = True
         try:

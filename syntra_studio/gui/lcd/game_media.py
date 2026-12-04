@@ -27,7 +27,7 @@ from ..widgets import ToggleSwitch, button, label
 if TYPE_CHECKING:
     from ..round5_page import Round5Page
 
-__all__ = ["GameMediaController", "GameMediaEditor", "GameMediaState", "friendly_name"]
+__all__ = ["GameMediaController", "GameMediaEditor", "GameMediaState", "ProfilePickDialog", "friendly_name"]
 
 TICK_MS = 500
 _PREFIX = re.compile(r"^[0-9a-f]{10}_")
@@ -134,7 +134,10 @@ class GameMediaController:
             "selected": str(page._selected_path) if page._selected_path else "",
             "sending": bool(page._sending), "paused": bool(page._paused),
             "layout_only": bool(page._layout_only), "last_media": str(cfg.get("last_media") or ""),
-            "theme": str(cfg.get("active_theme") or ""), "editor_background": str(cfg.get("editor_background") or ""),
+            "theme": str(cfg.get("active_theme") or ""),
+            "backgrounds": [dict(b) for b in getattr(page, "_editor_bgs", [])],
+            "bg_color": str(cfg.get("editor_bg_color") or ""),
+            "rotating": bool(getattr(page, "_rot_items", None)),
             "items": [dict(i) for i in layout.get("items") or []],
         }
 
@@ -159,13 +162,23 @@ class GameMediaController:
             self.page.win.manager.save()
             return  # o usuário assumiu a reprodução durante o jogo: não mexe no que ele escolheu
         page = self.page
+        if hasattr(page, "_stop_rotation"):
+            page._stop_rotation()
         page._stop()
+        prev_theme = model.get_theme(cfg, saved.get("theme", "")) if saved.get("theme") else None
+        if prev_theme is not None and saved.get("rotating") and detected:
+            page.apply_theme(prev_theme["id"], send=True)   # o perfil de antes volta a tocar com a rotação dele
+            cfg["last_media"] = saved.get("last_media", "")
+            page.win.manager.save()
+            return
         if "items" in saved:   # devolve o quadro e o perfil de antes do jogo
             cfg["active_theme"] = saved.get("theme", "")
-            cfg["editor_background"] = saved.get("editor_background", "")
             page._layout_config()["items"] = saved["items"]
             page._load_layout_items()
-            page._editor_bg = cfg["editor_background"]
+            if saved.get("bg_color"):
+                page.canvas.bg_color = cfg["editor_bg_color"] = saved["bg_color"]
+            if hasattr(page, "_set_editor_backgrounds"):
+                page._set_editor_backgrounds(saved.get("backgrounds", []))
             if hasattr(page, "_update_theme_header"):
                 page._update_theme_header()
         previous = saved.get("selected") or ""
@@ -227,6 +240,59 @@ class GameMediaController:
         if str(page._selected_path or "") != self.current_path:
             return True
         return not page._sending and not page._paused
+
+
+# ============================================================ perfil do WC para um jogo
+class ProfilePickDialog(QDialog):
+    """Escolhe qual perfil do editor do WC aparece enquanto um jogo está aberto (ou nenhum)."""
+
+    def __init__(self, parent: QWidget, page, game_id: str, game_name: str) -> None:
+        from PySide6.QtCore import QSize
+        from PySide6.QtGui import QIcon, QPixmap
+        from PySide6.QtWidgets import QListView
+
+        super().__init__(parent)
+        self.setWindowTitle(f"Perfil do WC para {game_name}")
+        self.setMinimumSize(620, 420)
+        cfg = page._round5_config()
+        lay = QVBoxLayout(self)
+        lay.addWidget(label(f"Escolha o perfil que o WC mostra enquanto {game_name} estiver aberto. "
+                            "Os perfis são criados na aba Editor do ROUND5.", "muted", wrap=True))
+        self.list = QListWidget()
+        self.list.setViewMode(QListView.IconMode)
+        self.list.setResizeMode(QListView.Adjust)
+        self.list.setMovement(QListView.Static)
+        self.list.setIconSize(QSize(120, 120))
+        self.list.setGridSize(QSize(146, 172))
+        self.list.setWordWrap(True)
+        none = QListWidgetItem("Nenhum")
+        none.setData(Qt.UserRole, "")
+        none.setIcon(QIcon(page._plus_tile("∅")))
+        self.list.addItem(none)
+        current = model.theme_for_game(cfg, game_id)
+        self.list.setCurrentItem(none)
+        for theme in model.themes(cfg):
+            item = QListWidgetItem(theme["name"])
+            item.setData(Qt.UserRole, theme["id"])
+            thumb = page._theme_thumb_path(theme["id"])
+            item.setIcon(QIcon(QPixmap(str(thumb)) if thumb.is_file() else page._plus_tile("")))
+            self.list.addItem(item)
+            if current is not None and theme["id"] == current["id"]:
+                self.list.setCurrentItem(item)
+        self.list.itemDoubleClicked.connect(lambda *_: self.accept())
+        lay.addWidget(self.list, 1)
+        if not model.themes(cfg):
+            lay.addWidget(label("Nenhum perfil criado ainda.", "small"))
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.button(QDialogButtonBox.Ok).setText("Usar este perfil")
+        buttons.button(QDialogButtonBox.Cancel).setText("Cancelar")
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        lay.addWidget(buttons)
+
+    def chosen(self) -> str:
+        item = self.list.currentItem()
+        return str(item.data(Qt.UserRole) or "") if item is not None else ""
 
 
 # ======================================================================= editor

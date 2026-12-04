@@ -296,3 +296,45 @@ def test_shape_elements_draw_their_value_resize_with_handles_and_persist(qapp):
     for _ in range(3):
         canvas.update_values(force=True)
     assert len(chart.history) >= 3
+
+
+def test_layers_order_background_color_and_text_resize_with_the_mouse(qapp):
+    from PySide6.QtCore import QPointF
+    from PySide6.QtGui import QColor, QImage
+
+    saved = []
+    canvas = _canvas(qapp, (100, 100), {}, saved)
+    block = canvas.add_element("block")
+    block.spec.update(color="#00FF00", opacity=1.0, w=100, h=100)
+    block.setPos(0, 0)
+    canvas.restyle(block)
+    red = canvas.add_element("block")
+    red.spec.update(color="#FF0000", opacity=1.0, w=100, h=100)
+    red.setPos(0, 0)
+    canvas.restyle(red)
+    canvas.scene.clearSelection()
+    assert QColor(canvas.render(QImage()).pixel(50, 50)).red() > 200        # o último fica por cima
+    canvas.move_layer(red, "back")
+    assert canvas.items[0] is red and red.zValue() < block.zValue()
+    assert QColor(canvas.render(QImage()).pixel(50, 50)).green() > 200
+    assert [s["id"] for s in saved[-1]] == [red.spec["id"], block.spec["id"]]
+
+    canvas.remove([red, block])
+    canvas.bg_color = "#0000FF"
+    assert QColor(canvas.render(QImage()).pixel(5, 5)).blue() > 200          # cor da tela sem mídia
+
+    text = canvas.add_element("text")
+    text.setPos(10, 10)
+    size0, width0 = text.spec["font_size"], text.boundingRect().width()
+    text._handle = 3
+    text._start = (size0, width0, QPointF(0, 0), QPointF(text.pos()))
+
+    class Ev:
+        def scenePos(self):
+            return QPointF(width0, 0)   # arrasta o canto direito o dobro da largura
+
+        def accept(self):
+            pass
+
+    text.mouseMoveEvent(Ev())
+    assert text.spec["font_size"] >= size0 * 1.8

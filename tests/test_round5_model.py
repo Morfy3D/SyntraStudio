@@ -235,3 +235,14 @@ def test_wc_profiles_save_rename_duplicate_delete_and_one_profile_per_game():
     model.delete_theme(cfg, b["id"])
     assert cfg["active_theme"] == "" and model.theme_for_game(cfg, "cs2") is None
     assert model.normalize_config(cfg) is True and cfg["themes"]
+
+
+def test_profiles_from_0_9_0_get_a_background_list_and_a_screen_color():
+    from syntra_studio import round5_model as model
+
+    cfg = {"themes": [{"id": "a", "name": "Velho", "background": "x.png", "game": "cs2"}]}
+    t = model.themes(cfg)[0]
+    assert t["backgrounds"] == [{"path": "x.png", "duration": model.DEFAULT_ITEM_DURATION}]
+    assert t["bg_color"] == model.DEFAULT_BG_COLOR
+    model.set_theme_game(cfg, "", "cs2")
+    assert model.theme_for_game(cfg, "cs2") is None

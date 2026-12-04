@@ -326,8 +326,8 @@ class GameDetail(QWidget):
         self.lcd_status = label("", "small", wrap=True)
         ml.addWidget(self.lcd_status)
         lrow = QHBoxLayout()
-        self.lcd_btn = button("Abrir perfis do WC")
-        self.lcd_btn.clicked.connect(self._open_wc_profiles)
+        self.lcd_btn = button("Escolher perfil do WC…")
+        self.lcd_btn.clicked.connect(self._pick_wc_profile)
         lrow.addWidget(self.lcd_btn)
         lrow.addStretch()
         ml.addLayout(lrow)
@@ -425,10 +425,24 @@ class GameDetail(QWidget):
         self.win._save_timer.start()
         self._sync_picker()
 
-    def _open_wc_profiles(self) -> None:
+    def _pick_wc_profile(self) -> None:
+        from .. import round5_model
+        from .lcd.game_media import ProfilePickDialog
+
         page = self.win.round5_page
-        page.tabs.setCurrentWidget(page.themes_tab)
-        self.win.go("round5")
+        dialog = ProfilePickDialog(self, page, self.info.id, self.info.name)
+        self.win.theme_widget(dialog)
+        if not dialog.exec():
+            return
+        cfg = page._round5_config()
+        round5_model.set_theme_game(cfg, dialog.chosen(), self.info.id)
+        self.win._save_timer.start()
+        page._refresh_themes()
+        page._update_theme_header()
+        theme = round5_model.theme_for_game(cfg, self.info.id)
+        self.win.toast(f"{self.info.name}: perfil do WC \"{theme['name']}\"" if theme else
+                       f"{self.info.name}: sem perfil do WC")
+        self.refresh()
 
     # -- capa -----------------------------------------------------------------
     def _cover(self) -> None:
@@ -457,8 +471,7 @@ class GameDetail(QWidget):
             cfg = self.win.manager.config.round5 or {}
             theme = round5_model.theme_for_game(cfg, self.info.id)
             if theme is None:
-                text = "Nenhum perfil do WC ligado a este jogo. No editor do WC, escolha este jogo em \"Mostrar só " \
-                       "no jogo\" e salve o perfil."
+                text = "Nenhum perfil do WC ligado a este jogo."
             else:
                 text = f"Perfil do WC: {theme['name']}."
                 if not cfg.get("game_media_enabled", False):

@@ -520,14 +520,47 @@ def _normalize_themes(raw) -> list[dict]:
             continue
         seen.add(tid)
         items = t.get("items") if isinstance(t.get("items"), list) else []
+        backgrounds = normalize_backgrounds(t.get("backgrounds"))
+        if not backgrounds and t.get("background"):
+            backgrounds = normalize_backgrounds([t.get("background")])   # perfis da 0.9.0: um fundo só
         themes.append({
             "id": tid,
             "name": str(t.get("name") or "Perfil").strip() or "Perfil",
-            "background": str(t.get("background") or ""),
+            "backgrounds": backgrounds,
+            "background": backgrounds[0]["path"] if backgrounds else "",
+            "bg_color": _color_text(t.get("bg_color")),
             "game": str(t.get("game") or ""),
             "items": [w for w in (normalize_widget(i) for i in items) if w is not None],
         })
     return themes
+
+
+DEFAULT_BG_COLOR = "#101318"
+
+
+def _color_text(value) -> str:
+    text = str(value or "").strip()
+    return text if len(text) in (4, 7) and text.startswith("#") else DEFAULT_BG_COLOR
+
+
+def normalize_backgrounds(raw) -> list[dict]:
+    """Fundos de um perfil, em rotação: ``[{"path", "duration"}]`` (imagem, GIF ou vídeo)."""
+    result = []
+    for item in raw if isinstance(raw, list) else []:
+        if isinstance(item, str):
+            item = {"path": item}
+        if not isinstance(item, dict):
+            continue
+        path = str(item.get("path") or "")
+        if not path or not media_kind(path):
+            continue
+        duration = _number(item.get("duration"), DEFAULT_ITEM_DURATION)
+        result.append({"path": path, "duration": max(ITEM_DURATION_RANGE[0], min(ITEM_DURATION_RANGE[1], duration))})
+    return result
+
+
+def theme_playlist(theme: dict) -> list["PlaylistItem"]:
+    return [PlaylistItem(b["path"], b["duration"]) for b in theme.get("backgrounds") or []]
 
 
 def themes(cfg: dict) -> list[dict]:
@@ -540,16 +573,19 @@ def get_theme(cfg: dict, theme_id: str) -> dict | None:
     return next((t for t in themes(cfg) if t["id"] == theme_id), None)
 
 
-def save_theme(cfg: dict, name: str, items: list[dict], background: str = "", game: str = "",
-               theme_id: str = "") -> dict:
-    """Cria (sem ``theme_id``) ou atualiza um perfil. Um jogo só pode ter um perfil: o anterior perde o jogo."""
+def save_theme(cfg: dict, name: str, items: list[dict], background="", game: str = "",
+               theme_id: str = "", bg_color: str = "") -> dict:
+    """Cria (sem ``theme_id``) ou atualiza um perfil. ``background`` é um caminho ou a lista de fundos em rotação.
+    Um jogo só pode ter um perfil: o anterior perde o jogo."""
     lst = themes(cfg)
     theme = next((t for t in lst if theme_id and t["id"] == theme_id), None)
     if theme is None:
         theme = {"id": uuid.uuid4().hex}
         lst.append(theme)
-    theme.update(name=str(name or "Perfil").strip() or "Perfil", background=str(background or ""),
-                 game=str(game or ""), items=[dict(i) for i in items])
+    backgrounds = normalize_backgrounds(background if isinstance(background, list) else
+                                        ([background] if background else []))
+    theme.update(name=str(name or "Perfil").strip() or "Perfil", backgrounds=backgrounds, background="",
+                 bg_color=_color_text(bg_color), game=str(game or ""), items=[dict(i) for i in items])
     if theme["game"]:
         for other in lst:
             if other is not theme and other.get("game") == theme["game"]:
@@ -569,7 +605,16 @@ def duplicate_theme(cfg: dict, theme_id: str) -> dict | None:
     if src is None:
         return None
     items = [{**i, "id": uuid.uuid4().hex} for i in src["items"]]
-    return save_theme(cfg, f"{src['name']} (cópia)", items, src["background"], "")
+    return save_theme(cfg, f"{src['name']} (cópia)", items, src["backgrounds"], "", bg_color=src["bg_color"])
+
+
+def set_theme_game(cfg: dict, theme_id: str, game_id: str) -> None:
+    """Liga um perfil a um jogo (``theme_id`` vazio: o jogo fica sem perfil). Um perfil por jogo."""
+    for t in themes(cfg):
+        if t["game"] == game_id:
+            t["game"] = ""
+        if theme_id and t["id"] == theme_id:
+            t["game"] = str(game_id)
 
 
 def theme_for_game(cfg: dict, game_id: str) -> dict | None:
