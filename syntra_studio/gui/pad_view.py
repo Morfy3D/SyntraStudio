@@ -145,6 +145,7 @@ class PadView(QWidget, ThemedWidget):
         self.light: QColor | None = None
         self.players: int | None = None
         self.mute: int | None = None
+        self.vib = (0.0, 0.0)  # motores (esq., dir.) vibrando agora
 
     def set_pad(self, pad, state=None, raw=None, light: QColor | None = None, players: int | None = None,
                 mute: int | None = None) -> None:
@@ -322,6 +323,26 @@ class PadView(QWidget, ThemedWidget):
         if self.pad is None or self.state is None:
             self._text(g, QRectF(0, 0, W, H), "Controle desconectado", 24, self.palette_.muted)
             return
+        vl, vr = self.vib
+        if vl or vr:  # tremida do controle inteiro + ondas na empunhadura de cada motor
+            import time as _t
+
+            t = _t.monotonic()
+            amp = 2 + 5 * max(vl, vr)
+            g.translate(math.sin(t * 97) * amp, math.cos(t * 83) * amp * .6)
+            for side, val in ((-1, vl), (1, vr)):
+                if val <= 0:
+                    continue
+                cx = 500 + side * 330
+                for i in range(3):
+                    ph = (t * 3 + i / 3) % 1
+                    col = QColor(self.palette_.accent if side < 0 else self.palette_.amber)
+                    col.setAlpha(int(220 * (1 - ph) * min(1.0, .4 + val)))
+                    g.setPen(QPen(col, 4, Qt.SolidLine, Qt.RoundCap))
+                    g.setBrush(Qt.NoBrush)
+                    rad = 40 + ph * 70
+                    start = 120 if side < 0 else -60
+                    g.drawArc(QRectF(cx - rad, 520 - rad, 2 * rad, 2 * rad), start * 16, 120 * 16)
         fam = self.pad.family
         if fam in ("ps5", "ps4") and pad_svg("dualsense") is not None:
             self._svg_pad(g, "dualsense", PS_SVG)
@@ -350,8 +371,8 @@ class PadView(QWidget, ThemedWidget):
         for side, val, label_ in (("l", s.lt, "L2" if ps else "LT"), ("r", s.rt, "R2" if ps else "RT")):
             x1, x2 = spec["trig_x"][side]
             a, bt = m(x1, spec["trig_y"]), m(x2, spec["trig_y"])
-            top = max(52.0, a.y() - 92)
-            self._trigger(g, QRectF(a.x(), top, bt.x() - a.x(), a.y() - top), val, label_, side == "l")
+            top = max(52.0, a.y() - 58)
+            self._trigger(g, QRectF(a.x(), top, bt.x() - a.x(), a.y() - top + 44), val, label_, side == "l")  # pé escondido atrás do corpo
         g.save()
         g.translate(ox, oy)
         g.scale(k, k)

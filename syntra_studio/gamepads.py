@@ -188,6 +188,7 @@ class GamepadService:
         self._mic: dict[str, bool] = {}
         self._keys_down: dict[str, set[int]] = {}
         self._spk_test_until = 0.0
+        self._vib: dict[str, tuple[float, float, float]] = {}  # (esq., dir., até) para a animação
         self._flaps: dict[str, list[float]] = {}   # quedas logo depois de criar o virtual
         self._drift_blocked: set[str] = set()      # virtual desligado nesta sessão (evita loop)
         self.audio = None  # pad_audio.PadAudio, criado quando algo usa o áudio do controle
@@ -267,6 +268,7 @@ class GamepadService:
         pad = self._pads.get(pad_id)
         if pad is None:
             return
+        self._vib[pad_id] = (large / 255, small / 255, time.monotonic() + (0.5 if large or small else 0))
         if pad.family == "xbox" and self.xinput is not None:
             self.xinput.vibrate(int(pad_id.split(":")[1]), large / 255, small / 255)
         elif pad.family == "ps5":
@@ -598,10 +600,16 @@ class GamepadService:
             if r is not None:
                 r.send()
 
+    def vibration(self, pad_id: str) -> tuple[float, float]:
+        """Quanto cada motor está vibrando agora (0-1), para a animação da página."""
+        l, r, until = self._vib.get(pad_id, (0.0, 0.0, 0.0))
+        return (l, r) if time.monotonic() < until else (0.0, 0.0)
+
     def rumble(self, pad_id: str, left: float = 0.8, right: float = 0.8, seconds: float = 0.6) -> bool:
         pad = self._pads.get(pad_id)
         if pad is None:
             return False
+        self._vib[pad_id] = (left, right, time.monotonic() + seconds)
         if pad.family == "xbox":
             slot = int(pad_id.split(":")[1])
             self.xinput.vibrate(slot, left, right)

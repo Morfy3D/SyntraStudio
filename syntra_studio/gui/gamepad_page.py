@@ -111,7 +111,8 @@ class GamepadPage(QWidget):
         if pad is not None and pad.has_rumble:
             box, rl = section("Vibração")
             row = QHBoxLayout()
-            for text, lv, rv in (("Testar fraca", .35, .35), ("Testar forte", 1.0, 1.0)):
+            for text, lv, rv in (("Motor esquerdo (forte)", 1.0, 0.0), ("Motor direito (fraco)", 0.0, 1.0),
+                                 ("Os dois, fraco", .35, .35), ("Os dois, forte", 1.0, 1.0)):
                 b = button(text)
                 b.clicked.connect(lambda _=False, a=lv, c=rv: self.win.gamepads.rumble(self.pad_id, a, c, 0.7))
                 row.addWidget(b)
@@ -579,6 +580,10 @@ class GamepadPage(QWidget):
                     self.mic_tog.blockSignals(True)
                     self.mic_tog.setChecked(m)
                     self.mic_tog.blockSignals(False)
+        vib = self.win.gamepads.vibration(self.pad_id)
+        if vib != (0.0, 0.0) or self.view.vib != (0.0, 0.0):
+            self.view.vib = vib
+            self.view.update()
         if pad.updated != self._seen:
             self._seen = pad.updated
             self._draw(pad)
