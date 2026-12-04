@@ -61,6 +61,9 @@ class PadState:
     lt: float = 0.0
     rt: float = 0.0
     touch: tuple[float, float] | None = None  # 0-1 no touchpad do PlayStation
+    touch2: tuple[float, float] | None = None  # segundo dedo
+    gyro: tuple[float, float, float] | None = None   # °/s (PlayStation)
+    accel: tuple[float, float, float] | None = None  # g (PlayStation)
     battery: int | None = None                # %
     charging: bool = False
     # controles genéricos (DirectInput): botões numerados de 1 em diante e eixos crus
@@ -91,6 +94,35 @@ def _ps_buttons(state: PadState, b0: int, b1: int, b2: int, edge: bool = False) 
             state.buttons.add(name)
 
 
+GYRO_PER_DPS = 16.4   # unidades cruas por °/s (faixa de ±2000 °/s)
+ACCEL_PER_G = 8192.0
+
+
+def _touch(d: bytes, at: int) -> tuple[float, float] | None:
+    if d[at] & 0x80:  # bit 7 = dedo fora
+        return None
+    x = d[at + 1] | (d[at + 2] & 0x0F) << 8
+    y = d[at + 2] >> 4 | d[at + 3] << 4
+    return min(1.0, x / 1919), min(1.0, y / 1079)
+
+
+def _motion(d: bytes, at: int) -> tuple[tuple[float, float, float], tuple[float, float, float]]:
+    v = [int.from_bytes(d[at + 2 * i:at + 2 * i + 2], "little", signed=True) for i in range(6)]
+    gyro = tuple(round(x / GYRO_PER_DPS, 1) for x in v[:3])
+    accel = tuple(round(x / ACCEL_PER_G, 3) for x in v[3:])
+    return gyro, accel  # type: ignore[return-value]
+
+
+def tilt(accel: tuple[float, float, float] | None) -> tuple[float, float]:
+    """(rolagem, arfagem) em graus a partir do acelerômetro (controle parado na mesa = 0, 0)."""
+    if not accel:
+        return 0.0, 0.0
+    import math
+
+    ax, ay, az = accel
+    return round(math.degrees(math.atan2(ax, ay or 1e-6)), 1), round(math.degrees(math.atan2(az, ay or 1e-6)), 1)
+
+
 def parse_dualsense(report: bytes, edge: bool = False) -> PadState | None:
     """Relatório de entrada do DualSense: USB 0x01 (64 bytes), Bluetooth 0x31 (completo) ou 0x01 (simples)."""
     if not report:
@@ -109,10 +141,9 @@ def parse_dualsense(report: bytes, edge: bool = False) -> PadState | None:
         return None
     s = PadState(lx=_axis(d[0]), ly=_axis(d[1]), rx=_axis(d[2]), ry=_axis(d[3]), lt=d[4] / 255, rt=d[5] / 255)
     _ps_buttons(s, d[7], d[8], d[9], edge)
-    if not d[32] & 0x80:  # primeiro dedo no touchpad
-        x = d[33] | (d[34] & 0x0F) << 8
-        y = d[34] >> 4 | d[35] << 4
-        s.touch = (min(1.0, x / 1919), min(1.0, y / 1079))
+    s.touch = _touch(d, 32)
+    s.touch2 = _touch(d, 36)
+    s.gyro, s.accel = _motion(d, 15)
     status = d[52]
     s.battery = min(100, (status & 0x0F) * 10 + 5) if (status >> 4) != 2 else 100
     s.charging = (status >> 4) in (1, 2)
@@ -131,6 +162,8 @@ def parse_ds4(report: bytes) -> PadState | None:
         return None
     s = PadState(lx=_axis(d[1]), ly=_axis(d[2]), rx=_axis(d[3]), ry=_axis(d[4]), lt=d[8] / 255, rt=d[9] / 255)
     _ps_buttons(s, d[5], d[6], d[7] & 0x03)
+    s.gyro, s.accel = _motion(d, 13)
+    s.touch = _touch(d, 35) if len(d) > 38 and d[33] else None
     status = d[30]
     cable = bool(status & 0x10)
     level = status & 0x0F
@@ -218,6 +251,11 @@ class DualSenseOutput:
     left_trigger: bytes | None = None
     right_trigger: bytes | None = None
     rumble: tuple[int, int] | None = None  # (motor esquerdo/forte, direito/fraco) 0-255
+    speaker_volume: int | None = None    # 0-100 (alto-falante do controle)
+    headphone_volume: int | None = None  # 0-100 (fone no P2 do controle)
+    mic_volume: int | None = None        # 0-100
+    mic_mute: bool | None = None         # True = microfone mudo (acende o LED)
+    audio_path: str | None = None        # "headphone" (fone/estéreo) ou "speaker" (alto-falante do controle)
     release_lightbar: bool = False   # primeiro envio: apaga a animação azul de quando liga
 
 
@@ -233,9 +271,28 @@ def _common(o: DualSenseOutput) -> bytearray:
     if o.left_trigger is not None:
         c[0] |= 0x08
         c[21:32] = o.left_trigger[:11]
-    if o.mute_led is not None:
+    if o.headphone_volume is not None:
+        c[0] |= 0x10
+        c[4] = round(max(0, min(100, o.headphone_volume)) * 0x7F / 100)
+    if o.speaker_volume is not None:
+        c[0] |= 0x20
+        v = max(0, min(100, o.speaker_volume))  # faixa útil do alto-falante: 0x3D-0x64
+        c[5] = 0 if v == 0 else round(0x3D + v * (0x64 - 0x3D) / 100)
+    if o.mic_volume is not None:
+        c[0] |= 0x40
+        c[6] = round(max(0, min(100, o.mic_volume)) * 0x40 / 100)
+    if o.audio_path is not None:
+        c[0] |= 0x80
+        c[7] = (0x30 if o.audio_path == "speaker" else 0x00)  # bits 4-5: saída (3 = só alto-falante)
+    if o.mic_mute is not None:
+        c[1] |= 0x02
+        c[9] = 0x10 if o.mic_mute else 0x00
+    mute_led = o.mute_led
+    if mute_led is None and o.mic_mute is not None:
+        mute_led = 1 if o.mic_mute else 0
+    if mute_led is not None:
         c[1] |= 0x01
-        c[8] = max(0, min(2, o.mute_led))
+        c[8] = max(0, min(2, mute_led))
     if o.lightbar is not None:
         c[1] |= 0x04
         c[44], c[45], c[46] = (max(0, min(255, int(v))) for v in o.lightbar)
@@ -270,6 +327,63 @@ def check_bt_crc(report: bytes, seed: int = 0xA2) -> bool:
         return False
     crc = zlib.crc32(bytes([seed]) + bytes(report[:-4])) & 0xFFFFFFFF
     return crc.to_bytes(4, "little") == bytes(report[-4:])
+
+
+# ---------------------------------------------------------------------- botões extras (DualSense Edge)
+EXTRA_BUTTONS = {"fn_l": "Fn esquerdo", "fn_r": "Fn direito", "paddle_l": "Pá traseira esquerda",
+                 "paddle_r": "Pá traseira direita"}
+PAD_TARGETS = {"south": "A / ✕", "east": "B / ○", "west": "X / □", "north": "Y / △", "l1": "LB / L1", "r1": "RB / R1",
+               "l3": "LS / L3", "r3": "RS / R3", "select": "View / Create", "start": "Menu / Options",
+               "up": "Direcional ↑", "down": "Direcional ↓", "left": "Direcional ←", "right": "Direcional →"}
+KEYS = {**{chr(c): c for c in range(ord("A"), ord("Z") + 1)}, **{str(n): 0x30 + n for n in range(10)},
+        **{f"F{n}": 0x6F + n for n in range(1, 13)}, "Espaço": 0x20, "Enter": 0x0D, "Esc": 0x1B, "Tab": 0x09,
+        "Shift": 0x10, "Ctrl": 0x11, "Alt": 0x12, "Backspace": 0x08, "↑": 0x26, "↓": 0x28, "←": 0x25, "→": 0x27}
+
+
+def remap_actions(state: PadState, remap: dict | None) -> tuple[set[str], set[int]]:
+    """Botões extras apertados -> (botões de controle a somar, teclas do teclado apertadas)."""
+    add, keys = set(), set()
+    for src, action in (remap or {}).items():
+        if src not in state.buttons or not action:
+            continue
+        kind, _, val = str(action).partition(":")
+        if kind == "pad" and val in PAD_TARGETS:
+            add.add(val)
+        elif kind == "key" and val in KEYS:
+            keys.add(KEYS[val])
+    return add, keys
+
+
+def apply_remap(state: PadState, remap: dict | None) -> PadState:
+    add, _ = remap_actions(state, remap)
+    if not add:
+        return state
+    from dataclasses import replace
+
+    return replace(state, buttons=set(state.buttons) | add)
+
+
+# ------------------------------------------------------------------------------------ perfis por jogo
+PROFILE_KEYS = ("light", "color", "players", "mute", "tl", "tr", "haptic")
+
+
+def game_profile(cfg: dict | None, running: set[str] | None) -> str:
+    """Jogo aberto que tem perfil neste controle ("" = usa o padrão)."""
+    games = (cfg or {}).get("games") or {}
+    return next((g for g in sorted(games) if g in (running or set())), "")
+
+
+def effective_cfg(cfg: dict | None, game_id: str = "") -> dict:
+    """Ajustes valendo agora: o padrão com o perfil do jogo por cima (só luz, LEDs, gatilhos e hápticos)."""
+    base = dict(cfg or {})
+    prof = (base.get("games") or {}).get(game_id) if game_id else None
+    if prof:
+        for k in PROFILE_KEYS:
+            if k in prof:
+                base[k] = prof[k]
+            elif k in ("players", "mute"):
+                base.pop(k, None)
+    return base
 
 
 # ------------------------------------------------------------------------------------ correção de drift

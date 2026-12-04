@@ -341,3 +341,11 @@ class XInput:
         if self.available:
             v = XINPUT_VIBRATION(int(max(0, min(1, left)) * 65535), int(max(0, min(1, right)) * 65535))
             self.dll.XInputSetState(slot, ctypes.byref(v))
+
+
+def key_event(vk: int, down: bool) -> None:
+    """Aperta/solta uma tecla (botões extras do DualSense Edge mapeados para o teclado)."""
+    user32 = ctypes.windll.user32
+    scan = user32.MapVirtualKeyW(vk, 0)
+    ext = 0x0001 if vk in (0x25, 0x26, 0x27, 0x28) else 0  # setas: tecla estendida
+    user32.keybd_event(vk, scan, ext | (0 if down else 0x0002), 0)

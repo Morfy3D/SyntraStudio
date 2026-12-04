@@ -107,8 +107,14 @@ class _HidReader:
                     continue
                 st = self._parse(data)
                 if st is not None:
+                    prev = self.pad.state
                     self.pad.state = st
                     self.pad.updated = time.monotonic()
+                    if self.pad.family == "ps5":
+                        if "mute" in st.buttons and "mute" not in prev.buttons:
+                            self.service.toggle_mic(self.pad.id)
+                        if self.pad.edge:
+                            self.service._remap_keys(self.pad)
                     self.service._feed_virtual(self.pad)
                     if (self.pad.family == "ps5" and self.info.bluetooth and data[0] == 0x01
                             and time.monotonic() - getattr(self, "_kick", 0) > 1.0):
@@ -176,6 +182,13 @@ class GamepadService:
         self.xinput = None
         self._hid_pads = []
         self.vpads = None  # vpad.VirtualPads, criado na primeira correção de drift ligada
+        self.running_games: Callable[[], set[str]] = lambda: set()  # ids dos jogos abertos (perfis por jogo)
+        self._running: set[str] = set()
+        self._profile: dict[str, str] = {}
+        self._mic: dict[str, bool] = {}
+        self._keys_down: dict[str, set[int]] = {}
+        self._spk_test_until = 0.0
+        self.audio = None  # pad_audio.PadAudio, criado quando algo usa o áudio do controle
 
     # -- ciclo de vida -------------------------------------------------------------------
     def start(self) -> None:
@@ -186,6 +199,10 @@ class GamepadService:
 
     def stop(self) -> None:
         self._stop.set()
+        if self.audio is not None:
+            self.audio.stop()
+        for pad_id in list(self._keys_down):
+            self._release_keys(pad_id)
         for r in list(self._readers.values()):
             r.stop()
         if self._thread is not None:
@@ -232,7 +249,8 @@ class GamepadService:
 
             self.vpads = VirtualPads(self._game_rumble)
         try:
-            self.vpads.update(pad.id, gp.apply_drift(pad.state, cfg), pad.hide)
+            state = gp.apply_remap(pad.state, self.cfg_for(pad.id).get("remap")) if pad.edge else pad.state
+            self.vpads.update(pad.id, gp.apply_drift(state, cfg), pad.hide)
         except Exception:  # noqa: BLE001
             log.exception("controle virtual de %s", pad.id)
 
@@ -281,6 +299,8 @@ class GamepadService:
                 try:
                     self._scan_hid()
                     self._scan_xinput(full=True)
+                    self._check_profiles()
+                    self._check_audio()
                 except Exception:
                     log.exception("falha ao procurar controles")
             elif self._xslots:
@@ -392,13 +412,135 @@ class GamepadService:
                 log.info("controle desconectado: %s", pad.name)
         if r is not None:
             r.stop()
+        self._release_keys(pad_id)
+        self._mic.pop(pad_id, None)
         if self.vpads is not None and self.vpads.active(pad_id):
             self.vpads.remove(pad_id)
 
+    # -- perfis por jogo ----------------------------------------------------------------------
+    def active_game(self, pad_id: str) -> str:
+        """Jogo aberto que tem perfil neste controle ("" = padrão)."""
+        return gp.game_profile(self.settings_for(pad_id) or {}, self._running)
+
+    def cfg_for(self, pad_id: str) -> dict:
+        raw = self.settings_for(pad_id) or {}
+        return gp.effective_cfg(raw, gp.game_profile(raw, self._running))
+
+    def _check_profiles(self) -> None:
+        try:
+            self._running = set(self.running_games() or ())
+        except Exception:  # noqa: BLE001
+            log.exception("jogos abertos")
+            return
+        for pad in self.pads():
+            if pad.family != "ps5":
+                continue
+            game = self.active_game(pad.id)
+            if self._profile.get(pad.id, "") != game:
+                self._profile[pad.id] = game
+                log.info("controle %s: perfil %s", pad.name, game or "padrão")
+                self.apply(pad.id)
+
+    # -- microfone ------------------------------------------------------------------------------
+    def mic_muted(self, pad_id: str) -> bool:
+        return self._mic.get(pad_id, bool((self.settings_for(pad_id) or {}).get("mic_mute", False)))
+
+    def set_mic(self, pad_id: str, muted: bool) -> None:
+        self._mic[pad_id] = bool(muted)
+        self.apply(pad_id)
+
+    def toggle_mic(self, pad_id: str) -> None:
+        """Botão de mudo do controle: liga/desliga o microfone (como no PS5)."""
+        if (self.settings_for(pad_id) or {}).get("mute_button", True):
+            self.set_mic(pad_id, not self.mic_muted(pad_id))
+
+    # -- botões extras do Edge no teclado ----------------------------------------------------------
+    def _remap_keys(self, pad: Pad) -> None:
+        _, keys = gp.remap_actions(pad.state, self.cfg_for(pad.id).get("remap"))
+        down = self._keys_down.get(pad.id, set())
+        if keys == down:
+            return
+        try:
+            from .gamepad_win import key_event
+
+            for vk in down - keys:
+                key_event(vk, False)
+            for vk in keys - down:
+                key_event(vk, True)
+        except OSError as exc:
+            log.info("tecla do botão extra: %s", exc)
+        self._keys_down[pad.id] = keys
+
+    def _release_keys(self, pad_id: str) -> None:
+        down = self._keys_down.pop(pad_id, set())
+        if down:
+            try:
+                from .gamepad_win import key_event
+
+                for vk in down:
+                    key_event(vk, False)
+            except OSError:
+                pass
+
+    # -- áudio do controle (hápticos e alto-falante, só USB) -----------------------------------------
+    def audio_settings(self) -> dict:
+        out = {"haptic": False, "gain": 3.0, "speaker": False, "spk_gain": 1.0}
+        for pad in self.pads():
+            if pad.family != "ps5" or pad.connection != "USB":
+                continue
+            cfg = self.cfg_for(pad.id)
+            h = cfg.get("haptic") or {}
+            if h.get("on"):
+                out["haptic"] = True
+                out["gain"] = max(0.2, float(h.get("gain", 50)) / 100 * 6)
+            if cfg.get("spk_pc"):
+                out["speaker"] = True
+        return out
+
+    def _audio(self):
+        if self.audio is None:
+            from .pad_audio import PadAudio
+
+            self.audio = PadAudio(self.audio_settings)
+        return self.audio
+
+    def _check_audio(self) -> None:
+        if sys.platform != "win32":
+            return
+        want = self.audio_settings()
+        if want["haptic"] or want["speaker"]:
+            self._audio().kick()
+
+    def audio_status(self) -> str:
+        return self.audio.status if self.audio is not None else ""
+
+    def haptic_test(self, kind: str) -> None:
+        if sys.platform == "win32":
+            self._audio().play_pattern(kind)
+
+    def speaker_test(self, pad_id: str) -> None:
+        if sys.platform != "win32":
+            return
+        self._spk_test_until = time.monotonic() + 1.5
+        self.apply(pad_id)  # saída de som no alto-falante enquanto toca
+        self._audio().play_chime()
+        threading.Timer(1.6, lambda: self.apply(pad_id)).start()
+
     # -- comandos --------------------------------------------------------------------------
     def output_for(self, pad_id: str) -> gp.DualSenseOutput:
-        cfg = self.settings_for(pad_id) or {}
+        cfg = self.cfg_for(pad_id)
         out = gp.DualSenseOutput()
+        for key, attr in (("spk_vol", "speaker_volume"), ("hp_vol", "headphone_volume"), ("mic_vol", "mic_volume")):
+            if cfg.get(key) is not None:
+                setattr(out, attr, int(cfg[key]))
+        if pad_id in self._mic or "mic_mute" in cfg:
+            out.mic_mute = self.mic_muted(pad_id)
+        if cfg.get("spk_pc") or time.monotonic() < self._spk_test_until:
+            out.audio_path = "speaker"
+            if out.speaker_volume is None:
+                out.speaker_volume = 70
+        elif "spk_pc" in cfg:
+            out.audio_path = "headphone"
         light = cfg.get("light", "sync")
         if light == "color":
             out.lightbar = _rgb(cfg.get("color", "#5FE1FF"))
@@ -429,7 +571,7 @@ class GamepadService:
         if self._sync.get(pad_id) == rgb:
             return
         self._sync[pad_id] = rgb
-        if (self.settings_for(pad_id) or {}).get("light", "sync") == "sync":
+        if self.cfg_for(pad_id).get("light", "sync") == "sync":
             r = self._readers.get(pad_id)
             if r is not None:
                 r.send()

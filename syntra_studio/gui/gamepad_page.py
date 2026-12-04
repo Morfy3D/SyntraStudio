@@ -3,12 +3,12 @@ from __future__ import annotations
 
 import time
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QColor
-from PySide6.QtWidgets import QHBoxLayout, QSlider, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QComboBox, QHBoxLayout, QSlider, QVBoxLayout, QWidget
 
 from .. import gamepad as gp
-from .pad_view import PadView
+from .pad_view import MotionView, PadView
 from .pages import page_base, section
 from .widgets import ChipGroup, ColorButton, ToggleSwitch, button, label
 
@@ -37,6 +37,8 @@ class GamepadPage(QWidget):
         self.win = win
         self.pad_id = pad_id
         self._seen = -1.0
+        self.edit_game = getattr(win, "pad_edit_game", {}).get(pad_id, "")
+        self.motion = None
         pad = win.gamepads.pad(pad_id)
         self.title = label(pad.name if pad else "Controle", "h1")
         self.sub = label("", "muted")
@@ -51,8 +53,14 @@ class GamepadPage(QWidget):
         ll.addWidget(self.view)
         self.pressed = label("Nenhum botão apertado", "muted")
         ll.addWidget(self.pressed)
+        if pad is not None and pad.family in ("ps5", "ps4"):
+            ll.addWidget(label("Movimento (giroscópio e acelerômetro)", "h2"))
+            self.motion = MotionView()
+            ll.addWidget(self.motion)
         lay.addWidget(live)
 
+        if pad is not None and pad.family == "ps5":
+            lay.addWidget(self._profiles_section())
         cfg = self._cfg()
         if pad is not None and pad.has_light:
             box, bl = section("Luz", "A barra de luz pode seguir os efeitos do Syntra (\"Todos os dispositivos\") "
@@ -92,6 +100,11 @@ class GamepadPage(QWidget):
                 tl.addWidget(self._trigger_row(side, name, cfg.get(f"t{side}") or {}))
             lay.addWidget(box)
 
+        if pad is not None and pad.family == "ps5":
+            lay.addWidget(self._haptic_section(cfg))
+            lay.addWidget(self._audio_section(cfg))
+        if pad is not None and pad.edge:
+            lay.addWidget(self._edge_section(cfg))
         if pad is not None:
             lay.addWidget(self._drift_section(cfg.get("drift") or {}))
 
@@ -120,22 +133,32 @@ class GamepadPage(QWidget):
         lay.addStretch()
 
         self.view.set_theme(win.palette)
+        if self.motion is not None:
+            self.motion.set_theme(win.palette)
         self.refresh()
 
     # -- ajustes -----------------------------------------------------------------------------
-    def _cfg(self) -> dict:
+    def _root(self) -> dict:
         return self.win.prefs.devices.get(self.pad_id, {}).get("pad", {})
 
+    def _cfg(self) -> dict:
+        """Ajustes mostrados: os do padrão ou, editando um perfil de jogo, o perfil por cima do padrão."""
+        return gp.effective_cfg(self._root(), self.edit_game)
+
     def _set(self, save: bool = True, **values) -> None:
-        cfg = dict(self._cfg())
+        cfg = dict(self._root())
+        games = {k: dict(v) for k, v in (cfg.get("games") or {}).items()}
         for k, v in values.items():
+            target = games.setdefault(self.edit_game, {}) if self.edit_game and k in gp.PROFILE_KEYS else cfg
             if v is None:
-                cfg.pop(k, None)
+                target.pop(k, None)
             else:
-                cfg[k] = v
+                target[k] = v
+        if games:
+            cfg["games"] = games
         self.win.prefs.set_device(self.pad_id, pad=cfg)
         if "light" in values and hasattr(self, "light"):
-            self.light.set_value(cfg.get("light", "sync"))
+            self.light.set_value(self._cfg().get("light", "sync"))
         self.win.gamepads.apply(self.pad_id)
         if save:
             self.win.prefs.save()
@@ -177,6 +200,192 @@ class GamepadPage(QWidget):
         for k, s in sliders.items():
             s.setEnabled(preset not in ("game", "off") and (k != "freq" or preset == "vibrate"))
         return w
+
+    # -- perfis por jogo ---------------------------------------------------------------------
+    def _profiles_section(self) -> QWidget:
+        from ..games import GAMES, GAMES_BY_ID
+
+        box, pl = section("Perfis por jogo", "Com um jogo aberto, a luz, os LEDs, os gatilhos e os hápticos usam o "
+                                             "perfil dele; ao fechar o jogo volta o padrão. Escolha o que editar:")
+        games = (self._root().get("games") or {})
+        opts = [("", "Padrão")] + [(g, GAMES_BY_ID[g].name if g in GAMES_BY_ID else g) for g in sorted(games)]
+        chips = ChipGroup(opts, self.edit_game if self.edit_game in games else "")
+        chips.changed.connect(self._edit_profile)
+        pl.addWidget(chips)
+        row = QHBoxLayout()
+        self.game_combo = QComboBox()
+        for g in GAMES:
+            if g.kind != "chroma" and g.id not in games:
+                self.game_combo.addItem(g.name, g.id)
+        row.addWidget(self.game_combo, 1)
+        add = button("Criar perfil para este jogo", "primary")
+        add.clicked.connect(self._new_profile)
+        row.addWidget(add)
+        if self.edit_game in games:
+            rm = button("Excluir este perfil")
+            rm.clicked.connect(self._delete_profile)
+            row.addWidget(rm)
+        pl.addLayout(row)
+        self.profile_now = label("", "muted", wrap=True)
+        pl.addWidget(self.profile_now)
+        if self.edit_game in games:
+            pl.addWidget(label(f"Editando o perfil de {dict(opts).get(self.edit_game)}: Luz, Gatilhos adaptativos e "
+                               "Vibração HD abaixo valem só para este jogo.", "muted", wrap=True))
+        return box
+
+    def _reload(self, game: str) -> None:
+        if not hasattr(self.win, "pad_edit_game"):
+            self.win.pad_edit_game = {}
+        self.win.pad_edit_game[self.pad_id] = game
+        QTimer.singleShot(0, lambda: self.win.go(f"pad:{self.pad_id}"))
+
+    def _edit_profile(self, game: str) -> None:
+        self._reload(game or "")
+
+    def _new_profile(self) -> None:
+        gid = self.game_combo.currentData()
+        if not gid:
+            return
+        cfg = dict(self._root())
+        games = {k: dict(v) for k, v in (cfg.get("games") or {}).items()}
+        games[gid] = {k: cfg[k] for k in gp.PROFILE_KEYS if k in cfg}  # começa como cópia do padrão
+        cfg["games"] = games
+        self.win.prefs.set_device(self.pad_id, pad=cfg)
+        self.win.prefs.save()
+        self._reload(gid)
+
+    def _delete_profile(self) -> None:
+        cfg = dict(self._root())
+        games = {k: dict(v) for k, v in (cfg.get("games") or {}).items() if k != self.edit_game}
+        cfg["games"] = games
+        self.win.prefs.set_device(self.pad_id, pad=cfg)
+        self.win.prefs.save()
+        self.win.gamepads.apply(self.pad_id)
+        self._reload("")
+
+    def _update_profile_now(self) -> None:
+        if not hasattr(self, "profile_now"):
+            return
+        from ..games import GAMES_BY_ID
+
+        g = self.win.gamepads.active_game(self.pad_id)
+        self.profile_now.setText(f"Agora: perfil de {GAMES_BY_ID[g].name if g in GAMES_BY_ID else g} (jogo aberto)."
+                                 if g else "Agora: padrão (nenhum jogo com perfil aberto).")
+
+    # -- vibração HD e áudio ---------------------------------------------------------------------
+    def _slider(self, lo: int, hi: int, val: int, on_change) -> tuple[QSlider, object]:
+        sl = QSlider(Qt.Horizontal)
+        sl.setRange(lo, hi)
+        sl.setValue(int(val))
+        sl.setMinimumWidth(140)
+        val_lbl = label(f"{sl.value()}%", "value")
+        sl.valueChanged.connect(lambda v: val_lbl.setText(f"{v}%"))
+        sl.sliderReleased.connect(lambda: on_change(sl.value()))
+        sl.valueChanged.connect(lambda v: None if sl.isSliderDown() else on_change(v))
+        return sl, val_lbl
+
+    def _haptic_section(self, cfg: dict) -> QWidget:
+        box, hl = section("Vibração HD (hápticos)",
+                          "Os dois atuadores do DualSense tocam como alto-falantes de graves. Com o cabo USB, o Syntra "
+                          "pode transformar o som do jogo em vibração HD, em qualquer jogo.")
+        h = cfg.get("haptic") or {}
+        tog = ToggleSwitch("Hápticos pelo som do jogo", bool(h.get("on")))
+        tog.toggled.connect(lambda on: self._set(haptic={**(self._cfg().get("haptic") or {}), "on": on}))
+        hl.addWidget(tog)
+        row = QHBoxLayout()
+        row.addWidget(label("Intensidade", "field"))
+        sl, vl = self._slider(5, 100, h.get("gain", 50),
+                              lambda v: self._set(haptic={**(self._cfg().get("haptic") or {}), "gain": v}))
+        row.addWidget(sl, 1)
+        row.addWidget(vl)
+        hl.addLayout(row)
+        hl.addWidget(label("Testar", "field"))
+        row = QHBoxLayout()
+        from ..pad_audio import PATTERNS
+
+        for key, text in PATTERNS.items():
+            b = button(text)
+            b.clicked.connect(lambda _=False, k=key: self.win.gamepads.haptic_test(k))
+            row.addWidget(b)
+        row.addStretch()
+        hl.addLayout(row)
+        self.haptic_status = label("", "muted", wrap=True)
+        hl.addWidget(self.haptic_status)
+        hl.addWidget(label("Só pelo cabo USB (no Bluetooth o Windows não dá acesso ao áudio do controle). A saída de "
+                           "som padrão do Windows precisa ser outra (fone, monitor, caixas): o Syntra ouve o som dela.",
+                           "muted", wrap=True))
+        return box
+
+    def _audio_section(self, cfg: dict) -> QWidget:
+        box, al = section("Som e microfone", "Microfone, alto-falante e fone do próprio controle.")
+        al.addWidget(label("Microfone", "h2"))
+        self.mic_tog = ToggleSwitch("Microfone mudo", self.win.gamepads.mic_muted(self.pad_id))
+        self.mic_tog.toggled.connect(self._mic_toggled)
+        al.addWidget(self.mic_tog)
+        btn = ToggleSwitch("O botão de mudo do controle liga/desliga o microfone", bool(cfg.get("mute_button", True)))
+        btn.toggled.connect(lambda on: self._set(mute_button=on))
+        al.addWidget(btn)
+        for key, title, default in (("mic_vol", "Volume do microfone", 80), ("spk_vol", "Volume do alto-falante", 70),
+                                    ("hp_vol", "Volume do fone (P2 do controle)", 80)):
+            if key == "spk_vol":
+                al.addWidget(label("Alto-falante", "h2"))
+                spk = ToggleSwitch("Som do PC também no alto-falante do controle", bool(cfg.get("spk_pc")))
+                spk.toggled.connect(lambda on: self._set(spk_pc=on))
+                al.addWidget(spk)
+            if key == "hp_vol":
+                al.addWidget(label("Fone", "h2"))
+            row = QHBoxLayout()
+            row.addWidget(label(title, "field"))
+            sl, vl = self._slider(0, 100, cfg.get(key, default), lambda v, k=key: self._set(**{k: v}))
+            row.addWidget(sl, 1)
+            row.addWidget(vl)
+            al.addLayout(row)
+            if key == "spk_vol":
+                row = QHBoxLayout()
+                t = button("Testar alto-falante")
+                t.clicked.connect(lambda: self.win.gamepads.speaker_test(self.pad_id))
+                row.addWidget(t)
+                row.addStretch()
+                al.addLayout(row)
+        al.addWidget(label("O microfone e o fone aparecem no Windows como \"DualSense Wireless Controller\" (só no "
+                           "cabo USB). Mudo e volumes valem nos dois modos de conexão.", "muted", wrap=True))
+        return box
+
+    def _mic_toggled(self, on: bool) -> None:
+        self.win.gamepads.set_mic(self.pad_id, on)
+        self._set(mic_mute=on)
+
+    # -- botões traseiros do Edge ----------------------------------------------------------------
+    def _edge_section(self, cfg: dict) -> QWidget:
+        box, el = section("Botões extras (DualSense Edge)",
+                          "Pás traseiras e botões Fn: escolha uma tecla do teclado (funciona sempre) ou um botão de "
+                          "controle (funciona com a correção de drift ligada, pelo controle virtual).")
+        remap = dict(cfg.get("remap") or {})
+        for src, title in gp.EXTRA_BUTTONS.items():
+            row = QHBoxLayout()
+            name = label(title, "field")
+            name.setFixedWidth(170)
+            row.addWidget(name)
+            combo = QComboBox()
+            combo.addItem("Nada", "")
+            for k, name in gp.PAD_TARGETS.items():
+                combo.addItem(f"Controle: {name}", f"pad:{k}")
+            for k in gp.KEYS:
+                combo.addItem(f"Tecla {k}", f"key:{k}")
+            i = combo.findData(remap.get(src, ""))
+            combo.setCurrentIndex(max(0, i))
+            combo.currentIndexChanged.connect(lambda _i, c=combo, s=src: self._set_remap(s, c.currentData()))
+            row.addWidget(combo, 1)
+            el.addLayout(row)
+        return box
+
+    def _set_remap(self, src: str, action: str) -> None:
+        remap = dict(self._cfg().get("remap") or {})
+        if action:
+            remap[src] = action
+        else:
+            remap.pop(src, None)
+        self._set(remap=remap)
 
     # -- correção de drift -------------------------------------------------------------------
     def _drift_section(self, d: dict) -> QWidget:
@@ -361,6 +570,15 @@ class GamepadPage(QWidget):
         if now - getattr(self, "_vinfo_at", 0) > 1.0:
             self._vinfo_at = now
             self._update_virtual_info()
+            self._update_profile_now()
+            if hasattr(self, "haptic_status"):
+                self.haptic_status.setText(self.win.gamepads.audio_status())
+            if hasattr(self, "mic_tog"):
+                m = self.win.gamepads.mic_muted(self.pad_id)
+                if m != self.mic_tog.isChecked():
+                    self.mic_tog.blockSignals(True)
+                    self.mic_tog.setChecked(m)
+                    self.mic_tog.blockSignals(False)
         if pad.updated != self._seen:
             self._seen = pad.updated
             self._draw(pad)
@@ -378,7 +596,12 @@ class GamepadPage(QWidget):
         if pad.has_light:
             rgb = self.win.gamepads.output_for(self.pad_id).lightbar
             light = QColor(*rgb) if rgb else None
-        self.view.set_pad(pad, state, raw, light, cfg.get("players"), cfg.get("mute"))
+        mute = cfg.get("mute")
+        if mute is None and pad.family == "ps5" and self.win.gamepads.mic_muted(self.pad_id):
+            mute = 1
+        self.view.set_pad(pad, state, raw, light, cfg.get("players"), mute)
+        if self.motion is not None:
+            self.motion.set_motion(pad.state.gyro, pad.state.accel)
         for side in ("l", "r"):
             lab = self.drift_live.get(side) if hasattr(self, "drift_live") else None
             if lab is None:
@@ -407,3 +630,5 @@ class GamepadPage(QWidget):
 
     def set_theme(self, p) -> None:
         self.view.set_theme(p)
+        if self.motion is not None:
+            self.motion.set_theme(p)

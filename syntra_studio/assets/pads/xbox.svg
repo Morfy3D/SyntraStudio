@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="740" height="740" viewBox="0 0 1000 1000">
+<title>Controle Xbox preto — ilustração vetorial</title>
+<defs>
+ <g id="analogico">
+  <circle r="67" fill="#474b50"/>
+  <circle r="59" fill="#171b20" stroke="#101319" stroke-width="3"/>
+  <circle r="49" fill="#44494f" stroke="#646a72" stroke-width="2"/>
+  <circle r="42" fill="none" stroke="#292e35" stroke-width="5"/>
+  <circle r="34" fill="#262b31" stroke="#12161c" stroke-width="2"/>
+  <path d="M-33 -20 A39 39 0 0 1 31 -24" fill="none" stroke="#747a83" stroke-width="3" stroke-linecap="round"/>
+ </g>
+ <g id="botao"><circle r="32" fill="#12161c" stroke="#13161d" stroke-width="4"/><path d="M-25 -10A27 27 0 0 1 20 -20" fill="none" stroke="#6d737c" stroke-width="2.5" stroke-linecap="round"/></g>
+</defs>
+<g transform="translate(120 100) scale(.76)">
+<path d="M193 279Q224 205 321 207Q342 204 355 221L369 230H632Q648 230 658 216Q669 206 692 208Q788 210 815 279Z" fill="#30343c" stroke="#282c34" stroke-width="3"/>
+<path d="M200 267Q257 224 324 221M677 220Q752 224 804 268" fill="none" stroke="#6e737c" stroke-width="5" stroke-linecap="round"/>
+<path d="M195 275Q254 231 360 227H628Q743 231 794 274Q827 312 850 385Q886 487 919 641Q944 765 855 810Q841 817 829 809Q776 768 731 714L695 671Q680 655 655 655H343Q318 654 302 672L259 720Q213 775 159 810Q148 817 135 810Q57 786 57 695Q57 642 78 562L134 381Q155 312 195 275Z" fill="#3e424b" stroke="#292d37" stroke-width="5" stroke-linejoin="round"/>
+<path d="M151 358Q178 298 212 278Q274 242 360 241H628Q730 242 783 280Q815 309 834 360" fill="none" stroke="#737986" stroke-width="5" stroke-linecap="round"/>
+<path d="M144 468Q166 409 209 402Q242 404 246 441Q228 504 198 570Q163 661 137 773Q110 752 107 704Q110 622 144 468Z" fill="#353a44" stroke="none"/>
+<path d="M841 463Q886 584 899 665Q911 756 854 789Q819 720 799 654Q776 580 748 521Q737 485 766 474Q800 459 841 463Z" fill="#353a44" stroke="none"/>
+<path d="M156 805Q203 754 248 700L291 656Q311 635 344 634H654Q688 635 709 656L750 702Q797 757 842 805L829 809Q776 768 731 714L695 671Q680 655 655 655H343Q318 654 302 672L259 720Q213 775 159 810Z" fill="#181d25" stroke="#252a33" stroke-width="3"/>
+<path d="M175 800L296 663Q315 644 344 644H654Q684 643 705 665L824 799" fill="none" stroke="#535965" stroke-width="3"/>
+<use href="#analogico" x="269" y="376"/>
+<use href="#analogico" x="619" y="507"/>
+<g stroke="#10141b" stroke-width="3">
+<circle cx="384" cy="520" r="74" fill="#141920"/>
+<path d="M322 486L359 455H409L445 486V540L411 577H358L322 543Z" fill="#363c46"/>
+<path d="M362 457H405V494H442V538H405V574H362V538H325V494H362Z" fill="#4b515c"/>
+<path d="M363 458H405V494H441M326 496V537H361" fill="none" stroke="#747b87" stroke-width="2.5"/>
+</g>
+<g>
+<use href="#botao" x="728" y="315"/><use href="#botao" x="668" y="373"/><use href="#botao" x="788" y="376"/><use href="#botao" x="728" y="434"/>
+<g font-family="Arial,Helvetica,sans-serif" font-size="45" font-weight="bold" text-anchor="middle" stroke-width=".6">
+<text x="728" y="331" fill="#ffe536" stroke="#c2a820">Y</text><text x="668" y="389" fill="#20c9fb" stroke="#0b7fb0">X</text><text x="788" y="392" fill="#ff4548" stroke="#c8202a">B</text><text x="728" y="450" fill="#32de64" stroke="#149239">A</text>
+</g></g>
+<circle cx="500" cy="283" r="34" fill="#fafbff" stroke="#222731" stroke-width="3"/>
+<path d="M475 260Q487 261 500 271Q513 261 525 260L510 278Q526 298 528 308Q512 287 500 281Q488 287 472 308Q474 294 490 278Z" fill="#616774"/>
+<g fill="#292f39" stroke="#141922" stroke-width="3"><circle cx="435" cy="372" r="20"/><circle cx="565" cy="372" r="20"/><rect x="476" y="407" width="48" height="29" rx="14"/></g>
+<g fill="none" stroke="#b5bcc8" stroke-width="2.5" stroke-linejoin="round">
+<path d="M425 369V363H438V368M432 368H444V379H432Z"/><path d="M556 366H574M556 372H574M556 378H574"/>
+<path d="M489 419V426H511V419M500 422V413M496 417L500 413L504 417"/>
+</g>
+</g></svg>

@@ -322,6 +322,7 @@ class MainWindow(QMainWindow):
         self.games = GameService(manager.config.games)
         manager.engine.game = self.games
         self.games.start()
+        self.gamepads.running_games = lambda: self.games.snapshot().running  # perfis do controle por jogo
         from .ult_watch import UltWatcher
 
         self.ult_watch = UltWatcher(self)  # ultimate do Overwatch pronta, lida da tela

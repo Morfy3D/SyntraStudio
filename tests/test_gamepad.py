@@ -132,3 +132,68 @@ def test_virtual_reports_and_instance_id():
     assert gp.to_ds4(gp.PadState())[4] & 0xF == 8
     path = "\\\\?\\hid#vid_054c&pid_0ce6&mi_03#7&1a2b3c&0&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}"
     assert gp.instance_id(path) == r"HID\VID_054C&PID_0CE6&MI_03\7&1A2B3C&0&0000"
+
+
+def test_dualsense_motion_and_second_finger():
+    r = bytearray(_ds_usb())
+    d = memoryview(r)[1:]
+    d[15:17] = int(164).to_bytes(2, "little", signed=True)      # 10 °/s no X
+    d[21:27] = (0).to_bytes(2, "little") + int(8192).to_bytes(2, "little", signed=True) + (0).to_bytes(2, "little")
+    d[36] = 0x02  # segundo dedo encostado em (0, 0)
+    s = gp.parse_dualsense(bytes(r))
+    assert s.gyro == (10.0, 0.0, 0.0)
+    assert s.accel == (0.0, 1.0, 0.0)
+    assert gp.tilt(s.accel) == (0.0, 0.0)
+    assert s.touch2 == (0.0, 0.0)
+
+
+def test_output_audio_and_mic():
+    o = gp.DualSenseOutput(speaker_volume=100, headphone_volume=100, mic_volume=100, mic_mute=True,
+                           audio_path="speaker")
+    r = gp.dualsense_report(o, bluetooth=False)
+    c = r[1:]
+    assert c[0] & 0xF0 == 0xF0
+    assert (c[4], c[5], c[6], c[7]) == (0x7F, 0x64, 0x40, 0x30)
+    assert c[1] & 0x03 == 0x03 and c[9] == 0x10 and c[8] == 1  # mudo acende o LED
+    off = gp.dualsense_report(gp.DualSenseOutput(speaker_volume=0, mic_mute=False), bluetooth=False)[1:]
+    assert off[5] == 0 and off[9] == 0 and off[8] == 0
+
+
+def test_edge_remap_and_game_profiles():
+    st = gp.PadState(buttons={"paddle_l", "fn_r"})
+    remap = {"paddle_l": "pad:south", "fn_r": "key:F", "paddle_r": "pad:east"}
+    add, keys = gp.remap_actions(st, remap)
+    assert add == {"south"} and keys == {ord("F")}
+    assert "south" in gp.apply_remap(st, remap).buttons and "south" not in st.buttons
+    cfg = {"light": "sync", "tl": {"preset": "off"}, "drift": {"on": True},
+           "games": {"cs2": {"light": "color", "color": "#FF0000", "tl": {"preset": "weapon"}}}}
+    assert gp.game_profile(cfg, {"cs2", "x"}) == "cs2"
+    assert gp.game_profile(cfg, set()) == ""
+    eff = gp.effective_cfg(cfg, "cs2")
+    assert eff["light"] == "color" and eff["tl"]["preset"] == "weapon" and eff["drift"]["on"]
+    assert gp.effective_cfg(cfg, "")["light"] == "sync"
+
+
+def test_service_uses_game_profile():
+    cfg = {"light": "off", "games": {"cs2": {"light": "color", "color": "#00FF00"}}}
+    svc = GamepadService(lambda _id: cfg)
+    assert svc.output_for("ps5:a").lightbar == (0, 0, 0)
+    svc._running = {"cs2"}
+    assert svc.output_for("ps5:a").lightbar == (0, 255, 0)
+
+
+def test_haptic_dsp():
+    from array import array
+
+    from syntra_studio import pad_audio as pa
+
+    state = [0.0] * 4
+    block = array("f", [1.0, -1.0] * 4800)  # graves constantes
+    hl, hr, mono = pa.haptic_block(block, state, gain=1.0)
+    assert len(hl) == len(hr) == len(mono) == 4800
+    assert hl[-1] > 0.9 and hr[-1] < -0.9 and abs(mono[0]) < 1e-6
+    for kind in pa.PATTERNS:
+        a, b = pa.pattern(kind)
+        assert len(a) == len(b) > 1000 and max(map(abs, a + b)) <= 1.5
+    out = pa.interleave(4, 3, {2: [0.5, 0.5, 0.5], 3: [-0.5]})
+    assert list(out) == [0, 0, 0.5, -0.5, 0, 0, 0.5, 0, 0, 0, 0.5, 0]

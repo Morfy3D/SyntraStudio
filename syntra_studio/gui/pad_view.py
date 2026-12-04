@@ -8,6 +8,8 @@ analógicos mostram a porcentagem. Com correção de drift ligada, o analógico 
 from __future__ import annotations
 
 import math
+import re
+from pathlib import Path
 
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import (QColor, QFont, QLinearGradient, QPainter, QPainterPath, QPen, QRadialGradient)
@@ -22,14 +24,102 @@ XB_FACE = {"north": ("Y", "#FFC83D"), "east": ("B", "#FF5D5D"), "south": ("A", "
 FACE_OFF = {"north": (0, -1), "south": (0, 1), "west": (-1, 0), "east": (1, 0)}
 
 # metade direita do contorno (início no topo central), espelhada para a esquerda
-PS_HALF = [((580, 128), (650, 120), (720, 116)), ((800, 112), (868, 126), (898, 174)),
-           ((928, 221), (942, 306), (957, 396)), ((976, 504), (986, 588), (932, 614)),
-           ((882, 636), (836, 606), (812, 552)), ((787, 498), (760, 468), (700, 466)),
-           ((640, 464), (560, 484), (500, 484))]
-XB_HALF = [((560, 168), (606, 156), (664, 138)), ((744, 114), (832, 120), (872, 170)),
-           ((912, 220), (936, 310), (950, 400)), ((968, 496), (962, 576), (908, 602)),
-           ((862, 622), (822, 596), (792, 552)), ((754, 496), (704, 472), (624, 476)),
-           ((572, 478), (540, 492), (500, 492))]
+PS_HALF = [((580, 126), (700, 122), (770, 128)), ((830, 134), (858, 165), (862, 215)),
+           ((868, 330), (880, 470), (884, 560)), ((888, 610), (850, 628), (820, 618)),
+           ((790, 606), (760, 520), (718, 462)), ((680, 430), (590, 432), (500, 432))]
+XB_HALF = [((600, 120), (700, 112), (772, 120)), ((824, 126), (852, 158), (856, 205)),
+           ((862, 300), (872, 420), (884, 500)), ((896, 575), (872, 614), (828, 612)),
+           ((788, 608), (762, 576), (740, 548)), ((706, 512), (610, 504), (500, 504))]
+
+
+PADS_DIR = Path(__file__).resolve().parent.parent / "assets" / "pads"
+
+
+def svg_path(d: str) -> QPainterPath:
+    """Caminho SVG simples (M, L, Q, H, V, Z absolutos) -> QPainterPath."""
+    path = QPainterPath()
+    tokens = re.findall(r"[MLQHVZ]|-?\d*\.?\d+", d)
+    i, cmd, x, y = 0, "", 0.0, 0.0
+    while i < len(tokens):
+        t = tokens[i]
+        if t in "MLQHVZ":
+            cmd = t
+            i += 1
+            if cmd == "Z":
+                path.closeSubpath()
+            continue
+        if cmd in "ML":
+            x, y = float(tokens[i]), float(tokens[i + 1])
+            (path.moveTo if cmd == "M" else path.lineTo)(x, y)
+            i += 2
+            cmd = "L" if cmd == "M" else cmd
+        elif cmd == "Q":
+            cx, cy, x, y = (float(v) for v in tokens[i:i + 4])
+            path.quadTo(cx, cy, x, y)
+            i += 4
+        elif cmd == "H":
+            x = float(t)
+            path.lineTo(x, y)
+            i += 1
+        elif cmd == "V":
+            y = float(t)
+            path.lineTo(x, y)
+            i += 1
+        else:
+            i += 1
+    return path
+
+
+_SVG: dict[str, object] = {}
+
+
+def pad_svg(name: str):
+    """QSvgRenderer do desenho do controle (assets/pads), ou None se faltar."""
+    if name not in _SVG:
+        try:
+            from PySide6.QtSvg import QSvgRenderer
+
+            r = QSvgRenderer(str(PADS_DIR / f"{name}.svg"))
+            _SVG[name] = r if r.isValid() else None
+        except Exception:  # noqa: BLE001
+            _SVG[name] = None
+    return _SVG[name]
+
+
+# Desenhos em assets/pads (coordenadas do próprio SVG): recorte do controle e as peças que acendem
+XB_SVG = {  # controle-xbox-preto-v2: tudo dentro de translate(120 100) scale(.76); coordenadas internas
+    "inner": (120, 100, 0.76), "crop": (50, 198, 900, 630), "sw": 4.0, "letter_px": 42,
+    "bumpers": {"l1": "M193 279Q224 205 321 207Q342 204 355 221L360 227Q254 231 195 275Z",
+                "r1": "M815 279Q788 210 692 208Q669 206 658 216Q648 230 632 230L628 227Q743 231 794 274Z"},
+    "trig_x": {"l": (215, 340), "r": (660, 785)}, "trig_y": 226,
+    "sticks": {"l": (269, 376), "r": (619, 507)}, "well_bg": (67, "#474B50"), "well": 59, "cap": (49.0, 34.0),
+    "travel": 12.0, "colors": ("#171B20", "#101319", "#44494F", "#646A72", "#292E35"),
+    "dpad_xbox": (384, 516),
+    "circles": {"north": (728, 315, 32), "west": (668, 373, 32), "east": (788, 376, 32), "south": (728, 434, 32),
+                "select": (435, 372, 20), "start": (565, 372, 20), "home": (500, 283, 34)},
+    "letters": {"north": "Y", "west": "X", "east": "B", "south": "A"},
+    "icons": {"select": "M425 369V363H438V368M432 368H444V379H432Z", "start": "M556 366H574M556 372H574M556 378H574",
+              "home": "M475 260Q487 261 500 271Q513 261 525 260L510 278Q526 298 528 308Q512 287 500 281Q488 287 "
+                      "472 308Q474 294 490 278Z"},
+    "fill": "#3E424B", "stroke": "#292D37",
+}
+PS_SVG = {
+    "crop": (118, 190, 505, 362), "stroke": "#303342", "fill": "#F4F5FA", "sw": 2.7,
+    "bumpers": {"l1": "M185 230V218Q213 197 248 205L254 223Z", "r1": "M487 222L490 206Q525 198 554 217L559 234Z"},
+    "trig_x": {"l": (190, 250), "r": (490, 550)}, "trig_y": 214,
+    "sticks": {"l": (292, 370), "r": (447, 370)}, "well": 35, "cap": (27.0, 21.0), "travel": 8.0,
+    "colors": ("#414652", "#B8BBCA", "#606574", "#303543", "#777C8A"), "letter_px": 8,
+    "dpad_paths": {
+        "up": "M204 259Q215 252 226 259Q236 264 229 280L217 292Q202 283 202 272Z",
+        "down": "M204 337Q215 344 227 337Q236 331 229 316L217 304Q201 313 202 326Z",
+        "left": "M178 285Q170 297 177 309Q184 318 199 310L211 298Q199 282 186 283Z",
+        "right": "M255 285Q263 297 256 309Q249 318 234 310L222 298Q234 282 247 283Z"},
+    "circles": {"north": (529, 261, 18), "west": (492, 298, 18), "east": (566, 298, 18), "south": (529, 335, 18)},
+    "touchpad": "M279 212Q370 202 459 212Q464 212 463 218L451 287Q447 309 426 312Q370 318 312 312Q292 310 287 289"
+                "L276 219Q275 213 279 212Z",
+    "pills": {"select": (251, 234, -9, (255, 244)), "start": (479, 234, 9, (483, 244))},
+    "mute": (357, 391, 26, 8),
+}
 
 
 def mirror_path(half, top: float) -> QPainterPath:
@@ -233,126 +323,404 @@ class PadView(QWidget, ThemedWidget):
             self._text(g, QRectF(0, 0, W, H), "Controle desconectado", 24, self.palette_.muted)
             return
         fam = self.pad.family
-        if fam in ("ps5", "ps4"):
+        if fam in ("ps5", "ps4") and pad_svg("dualsense") is not None:
+            self._svg_pad(g, "dualsense", PS_SVG)
+        elif fam == "xbox" and pad_svg("xbox") is not None:
+            self._svg_pad(g, "xbox", XB_SVG)
+        elif fam in ("ps5", "ps4"):
             self._dualsense(g)
         else:
             self._xbox(g, generic=fam == "generic")
+
+    # ------------------------------------------------------------------ desenho a partir do SVG
+    def _svg_pad(self, g: QPainter, name: str, spec: dict) -> None:
+        """Desenho do SVG idêntico, com as peças ao vivo por cima nas mesmas coordenadas."""
+        s, b, raw = self.state, self.state.buttons, self.raw
+        cx0, cy0, cw, ch = spec["crop"]
+        target = QRectF(150, 122, 700, 500)
+        k = min(target.width() / cw, target.height() / ch)
+        ox = target.left() + (target.width() - cw * k) / 2
+        oy = target.top() + (target.height() - ch * k) / 2
+
+        def m(x: float, y: float) -> QPointF:
+            return QPointF(ox + (x - cx0) * k, oy + (y - cy0) * k)
+
+        ps = name == "dualsense"
+        # gatilhos atrás dos ombros (a parte de baixo some atrás do desenho)
+        for side, val, label_ in (("l", s.lt, "L2" if ps else "LT"), ("r", s.rt, "R2" if ps else "RT")):
+            x1, x2 = spec["trig_x"][side]
+            a, bt = m(x1, spec["trig_y"]), m(x2, spec["trig_y"])
+            top = max(52.0, a.y() - 92)
+            self._trigger(g, QRectF(a.x(), top, bt.x() - a.x(), a.y() - top), val, label_, side == "l")
+        g.save()
+        g.translate(ox, oy)
+        g.scale(k, k)
+        g.translate(-cx0, -cy0)
+        r = pad_svg(name)
+        ix, iy, isc = spec.get("inner", (0, 0, 1.0))
+        g.save()  # o SVG inteiro está em coordenadas externas; as peças, nas internas
+        g.scale(1 / isc, 1 / isc)
+        g.translate(-ix, -iy)
+        r.render(g, r.viewBoxF())
+        g.restore()
+        sw = spec["sw"]
+        stroke = QColor(spec["stroke"])
+        hot_pen = QPen(QColor("#FFFFFF"), sw * 1.4)
+
+        def hot(rect: QRectF):
+            return self._grad(rect)
+
+        # ombros
+        for key, d in spec["bumpers"].items():
+            if key in b:
+                path = svg_path(d)
+                g.setPen(hot_pen)
+                g.setBrush(hot(path.boundingRect()))
+                g.drawPath(path)
+        # touchpad + barra de luz
+        if ps:
+            tp = svg_path(spec["touchpad"])
+            if "touch" in b:
+                g.setPen(hot_pen)
+                g.setBrush(hot(tp.boundingRect()))
+                g.drawPath(tp)
+            light = self.light or QColor(self.palette_.accent)
+            for side in (-1, 1):
+                strip = QPainterPath(QPointF(370 + side * 95, 214))
+                strip.quadTo(QPointF(370 + side * 90, 260), QPointF(370 + side * 83, 293))
+                glow = QColor(light)
+                glow.setAlpha(90)
+                g.setBrush(Qt.NoBrush)
+                g.setPen(QPen(glow, 9, Qt.SolidLine, Qt.RoundCap))
+                g.drawPath(strip)
+                g.setPen(QPen(light, 3.5, Qt.SolidLine, Qt.RoundCap))
+                g.drawPath(strip)
+            for touch in (s.touch, getattr(s, "touch2", None)):
+                if touch is not None:
+                    dot = QPointF(286 + touch[0] * 168, 218 + touch[1] * 88)
+                    g.setPen(QPen(QColor("#FFFFFF"), 2))
+                    g.setBrush(hot(QRectF(dot.x() - 8, dot.y() - 8, 16, 16)))
+                    g.drawEllipse(dot, 8, 8)
+            lit = {1: [2], 2: [1, 3], 3: [0, 2, 4], 4: [0, 1, 3, 4], 5: [0, 1, 2, 3, 4]}.get(self.players or 0, [])
+            g.setPen(Qt.NoPen)
+            for i in lit:
+                g.setBrush(QColor("#FFFFFF"))
+                g.drawRoundedRect(QRectF(356 + i * 6.5, 321, 4, 2), 1, 1)
+            for key, (x, y, ang, (px, py)) in spec["pills"].items():
+                if key in b:
+                    g.save()
+                    g.translate(px, py)
+                    g.rotate(ang)
+                    g.translate(-px, -py)
+                    g.setPen(hot_pen)
+                    g.setBrush(hot(QRectF(x, y, 9, 20)))
+                    g.drawRoundedRect(QRectF(x, y, 9, 20), 4, 4)
+                    g.restore()
+            mx, my, mw, mh = spec["mute"]
+            mr = QRectF(mx, my, mw, mh)
+            if self.mute in (1, 2):
+                g.setPen(Qt.NoPen)
+                g.setBrush(QColor(255, 120, 40, 120))
+                g.drawRoundedRect(mr.adjusted(-4, -4, 4, 4), 8, 8)
+                g.setBrush(QColor("#FF8A3D"))
+                g.drawRoundedRect(mr, 4, 4)
+            if "mute" in b:
+                g.setPen(hot_pen)
+                g.setBrush(hot(mr))
+                g.drawRoundedRect(mr, 4, 4)
+            # botão PS entre os analógicos
+            on = "home" in b
+            g.setPen(QPen(QColor("#FFFFFF") if on else stroke, sw * .8))
+            g.setBrush(hot(QRectF(359, 361, 22, 22)) if on else QColor(spec["fill"]))
+            g.drawEllipse(QPointF(370, 372), 10, 10)
+            self._font(g, 8, True)
+            g.setPen(QColor("#FFFFFF") if on else stroke)
+            g.drawText(QRectF(360, 366, 20, 12), Qt.AlignCenter, "PS")
+            if getattr(self.pad, "edge", False):
+                for key, rr in (("fn_l", QRectF(318, 410, 18, 8)), ("fn_r", QRectF(404, 410, 18, 8)),
+                                ("paddle_l", QRectF(150, 470, 26, 10)), ("paddle_r", QRectF(564, 470, 26, 10))):
+                    on = key in b
+                    g.setPen(hot_pen if on else QPen(stroke, sw * .8))
+                    g.setBrush(hot(rr) if on else QColor(spec["fill"]))
+                    g.drawRoundedRect(rr, rr.height() / 2, rr.height() / 2)
+        # direcional
+        if "dpad_paths" in spec:
+            for key, d in spec["dpad_paths"].items():
+                if key in b:
+                    path = svg_path(d)
+                    g.setPen(hot_pen)
+                    g.setBrush(hot(path.boundingRect()))
+                    g.drawPath(path)
+        if "dpad_xbox" in spec:
+            self._xbox_dpad_svg(g, QPointF(*spec["dpad_xbox"]), b)
+        for key, (x, y, w, h) in spec.get("dpad", {}).items():
+            if key in b:
+                g.setPen(Qt.NoPen)
+                g.setBrush(hot(QRectF(x, y, w, h)))
+                g.drawRect(QRectF(x, y, w, h).adjusted(sw / 2, sw / 2, -sw / 2, -sw / 2))
+        # botões redondos
+        for key, (x, y, rad) in spec["circles"].items():
+            on = key in b
+            if not on:
+                continue
+            g.setPen(hot_pen)
+            g.setBrush(hot(QRectF(x - rad, y - rad, 2 * rad, 2 * rad)))
+            g.drawEllipse(QPointF(x, y), rad, rad)
+            letter = spec.get("letters", {}).get(key)
+            icon = spec.get("icons", {}).get(key)
+            if letter:
+                self._font(g, spec["letter_px"], True)
+                g.setPen(QColor("#FFFFFF"))
+                g.drawText(QRectF(x - rad, y - rad, 2 * rad, 2 * rad), Qt.AlignCenter, letter)
+            elif icon:
+                path = svg_path(icon)
+                g.setPen(QPen(QColor("#FFFFFF"), 2.5, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+                g.setBrush(QColor("#FFFFFF") if key == "home" else Qt.NoBrush)
+                g.drawPath(path)
+            elif ps and key in FACE_OFF:
+                self._ps_symbol(g, QRectF(x - rad, y - rad, 2 * rad, 2 * rad), key, QColor("#FFFFFF"))
+        # analógicos: a capa se desloca dentro do poço do SVG
+        well = spec["well"]
+        cap1, cap2 = spec["cap"]
+        travel = spec["travel"]
+        chips = []
+        for side, (x, y) in spec["sticks"].items():
+            sx, sy = (s.lx, s.ly) if side == "l" else (s.rx, s.ry)
+            pressed = ("l3" if side == "l" else "r3") in b
+            c = QPointF(x, y)
+            well_fill, well_stroke, cap_fill, cap_stroke, ring = spec["colors"]
+            if "well_bg" in spec:
+                g.setPen(Qt.NoPen)
+                g.setBrush(QColor(spec["well_bg"][1]))
+                g.drawEllipse(c, spec["well_bg"][0], spec["well_bg"][0])
+            g.setPen(QPen(QColor(well_stroke), sw))
+            g.setBrush(QColor(well_fill))
+            g.drawEllipse(c, well, well)
+            if raw is not None:
+                rx, ry = (raw.lx, raw.ly) if side == "l" else (raw.rx, raw.ry)
+                if abs(rx - sx) > 0.01 or abs(ry - sy) > 0.01:
+                    g.setPen(QPen(QColor("#FFB020"), sw, Qt.DotLine))
+                    g.setBrush(Qt.NoBrush)
+                    g.drawEllipse(QPointF(x + rx * travel * 2.2, y + ry * travel * 2.2), well * .3, well * .3)
+            cap = QPointF(x + sx * travel, y + sy * travel)
+            g.setPen(QPen(QColor("#FFFFFF") if pressed else QColor(cap_stroke), sw))
+            g.setBrush(hot(QRectF(cap.x() - cap1, cap.y() - cap1, 2 * cap1, 2 * cap1)) if pressed
+                       else QColor(cap_fill))
+            g.drawEllipse(cap, cap1, cap1)
+            g.setPen(QPen(QColor("#FFFFFF") if pressed else QColor(ring), sw))
+            g.setBrush(Qt.NoBrush)
+            g.drawEllipse(cap, cap2, cap2)
+            mag = min(1.0, math.hypot(sx, sy))
+            if mag > 0.02:
+                dot = QPointF(x + sx * (well - cap2 * .4), y + sy * (well - cap2 * .4))
+                rr = well * .14
+                g.setPen(QPen(QColor("#FFFFFF"), sw * .7))
+                g.setBrush(hot(QRectF(dot.x() - rr, dot.y() - rr, 2 * rr, 2 * rr)))
+                g.drawEllipse(dot, rr, rr)
+            chips.append((m(x - well if side == "l" else x + well, y), side, mag))
+        g.restore()
+        for at, side, mag in chips:  # ao lado do analógico (embaixo ficaria em cima do direcional)
+            text = side.upper()
+            chip = QRectF(at.x() - 108 if side == "l" else at.x() + 8, at.y() - 12, 100, 24)
+            g.setPen(Qt.NoPen)
+            g.setBrush(QColor(0, 0, 0, 150))
+            g.drawRoundedRect(chip, 12, 12)
+            self._text(g, chip, f"{text}  {round(mag * 100)}%", 14, "#FFFFFF")
+
+    def _xbox_dpad_svg(self, g: QPainter, c: QPointF, b: set[str]) -> None:
+        """Direcional do Xbox Series (coordenadas internas do SVG): disco facetado e cruz em relevo."""
+        # disco de base com aro e brilho em cima
+        g.setPen(QPen(QColor("#0B0E13"), 4))
+        base = QRadialGradient(QPointF(c.x(), c.y() - 30), 90)
+        base.setColorAt(0, QColor("#2A3039"))
+        base.setColorAt(1, QColor("#0E1116"))
+        g.setBrush(base)
+        g.drawEllipse(c, 76, 76)
+        g.setPen(QPen(QColor(255, 255, 255, 26), 2.5))
+        g.setBrush(Qt.NoBrush)
+        g.drawArc(QRectF(c.x() - 70, c.y() - 70, 140, 140), 30 * 16, 120 * 16)
+        # facetas (o prato côncavo do Series)
+        g.setPen(QPen(QColor(255, 255, 255, 14), 2))
+        for ang in (45, 135, 225, 315):
+            rad = math.radians(ang)
+            g.drawLine(QPointF(c.x() + math.cos(rad) * 30, c.y() + math.sin(rad) * 30),
+                       QPointF(c.x() + math.cos(rad) * 70, c.y() + math.sin(rad) * 70))
+        # sombra da cruz
+        arm_w, arm_l = 44.0, 58.0
+        cross = QPainterPath()
+        cross.setFillRule(Qt.WindingFill)
+        cross.addRoundedRect(QRectF(c.x() - arm_w / 2, c.y() - arm_l, arm_w, 2 * arm_l), 9, 9)
+        cross.addRoundedRect(QRectF(c.x() - arm_l, c.y() - arm_w / 2, 2 * arm_l, arm_w), 9, 9)
+        cross = cross.simplified()
+        g.setPen(Qt.NoPen)
+        g.setBrush(QColor(0, 0, 0, 120))
+        g.drawPath(cross.translated(0, 5))
+        body = QLinearGradient(QPointF(c.x(), c.y() - arm_l), QPointF(c.x(), c.y() + arm_l))
+        body.setColorAt(0, QColor("#6A717D"))
+        body.setColorAt(0.5, QColor("#4A505A"))
+        body.setColorAt(1, QColor("#343941"))
+        g.setPen(QPen(QColor("#1A1E25"), 3))
+        g.setBrush(body)
+        g.drawPath(cross)
+        # braço apertado
+        arms = {"up": QRectF(c.x() - arm_w / 2, c.y() - arm_l, arm_w, arm_l - arm_w / 2),
+                "down": QRectF(c.x() - arm_w / 2, c.y() + arm_w / 2, arm_w, arm_l - arm_w / 2),
+                "left": QRectF(c.x() - arm_l, c.y() - arm_w / 2, arm_l - arm_w / 2, arm_w),
+                "right": QRectF(c.x() + arm_w / 2, c.y() - arm_w / 2, arm_l - arm_w / 2, arm_w)}
+        for key, r in arms.items():
+            if key in b:
+                clip = QPainterPath()
+                clip.addRect(r.adjusted(-2, -2, 2, 2))
+                g.setPen(Qt.NoPen)
+                g.setBrush(self._grad(r))
+                g.drawPath(cross.intersected(clip))
+        g.setPen(QPen(QColor("#1A1E25"), 3))
+        g.setBrush(Qt.NoBrush)
+        g.drawPath(cross)
+        # brilho na borda de cima dos braços e cavidade no centro
+        g.setPen(QPen(QColor(255, 255, 255, 60), 2.5, Qt.SolidLine, Qt.RoundCap))
+        g.drawLine(QPointF(c.x() - arm_w / 2 + 8, c.y() - arm_l + 4), QPointF(c.x() + arm_w / 2 - 8, c.y() - arm_l + 4))
+        g.drawLine(QPointF(c.x() - arm_l + 8, c.y() - arm_w / 2 + 4), QPointF(c.x() - arm_w / 2, c.y() - arm_w / 2 + 4))
+        g.drawLine(QPointF(c.x() + arm_w / 2, c.y() - arm_w / 2 + 4), QPointF(c.x() + arm_l - 8, c.y() - arm_w / 2 + 4))
+        dim = QRadialGradient(QPointF(c.x(), c.y() + 4), 18)
+        dim.setColorAt(0, QColor("#2D323A"))
+        dim.setColorAt(1, QColor("#4A505A"))
+        g.setPen(Qt.NoPen)
+        g.setBrush(dim)
+        g.drawEllipse(c, 15, 15)
+        # setinhas
+        for key, ang in (("up", 0), ("right", 90), ("down", 180), ("left", 270)):
+            g.save()
+            g.translate(c)
+            g.rotate(ang)
+            tri = QPainterPath(QPointF(0, -arm_l + 12))
+            tri.lineTo(8, -arm_l + 24)
+            tri.lineTo(-8, -arm_l + 24)
+            tri.closeSubpath()
+            g.setBrush(QColor("#FFFFFF") if key in b else QColor(255, 255, 255, 70))
+            g.drawPath(tri)
+            g.restore()
 
     # ------------------------------------------------------------------ DualSense
     def _dualsense(self, g: QPainter) -> None:
         s, b = self.state, self.state.buttons
         raw = self.raw
-        self._trigger(g, QRectF(205, 58, 150, 90), s.lt, "L2", True)
-        self._trigger(g, QRectF(645, 58, 150, 90), s.rt, "R2", False)
-        body = mirror_path(PS_HALF, 128)
-        shell = QLinearGradient(0, 110, 0, 620)
-        shell.setColorAt(0, QColor("#F2F5F8"))
-        shell.setColorAt(0.55, QColor("#D9DFE6"))
-        shell.setColorAt(1, QColor("#AEB8C3"))
+        self._trigger(g, QRectF(205, 46, 140, 84), s.lt, "L2", True)
+        self._trigger(g, QRectF(655, 46, 140, 84), s.rt, "R2", False)
+        body = mirror_path(PS_HALF, 127)
+        shell = QLinearGradient(0, 120, 0, 630)
+        shell.setColorAt(0, QColor("#F4F6F9"))
+        shell.setColorAt(0.6, QColor("#DCE2E8"))
+        shell.setColorAt(1, QColor("#B4BEC9"))
         g.setPen(QPen(QColor("#7D8894"), 2))
         g.setBrush(shell)
         g.drawPath(body)
-        # placa central preta
-        plate = QPainterPath(QPointF(318, 128))
-        plate.lineTo(682, 128)
-        plate.cubicTo(QPointF(700, 216), QPointF(720, 316), QPointF(712, 396))
-        plate.cubicTo(QPointF(706, 456), QPointF(690, 468), QPointF(640, 466))
-        plate.cubicTo(QPointF(580, 482), QPointF(420, 482), QPointF(360, 466))
-        plate.cubicTo(QPointF(310, 468), QPointF(294, 456), QPointF(288, 396))
-        plate.cubicTo(QPointF(280, 316), QPointF(300, 216), QPointF(318, 128))
-        dark = QLinearGradient(0, 128, 0, 482)
-        dark.setColorAt(0, QColor("#20262F"))
-        dark.setColorAt(1, QColor("#0A0D11"))
+        self._bumper(g, QRectF(196, 100, 150, 30), "l1" in b, "L1", True)
+        self._bumper(g, QRectF(654, 100, 150, 30), "r1" in b, "R1", False)
+        # faixa central escura: desce dos lados do touchpad, abraça os analógicos e segue pela parte de dentro das empunhaduras
+        band = QPainterPath(QPointF(346, 120))
+        band.cubicTo(QPointF(350, 200), QPointF(356, 252), QPointF(372, 282))
+        band.cubicTo(QPointF(330, 330), QPointF(262, 400), QPointF(236, 470))
+        band.cubicTo(QPointF(214, 530), QPointF(200, 590), QPointF(186, 650))
+        band.lineTo(814, 650)
+        band.cubicTo(QPointF(800, 590), QPointF(786, 530), QPointF(764, 470))
+        band.cubicTo(QPointF(738, 400), QPointF(670, 330), QPointF(628, 282))
+        band.cubicTo(QPointF(644, 252), QPointF(650, 200), QPointF(654, 120))
+        band.closeSubpath()
+        dark = QLinearGradient(0, 260, 0, 630)
+        dark.setColorAt(0, QColor("#232A34"))
+        dark.setColorAt(1, QColor("#0B0E12"))
         g.setPen(Qt.NoPen)
         g.setBrush(dark)
-        g.drawPath(body.intersected(plate))
-        self._bumper(g, QRectF(190, 92, 170, 34), "l1" in b, "L1", True)
-        self._bumper(g, QRectF(640, 92, 170, 34), "r1" in b, "R1", False)
-        # touchpad + faixas de luz
-        tp = QPainterPath(QPointF(340, 130))
-        tp.lineTo(660, 130)
-        tp.cubicTo(QPointF(658, 206), QPointF(650, 264), QPointF(618, 278))
-        tp.lineTo(382, 278)
-        tp.cubicTo(QPointF(350, 264), QPointF(342, 206), QPointF(340, 130))
+        g.drawPath(body.intersected(band))
+        # touchpad claro, ocupando o topo entre as faixas de luz
+        tp = QPainterPath(QPointF(352, 129))
+        tp.lineTo(648, 129)
+        tp.cubicTo(QPointF(646, 200), QPointF(640, 250), QPointF(618, 270))
+        tp.quadTo(QPointF(610, 278), QPointF(596, 278))
+        tp.lineTo(404, 278)
+        tp.quadTo(QPointF(390, 278), QPointF(382, 270))
+        tp.cubicTo(QPointF(360, 250), QPointF(354, 200), QPointF(352, 129))
         on = "touch" in b
-        tg = QLinearGradient(0, 130, 0, 278)
-        tg.setColorAt(0, QColor("#2E3540"))
-        tg.setColorAt(1, QColor("#161B22"))
-        g.setPen(QPen(QColor("#FFFFFF") if on else QColor("#3A424E"), 2 if on else 1.4))
-        g.setBrush(self._grad(QRectF(340, 130, 320, 148)) if on else tg)
+        tg = QLinearGradient(0, 129, 0, 278)
+        tg.setColorAt(0, QColor("#FBFCFD"))
+        tg.setColorAt(1, QColor("#E3E8ED"))
+        g.setPen(QPen(QColor("#FFFFFF") if on else QColor("#A9B3BE"), 2 if on else 1.4))
+        g.setBrush(self._grad(QRectF(352, 129, 296, 149)) if on else tg)
         g.drawPath(tp)
         light = self.light or QColor(self.palette_.accent)
         for side in (-1, 1):
-            strip = QPainterPath()
-            x0 = 500 + side * 166
-            strip.moveTo(x0, 134)
-            strip.cubicTo(QPointF(x0 + side * 2, 210), QPointF(500 + side * 152, 262), QPointF(500 + side * 120, 282))
+            strip = QPainterPath(QPointF(500 + side * 152, 134))
+            strip.cubicTo(QPointF(500 + side * 150, 205), QPointF(500 + side * 142, 252), QPointF(500 + side * 118, 276))
             glow = QColor(light)
             glow.setAlpha(80)
             g.setBrush(Qt.NoBrush)
-            g.setPen(QPen(glow, 14, Qt.SolidLine, Qt.RoundCap))
+            g.setPen(QPen(glow, 12, Qt.SolidLine, Qt.RoundCap))
             g.drawPath(strip)
-            g.setPen(QPen(light, 5, Qt.SolidLine, Qt.RoundCap))
+            g.setPen(QPen(light, 4, Qt.SolidLine, Qt.RoundCap))
             g.drawPath(strip)
-        if s.touch is not None:
-            x, y = s.touch
-            dot = QPointF(366 + x * 268, 138 + y * 132)
+        for touch in (s.touch, getattr(s, "touch2", None)):
+            if touch is None:
+                continue
+            x, y = touch
+            dot = QPointF(380 + x * 240, 140 + y * 126)
             g.setPen(QPen(QColor("#FFFFFF"), 2))
             g.setBrush(self._grad(QRectF(dot.x() - 13, dot.y() - 13, 26, 26)))
             g.drawEllipse(dot, 13, 13)
-        # LEDs de jogador
+        # LEDs de jogador (logo abaixo do touchpad)
         lit = {0: [], 1: [2], 2: [1, 3], 3: [0, 2, 4], 4: [0, 1, 3, 4], 5: [0, 1, 2, 3, 4]}.get(self.players or 0, [])
         for i in range(5):
-            r = QRectF(472 + i * 12, 286, 7, 3)
+            r = QRectF(472 + i * 12, 288, 7, 3)
             g.setPen(Qt.NoPen)
-            g.setBrush(QColor("#FFFFFF") if i in lit else QColor("#2A313A"))
+            g.setBrush(QColor("#FFFFFF") if i in lit else QColor("#3A424D"))
             g.drawRoundedRect(r, 1.5, 1.5)
-        # Create / Options
-        for name, cx, ang in (("select", 314, -22), ("start", 686, 22)):
+        # Create / Options: pílulas finas nos cantos do touchpad
+        for name, cx, ang in (("select", 326, -14), ("start", 674, 14)):
             g.save()
-            g.translate(cx, 160)
+            g.translate(cx, 168)
             g.rotate(ang)
-            self._button(g, QRectF(-7, -20, 14, 40), name in b, base="#1A1F26", rim="#59636F", radius=7)
+            self._button(g, QRectF(-7, -19, 14, 38), name in b, base="#C7CED6", rim="#8C96A2", radius=7)
             g.restore()
-        self._ps_dpad(g, QPointF(232, 254), b)
+        self._ps_dpad(g, QPointF(267, 262), b)
         for name, color in PS_COLORS.items():
             dx, dy = FACE_OFF[name]
-            r = QRectF(768 + dx * 56 - 27, 254 + dy * 56 - 27, 54, 54)
+            r = QRectF(733 + dx * 56 - 26, 262 + dy * 56 - 26, 52, 52)
             on = name in b
-            self._button(g, r, on, base="#1C2129", rim="#6B7480")
             if on:
                 g.setPen(Qt.NoPen)
                 halo = QColor(color)
                 halo.setAlpha(90)
                 g.setBrush(halo)
                 g.drawEllipse(r.center(), 33, 33)
-                self._button(g, r, True)
-            self._ps_symbol(g, r, name, QColor("#FFFFFF") if on else QColor(color))
-        self._stick(g, QPointF(378, 380), s.lx, s.ly, "l3" in b, "L", raw.lx if raw else None, raw.ly if raw else None)
-        self._stick(g, QPointF(622, 380), s.rx, s.ry, "r3" in b, "R", raw.rx if raw else None, raw.ry if raw else None)
-        # PS, mudo e alto-falante
-        r = QRectF(479, 344, 42, 42)
+            self._button(g, r, on, base="#E9EDF1", rim="#8C96A2")
+            self._ps_symbol(g, r, name, QColor("#FFFFFF") if on else QColor("#7A8592"))
+        # alto-falante, analógicos, PS e mudo
+        g.setPen(Qt.NoPen)
+        g.setBrush(QColor("#05070A"))
+        for row, n in ((0, 5), (1, 4)):
+            for i in range(n):
+                g.drawEllipse(QPointF(500 - (n - 1) * 6 + i * 12, 318 + row * 9), 2.2, 2.2)
+        self._stick(g, QPointF(379, 365), s.lx, s.ly, "l3" in b, "L", raw.lx if raw else None, raw.ly if raw else None)
+        self._stick(g, QPointF(621, 365), s.rx, s.ry, "r3" in b, "R", raw.rx if raw else None, raw.ry if raw else None)
+        r = QRectF(482, 352, 36, 36)
         self._button(g, r, "home" in b, base="#1E242C", rim="#6B7480")
         self._ps_logo(g, r.center(), QColor("#FFFFFF") if "home" in b else QColor("#C7D0DA"))
-        mute_r = QRectF(474, 398, 52, 14)
+        mute_r = QRectF(478, 400, 44, 11)
         if self.mute in (1, 2):
             g.setPen(Qt.NoPen)
             g.setBrush(QColor(255, 120, 40, 120))
             g.drawRoundedRect(mute_r.adjusted(-5, -5, 5, 5), 10, 10)
         self._button(g, mute_r, "mute" in b, base="#E57A2E" if self.mute in (1, 2) else "#1E242C",
-                     rim="#6B7480", radius=7)
-        g.setPen(Qt.NoPen)
-        g.setBrush(QColor("#0B0E12"))
-        for i in range(7):
-            for j in range(2):
-                g.drawEllipse(QPointF(470 + i * 10 + j * 5, 428 + j * 7), 1.7, 1.7)
+                     rim="#6B7480", radius=5.5)
         if getattr(self.pad, "edge", False):
-            self._button(g, QRectF(330, 470, 52, 22), "fn_l" in b, radius=11)
-            self._button(g, QRectF(618, 470, 52, 22), "fn_r" in b, radius=11)
-            self._button(g, QRectF(170, 556, 70, 28), "paddle_l" in b, radius=14)
-            self._button(g, QRectF(760, 556, 70, 28), "paddle_r" in b, radius=14)
-            self._text(g, QRectF(170, 556, 70, 28), "Pá", 12, "#C9D2DC")
-            self._text(g, QRectF(760, 556, 70, 28), "Pá", 12, "#C9D2DC")
+            self._button(g, QRectF(262, 418, 46, 18), "fn_l" in b, radius=9)
+            self._button(g, QRectF(692, 418, 46, 18), "fn_r" in b, radius=9)
+            self._text(g, QRectF(262, 418, 46, 18), "Fn", 11, "#C9D2DC")
+            self._text(g, QRectF(692, 418, 46, 18), "Fn", 11, "#C9D2DC")
+            self._button(g, QRectF(150, 540, 66, 26), "paddle_l" in b, radius=13)
+            self._button(g, QRectF(784, 540, 66, 26), "paddle_r" in b, radius=13)
+            self._text(g, QRectF(150, 540, 66, 26), "Pá", 12, "#C9D2DC")
+            self._text(g, QRectF(784, 540, 66, 26), "Pá", 12, "#C9D2DC")
 
     def _ps_dpad(self, g: QPainter, c: QPointF, b: set[str]) -> None:
         """D-pad do DualSense: quatro setas separadas, apontando para o centro."""
@@ -415,75 +783,89 @@ class PadView(QWidget, ThemedWidget):
     def _xbox(self, g: QPainter, generic: bool) -> None:
         s, b = self.state, self.state.buttons
         raw = self.raw
-        self._trigger(g, QRectF(200, 78, 155, 92), s.lt, "Gatilho E" if generic else "LT", True)
-        self._trigger(g, QRectF(645, 78, 155, 92), s.rt, "Gatilho D" if generic else "RT", False)
-        body = mirror_path(XB_HALF, 168)
-        shell = QLinearGradient(0, 120, 0, 620)
-        shell.setColorAt(0, QColor("#343B45"))
-        shell.setColorAt(0.5, QColor("#232931"))
-        shell.setColorAt(1, QColor("#14181D"))
-        g.setPen(QPen(QColor("#545E6A"), 2))
+        self._trigger(g, QRectF(205, 44, 150, 84), s.lt, "Gatilho E" if generic else "LT", True)
+        self._trigger(g, QRectF(645, 44, 150, 84), s.rt, "Gatilho D" if generic else "RT", False)
+        body = mirror_path(XB_HALF, 122)
+        shell = QLinearGradient(0, 110, 0, 620)
+        shell.setColorAt(0, QColor("#353C46"))
+        shell.setColorAt(0.5, QColor("#242A32"))
+        shell.setColorAt(1, QColor("#15191E"))
+        g.setPen(QPen(QColor("#5A6470"), 2))
         g.setBrush(shell)
         g.drawPath(body)
-        # brilho do plástico na parte de cima
+        self._bumper(g, QRectF(176, 98, 200, 30), "l1" in b, "" if generic else "LB", True)
+        self._bumper(g, QRectF(624, 98, 200, 30), "r1" in b, "" if generic else "RB", False)
         gloss = QPainterPath()
-        gloss.addEllipse(QRectF(250, 150, 500, 120))
-        gl = QLinearGradient(0, 150, 0, 270)
-        gl.setColorAt(0, QColor(255, 255, 255, 22))
+        gloss.addEllipse(QRectF(230, 116, 540, 140))
+        gl = QLinearGradient(0, 116, 0, 256)
+        gl.setColorAt(0, QColor(255, 255, 255, 24))
         gl.setColorAt(1, QColor(255, 255, 255, 0))
         g.setPen(Qt.NoPen)
         g.setBrush(gl)
         g.drawPath(gloss.intersected(body))
-        self._bumper(g, QRectF(188, 112, 178, 34), "l1" in b, "" if generic else "LB", True)
-        self._bumper(g, QRectF(634, 112, 178, 34), "r1" in b, "" if generic else "RB", False)
-        self._stick(g, QPointF(290, 268), s.lx, s.ly, "l3" in b, "L", raw.lx if raw else None, raw.ly if raw else None)
-        self._xb_dpad(g, QPointF(400, 404), b)
-        self._stick(g, QPointF(612, 404), s.rx, s.ry, "r3" in b, "R", raw.rx if raw else None, raw.ry if raw else None)
+        # emendas das empunhaduras (parte texturizada)
+        g.setBrush(Qt.NoBrush)
+        g.setPen(QPen(QColor(255, 255, 255, 34), 1.6))
+        for sx in (-1, 1):
+            seam = QPainterPath(QPointF(500 + sx * 300, 330))
+            seam.cubicTo(QPointF(500 + sx * 312, 420), QPointF(500 + sx * 320, 520), QPointF(500 + sx * 300, 600))
+            g.drawPath(seam)
+            inner = QPainterPath(QPointF(500 + sx * 246, 520))
+            inner.cubicTo(QPointF(500 + sx * 262, 560), QPointF(500 + sx * 280, 590), QPointF(500 + sx * 300, 606))
+            g.drawPath(inner)
+        self._stick(g, QPointF(283, 258), s.lx, s.ly, "l3" in b, "L", raw.lx if raw else None, raw.ly if raw else None)
+        self._xb_dpad(g, QPointF(380, 392), b)
+        self._stick(g, QPointF(620, 392), s.rx, s.ry, "r3" in b, "R", raw.rx if raw else None, raw.ry if raw else None)
         if generic:
             pressed = set(s.raw_buttons)
             count = max(12, max(pressed, default=0))
             for i in range(count):
-                r = QRectF(668 + (i % 4) * 48, 196 + (i // 4) * 48, 40, 40)
+                r = QRectF(640 + (i % 4) * 48, 186 + (i // 4) * 48, 40, 40)
                 self._button(g, r, (i + 1) in pressed, base="#1A1F26", rim="#6B7480")
                 self._text(g, r, str(i + 1), 14, "#FFFFFF" if (i + 1) in pressed else "#C9D2DC")
             return
         for name, (sym, color) in XB_FACE.items():
             dx, dy = FACE_OFF[name]
-            r = QRectF(728 + dx * 52 - 25, 268 + dy * 52 - 25, 50, 50)
+            r = QRectF(716 + dx * 54 - 25, 258 + dy * 54 - 25, 50, 50)
             on = name in b
-            self._button(g, r, on, base="#15191F", rim="#5E6874")
+            self._button(g, r, on, base="#15191F", rim="#7A8592")
             self._text(g, r, sym, 22, "#FFFFFF" if on else color)
         # View, Menu e Share
-        for name, cx in (("select", 444), ("start", 556)):
-            r = QRectF(cx - 15, 262, 30, 30)
+        for name, cx in (("select", 442), ("start", 558)):
+            r = QRectF(cx - 15, 240, 30, 30)
             on = name in b
-            self._button(g, r, on, base="#15191F", rim="#5E6874")
+            self._button(g, r, on, base="#15191F", rim="#7A8592")
             g.setPen(QPen(QColor("#FFFFFF") if on else QColor("#C9D2DC"), 1.8))
             g.setBrush(Qt.NoBrush)
             if name == "select":
-                g.drawRoundedRect(QRectF(cx - 7, 271, 10, 8), 1.5, 1.5)
-                g.drawRoundedRect(QRectF(cx - 3, 275, 10, 8), 1.5, 1.5)
+                g.drawRoundedRect(QRectF(cx - 7, 249, 10, 8), 1.5, 1.5)
+                g.drawRoundedRect(QRectF(cx - 3, 253, 10, 8), 1.5, 1.5)
             else:
                 for dy in (-5, 0, 5):
-                    g.drawLine(QPointF(cx - 7, 277 + dy), QPointF(cx + 7, 277 + dy))
-        share = QRectF(487, 312, 26, 16)
-        self._button(g, share, "share" in b, base="#15191F", rim="#5E6874", radius=8)
-        # botão Xbox com a esfera
-        r = QRectF(464, 176, 72, 72)
+                    g.drawLine(QPointF(cx - 7, 255 + dy), QPointF(cx + 7, 255 + dy))
+        share = QRectF(484, 284, 32, 18)
+        on = "share" in b
+        self._button(g, share, on, base="#15191F", rim="#7A8592", radius=9)
+        g.setPen(QPen(QColor("#FFFFFF") if on else QColor("#C9D2DC"), 1.5))
+        g.drawLine(QPointF(500, 288), QPointF(500, 296))
+        g.drawLine(QPointF(495, 292), QPointF(500, 288))
+        g.drawLine(QPointF(505, 292), QPointF(500, 288))
+        # botão Xbox, logo abaixo da borda de cima
+        r = QRectF(470, 150, 60, 60)
         on = "home" in b
         if on:
             g.setPen(Qt.NoPen)
             g.setBrush(QColor(255, 255, 255, 60))
-            g.drawEllipse(r.center(), 46, 46)
+            g.drawEllipse(r.center(), 40, 40)
         self._button(g, r, on, base="#1B2027", rim="#C8D2DC")
         c = r.center()
         col = QColor("#FFFFFF") if on else QColor("#DCE3EA")
-        g.setPen(QPen(col, 2.4))
+        g.setPen(QPen(col, 2.2))
         g.setBrush(Qt.NoBrush)
-        g.drawEllipse(c, 20, 20)
+        g.drawEllipse(c, 17, 17)
         for sx in (-1, 1):
-            arc = QPainterPath(QPointF(c.x() + sx * 15, c.y() - 13))
-            arc.quadTo(QPointF(c.x(), c.y() - 2), QPointF(c.x() - sx * 15, c.y() + 13))
+            arc = QPainterPath(QPointF(c.x() + sx * 12, c.y() - 11))
+            arc.quadTo(QPointF(c.x(), c.y() - 2), QPointF(c.x() - sx * 12, c.y() + 11))
             g.drawPath(arc)
 
     def _xb_dpad(self, g: QPainter, c: QPointF, b: set[str]) -> None:
@@ -515,3 +897,75 @@ class PadView(QWidget, ThemedWidget):
         g.setPen(Qt.NoPen)
         g.setBrush(QColor("#20262D"))
         g.drawRect(QRectF(c.x() - 14, c.y() - 14, 28, 28))
+
+
+class MotionView(QWidget, ThemedWidget):
+    """Giroscópio e acelerômetro do PlayStation: nível de bolha (inclinação) e barras de rotação (°/s)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setObjectName("clear")
+        self.setMinimumHeight(150)
+        self.gyro = (0.0, 0.0, 0.0)
+        self.accel = (0.0, 1.0, 0.0)
+
+    def set_motion(self, gyro, accel) -> None:
+        self.gyro = gyro or (0.0, 0.0, 0.0)
+        self.accel = accel or (0.0, 1.0, 0.0)
+        self.update()
+
+    def paintEvent(self, _event) -> None:  # noqa: N802
+        from .. import gamepad as gp
+
+        p = self.palette_
+        g = QPainter(self)
+        g.setRenderHint(QPainter.Antialiasing)
+        h = self.height()
+        # nível de bolha
+        r = min(h - 30, 120) / 2
+        c = QPointF(r + 6, h / 2 - 8)
+        g.setPen(QPen(QColor(p.tint(.8, p.line)), 2))
+        g.setBrush(QColor(p.raised))
+        g.drawEllipse(c, r, r)
+        g.drawLine(QPointF(c.x() - r, c.y()), QPointF(c.x() + r, c.y()))
+        g.drawLine(QPointF(c.x(), c.y() - r), QPointF(c.x(), c.y() + r))
+        roll, pitch = gp.tilt(self.accel)
+        bx = max(-1.0, min(1.0, roll / 60)) * (r - 12)
+        by = max(-1.0, min(1.0, pitch / 60)) * (r - 12)
+        dot = QPointF(c.x() + bx, c.y() + by)
+        g.setPen(QPen(QColor("#FFFFFF"), 2))
+        grad = QLinearGradient(QPointF(dot.x() - 11, 0), QPointF(dot.x() + 11, 0))
+        grad.setColorAt(0, QColor(p.accent))
+        grad.setColorAt(1, QColor(p.amber))
+        g.setBrush(grad)
+        g.drawEllipse(dot, 11, 11)
+        f = QFont(self.font())
+        f.setPixelSize(12)
+        g.setFont(f)
+        g.setPen(QColor(p.muted))
+        g.drawText(QRectF(c.x() - r - 6, h - 22, 2 * r + 12, 18), Qt.AlignCenter,
+                   f"Inclinação {roll:+.0f}° / {pitch:+.0f}°")
+        # barras do giroscópio
+        x0 = 2 * r + 40
+        w = max(80.0, self.width() - x0 - 90)
+        for i, (name, v) in enumerate(zip(("X (arfagem)", "Y (guinada)", "Z (rolagem)"), self.gyro)):
+            y = 14 + i * 40
+            g.setPen(QColor(p.muted))
+            g.drawText(QRectF(x0, y, w, 16), Qt.AlignLeft | Qt.AlignVCenter, name)
+            g.setPen(QColor(p.text))
+            g.drawText(QRectF(x0 + w + 8, y + 14, 82, 18), Qt.AlignLeft | Qt.AlignVCenter, f"{v:+.0f} °/s")
+            track = QRectF(x0, y + 18, w, 12)
+            g.setPen(Qt.NoPen)
+            g.setBrush(QColor(p.raised))
+            g.drawRoundedRect(track, 6, 6)
+            frac = max(-1.0, min(1.0, v / 500))
+            mid = track.center().x()
+            bar = QRectF(min(mid, mid + frac * w / 2), track.top(), abs(frac) * w / 2, track.height())
+            bg = QLinearGradient(track.topLeft(), track.topRight())
+            bg.setColorAt(0, QColor(p.accent))
+            bg.setColorAt(1, QColor(p.amber))
+            g.setBrush(bg)
+            g.drawRoundedRect(bar, 6, 6)
+            g.setPen(QPen(QColor(p.tint(.6, p.text)), 1))
+            g.drawLine(QPointF(mid, track.top() - 2), QPointF(mid, track.bottom() + 2))
+        g.end()
