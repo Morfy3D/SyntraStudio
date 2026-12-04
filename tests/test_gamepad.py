@@ -197,3 +197,81 @@ def test_haptic_dsp():
         assert len(a) == len(b) > 1000 and max(map(abs, a + b)) <= 1.5
     out = pa.interleave(4, 3, {2: [0.5, 0.5, 0.5], 3: [-0.5]})
     assert list(out) == [0, 0, 0.5, -0.5, 0, 0, 0.5, 0, 0, 0, 0.5, 0]
+
+
+def test_virtual_slot_never_steals_the_real_pad_and_loop_guard():
+    import time as _t
+
+    class FakeX:
+        available = True
+
+        def __init__(self):
+            self.slots = {0: (0, 0, 0, 0, 0, 0, 0)}
+
+        def state(self, slot):
+            v = self.slots.get(slot)
+            if v is None:
+                return None
+            from types import SimpleNamespace
+            return SimpleNamespace(wButtons=v[0], bLeftTrigger=v[1], bRightTrigger=v[2], sThumbLX=v[3],
+                                   sThumbLY=v[4], sThumbRX=v[5], sThumbRY=v[6])
+
+        def battery(self, slot):
+            return None
+
+    class FakeTarget:
+        def __init__(self, pad_id):
+            self.pad_id, self.slot, self.reported, self.created = pad_id, None, 0, _t.monotonic()
+
+    class FakeV:
+        def __init__(self):
+            self.t = {}
+
+        def update(self, pad_id, state, hide):
+            self.t.setdefault(pad_id, FakeTarget(pad_id))
+            xs.slots[1] = (0, 0, 0, 0, 0, 0, 0)  # o virtual aparece no slot 1 (mas o driver disse 0)
+
+        def active(self, pad_id):
+            return pad_id in self.t
+
+        def remove(self, pad_id):
+            self.t.pop(pad_id, None)
+            xs.slots.pop(1, None)
+
+        def slots(self):
+            return {t.slot for t in self.t.values() if t.slot is not None}
+
+        def pending(self):
+            return [t for t in self.t.values() if t.slot is None]
+
+        def assign(self, t, slot):
+            t.slot = slot
+
+        def created_at(self, pad_id):
+            return self.t[pad_id].created if pad_id in self.t else None
+
+        def count(self):
+            return len(self.t)
+
+    cfg = {"drift": {"on": True}}
+    svc = GamepadService(lambda _id: cfg)
+    xs = FakeX()
+    svc.xinput = xs
+    svc.vpads = FakeV()
+    import sys
+    plat = sys.platform
+    sys.platform = "win32"
+    try:
+        for _ in range(4):
+            svc._scan_xinput(full=True)
+    finally:
+        sys.platform = plat
+    assert [p.id for p in svc.pads()] == ["xbox:0"]  # o real continua; o virtual (slot 1) não vira controle
+    assert svc.vpads.slots() == {1}
+    assert svc.vpads.active("xbox:0")
+    # trava: o real cai duas vezes logo após criar o virtual -> pausa o virtual
+    svc._lost("xbox:0")
+    svc._pads["xbox:0"] = Pad("xbox:0", "X", "xbox", "XInput")
+    svc.vpads.t["xbox:0"] = FakeTarget("xbox:0")
+    svc._lost("xbox:0")
+    assert "xbox:0" in svc._drift_blocked

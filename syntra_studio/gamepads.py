@@ -188,6 +188,8 @@ class GamepadService:
         self._mic: dict[str, bool] = {}
         self._keys_down: dict[str, set[int]] = {}
         self._spk_test_until = 0.0
+        self._flaps: dict[str, list[float]] = {}   # quedas logo depois de criar o virtual
+        self._drift_blocked: set[str] = set()      # virtual desligado nesta sessão (evita loop)
         self.audio = None  # pad_audio.PadAudio, criado quando algo usa o áudio do controle
 
     # -- ciclo de vida -------------------------------------------------------------------
@@ -223,6 +225,9 @@ class GamepadService:
         pad = self._pads.get(pad_id)
         if pad is None or not self.drift_cfg(pad_id).get("on"):
             return "Desligado: os jogos leem o controle real."
+        if pad_id in self._drift_blocked:
+            return ("Controle virtual pausado: o controle real caía toda vez que o virtual era criado. A correção fica "
+                    "sem efeito nos jogos até reiniciar o Syntra.")
         if pad.family == "generic":
             return "Este controle não está no modo Xbox: o controle virtual só funciona com PlayStation e Xbox."
         if self.vpads is not None and self.vpads.active(pad_id):
@@ -237,7 +242,10 @@ class GamepadService:
 
     def _feed_virtual(self, pad: Pad) -> None:
         cfg = self.drift_cfg(pad.id)
-        on = bool(cfg.get("on")) and pad.family in ("ps5", "ps4", "xbox")
+        on = bool(cfg.get("on")) and pad.family in ("ps5", "ps4", "xbox") and pad.id not in self._drift_blocked
+        if not cfg.get("on"):  # desligar e ligar de novo tenta outra vez
+            self._drift_blocked.discard(pad.id)
+            self._flaps.pop(pad.id, None)
         if not on:
             if self.vpads is not None and self.vpads.active(pad.id):
                 self.vpads.remove(pad.id)
@@ -360,16 +368,20 @@ class GamepadService:
         names = self._xinput_names() if full else []
         virtual = self.vpads.slots() if self.vpads is not None else set()
         for slot in slots:
-            if slot in virtual:
-                if f"xbox:{slot}" in self._pads:
-                    self._lost(f"xbox:{slot}")
-                continue
+            if slot in virtual and slot not in self._xslots:
+                continue  # nunca derruba um controle real por causa do virtual
             st = x.state(slot)
             pad_id = f"xbox:{slot}"
             if st is None:
                 if slot in self._xslots:
                     self._lost(pad_id)
                 continue
+            if slot not in self._xslots and self.vpads is not None:
+                pend = self.vpads.pending()
+                if pend:  # slot novo logo depois de criar um virtual: é o virtual, não um controle real
+                    t = next((t for t in pend if t.reported == slot), pend[0])
+                    self.vpads.assign(t, slot)
+                    continue
             s = gp.parse_xinput(st.wButtons, st.bLeftTrigger, st.bRightTrigger, st.sThumbLX, st.sThumbLY,
                                 st.sThumbRX, st.sThumbRY)
             pad = self._pads.get(pad_id)
@@ -412,6 +424,16 @@ class GamepadService:
                 log.info("controle desconectado: %s", pad.name)
         if r is not None:
             r.stop()
+        if pad is not None and self.vpads is not None and self.vpads.active(pad_id):
+            born = self.vpads.created_at(pad_id) or 0.0
+            if time.monotonic() - born < 10.0:  # caiu logo depois de criar o virtual
+                now = time.monotonic()
+                flaps = [t for t in self._flaps.get(pad_id, []) if now - t < 60] + [now]
+                self._flaps[pad_id] = flaps
+                if len(flaps) >= 2:
+                    self._drift_blocked.add(pad_id)
+                    log.warning("controle virtual de %s pausado: o controle real caiu %d vezes logo após criar",
+                                pad_id, len(flaps))
         self._release_keys(pad_id)
         self._mic.pop(pad_id, None)
         if self.vpads is not None and self.vpads.active(pad_id):

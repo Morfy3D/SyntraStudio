@@ -17,6 +17,7 @@ import os
 import subprocess
 import sys
 import threading
+import time
 from ctypes import wintypes
 from pathlib import Path
 
@@ -97,7 +98,9 @@ class _Target:
         self.handle = handle
         self.pad_id = pad_id
         self.hidden = hidden
-        self.slot: int | None = None
+        self.slot: int | None = None      # slot do XInput, confirmado pelo serviço (o que apareceu de novo)
+        self.reported: int | None = None  # o que o driver disse logo ao criar (pode vir errado: 0)
+        self.created = time.monotonic()
         self.callback = None
         self.last: tuple | None = None
 
@@ -167,6 +170,20 @@ class VirtualPads:
         with self._lock:
             return {t.slot for t in self._targets.values() if t.slot is not None}
 
+    def pending(self) -> list[_Target]:
+        """Virtuais criados há pouco cujo slot ainda não apareceu no XInput."""
+        with self._lock:
+            return [t for t in self._targets.values() if t.slot is None and time.monotonic() - t.created < 5.0]
+
+    def assign(self, t: _Target, slot: int) -> None:
+        with self._lock:
+            t.slot = slot
+        log.info("controle virtual de %s está no slot %d do XInput", t.pad_id, slot)
+
+    def created_at(self, pad_id: str) -> float | None:
+        t = self._targets.get(pad_id)
+        return t.created if t is not None else None
+
     def count(self) -> int:
         return len(self._targets)
 
@@ -194,7 +211,7 @@ class VirtualPads:
         dll.vigem_target_x360_register_notification(self.client, handle, t.callback, None)
         idx = wintypes.ULONG(0)
         if dll.vigem_target_x360_get_user_index(self.client, handle, ctypes.byref(idx)) == 0x20000000:
-            t.slot = int(idx.value)
+            t.reported = int(idx.value)  # só uma pista: logo após criar o driver chega a responder o slot do real
         # esconde o controle real dos jogos (o Syntra continua vendo: está na lista de apps liberados)
         if hide and HIDHIDE_CLI.exists():
             hidhide_cli("--app-reg", sys.executable)
