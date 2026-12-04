@@ -270,3 +270,103 @@ def check_bt_crc(report: bytes, seed: int = 0xA2) -> bool:
         return False
     crc = zlib.crc32(bytes([seed]) + bytes(report[:-4])) & 0xFFFFFFFF
     return crc.to_bytes(4, "little") == bytes(report[-4:])
+
+
+# ------------------------------------------------------------------------------------ correção de drift
+def correct_stick(x: float, y: float, cal: dict | None) -> tuple[float, float]:
+    """Centro calibrado + zona morta radial (com reescala, sem "degrau") + alcance máximo.
+
+    ``cal``: {"cx", "cy"} centro medido em repouso, {"inner"} zona morta (0-0.5), {"outer"} alcance (0.5-1).
+    """
+    if not cal:
+        return x, y
+    x -= float(cal.get("cx", 0.0))
+    y -= float(cal.get("cy", 0.0))
+    inner = max(0.0, min(0.5, float(cal.get("inner", 0.0))))
+    outer = max(inner + 0.05, min(1.0, float(cal.get("outer", 1.0))))
+    mag = (x * x + y * y) ** 0.5
+    if mag <= inner or mag == 0:
+        return 0.0, 0.0
+    scaled = min(1.0, (mag - inner) / (outer - inner))
+    return x / mag * scaled, y / mag * scaled
+
+
+def correct_trigger(v: float, deadzone: float) -> float:
+    dz = max(0.0, min(0.5, float(deadzone or 0)))
+    return 0.0 if v <= dz else min(1.0, (v - dz) / (1 - dz))
+
+
+def apply_drift(state: PadState, cfg: dict | None) -> PadState:
+    """Estado corrigido (cópia). ``cfg`` = {"l": cal, "r": cal, "lt": zona, "rt": zona}."""
+    if not cfg:
+        return state
+    from dataclasses import replace
+
+    lx, ly = correct_stick(state.lx, state.ly, cfg.get("l"))
+    rx, ry = correct_stick(state.rx, state.ry, cfg.get("r"))
+    return replace(state, buttons=set(state.buttons), lx=lx, ly=ly, rx=rx, ry=ry,
+                   lt=correct_trigger(state.lt, cfg.get("lt", 0)), rt=correct_trigger(state.rt, cfg.get("rt", 0)))
+
+
+def suggest_calibration(samples: list[tuple[float, float]]) -> dict:
+    """Com o analógico solto: centro médio e a menor zona morta que cobre o tremor (com folga)."""
+    if not samples:
+        return {"cx": 0.0, "cy": 0.0, "inner": 0.05}
+    cx = sum(s[0] for s in samples) / len(samples)
+    cy = sum(s[1] for s in samples) / len(samples)
+    noise = max(((x - cx) ** 2 + (y - cy) ** 2) ** 0.5 for x, y in samples)
+    inner = round(max(0.03, min(0.35, noise * 1.5 + 0.03)), 2)
+    return {"cx": round(cx, 4), "cy": round(cy, 4), "inner": inner}
+
+
+def drift_amount(samples: list[tuple[float, float]]) -> float:
+    """Quanto o analógico solto foge do centro (0-1): pior caso das amostras."""
+    return max((((x * x + y * y) ** 0.5) for x, y in samples), default=0.0)
+
+
+# ------------------------------------------------------------------------------------ controle virtual
+XUSB_BITS = {name: bit for bit, name in XINPUT_BITS.items()}
+DS4_BITS = {"west": 1 << 4, "south": 1 << 5, "east": 1 << 6, "north": 1 << 7, "l1": 1 << 8, "r1": 1 << 9,
+            "l2b": 1 << 10, "r2b": 1 << 11, "select": 1 << 12, "start": 1 << 13, "l3": 1 << 14, "r3": 1 << 15}
+_HAT_OF = {("up",): 0, ("right", "up"): 1, ("right",): 2, ("down", "right"): 3, ("down",): 4, ("down", "left"): 5,
+           ("left",): 6, ("left", "up"): 7}
+
+
+def _s16(v: float) -> int:
+    return max(-32768, min(32767, int(round(v * 32767))))
+
+
+def _u8(v: float) -> int:
+    return max(0, min(255, int(round(v * 255))))
+
+
+def to_xusb(s: PadState) -> tuple[int, int, int, int, int, int, int]:
+    """(botões, LT, RT, LX, LY, RX, RY) no formato do XInput (Y para cima positivo)."""
+    buttons = 0
+    for name in s.buttons:
+        buttons |= XUSB_BITS.get(name, 0)
+    return buttons, _u8(s.lt), _u8(s.rt), _s16(s.lx), _s16(-s.ly), _s16(s.rx), _s16(-s.ry)
+
+
+def to_ds4(s: PadState) -> tuple[int, int, int, int, int, int, int, int]:
+    """(LX, LY, RX, RY, botões com hat, especiais, L2, R2) no formato do DualShock 4 (0-255, Y para baixo)."""
+    def axis(v: float) -> int:
+        return max(0, min(255, int(round(128 + v * 127.5))))
+
+    hat = _HAT_OF.get(tuple(sorted(d for d in ("up", "down", "left", "right") if d in s.buttons)), 8)
+    buttons = hat
+    for name in s.buttons:
+        buttons |= DS4_BITS.get(name, 0)
+    special = (1 if "home" in s.buttons else 0) | (2 if "touch" in s.buttons else 0)
+    return axis(s.lx), axis(s.ly), axis(s.rx), axis(s.ry), buttons, special, _u8(s.lt), _u8(s.rt)
+
+
+def instance_id(hid_path: str) -> str:
+    """Caminho de interface HID (hid#vid_..#..#{guid}) -> instance path do dispositivo (HID/VID_../..)."""
+    p = hid_path.lstrip("/\\")
+    if p[:1] in ("?", ".") and p[1:2] in ("/", "\\"):
+        p = p[2:]
+    parts = p.split("#")
+    if len(parts) >= 3 and parts[-1].startswith("{"):
+        parts = parts[:-1]
+    return "\\".join(parts).upper()

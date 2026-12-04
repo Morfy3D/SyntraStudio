@@ -1055,7 +1055,11 @@ class SettingsPage(QWidget):
                                                      "oficial (winget).")
         self.drv_rows = {}
         for key, name, why in (("pawnio", "PawnIO", "RGB da memória RAM, partes da placa-mãe, fans e sensores"),
-                               ("rtss", "RivaTuner", "overlay dentro de qualquer jogo, até em tela cheia exclusiva")):
+                               ("rtss", "RivaTuner", "overlay dentro de qualquer jogo, até em tela cheia exclusiva"),
+                               ("vigembus", "ViGEmBus", "controle virtual da correção de drift (só com a correção "
+                                                        "ligada)"),
+                               ("hidhide", "HidHide", "esconde o controle real dos jogos quando a correção de "
+                                                      "drift está ligada")):
             row = QHBoxLayout()
             st = label("", None)
             st.setMinimumWidth(360)
@@ -1083,7 +1087,8 @@ class SettingsPage(QWidget):
         name, _st, b = self.drv_rows[key]
         b.setEnabled(False)
         b.setText("Instalando…")
-        fn = drivers.install_pawnio if key == "pawnio" else rtss.install_with_winget
+        fn = {"pawnio": drivers.install_pawnio, "rtss": rtss.install_with_winget,
+              "vigembus": drivers.install_vigembus, "hidhide": drivers.install_hidhide}[key]
 
         def done(res, exc):
             ok, msg = res if exc is None else (False, str(exc))
@@ -1099,7 +1104,8 @@ class SettingsPage(QWidget):
     def _drivers_state(self) -> None:
         from .. import drivers, rtss
 
-        for key, ok in (("pawnio", drivers.pawnio_installed()), ("rtss", rtss.installed())):
+        for key, ok in (("pawnio", drivers.pawnio_installed()), ("rtss", rtss.installed()),
+                        ("vigembus", drivers.vigembus_installed()), ("hidhide", drivers.hidhide_installed())):
             name, st, b = self.drv_rows[key]
             st.setText(f"<b>{name}</b>&nbsp;&nbsp;" + ("<span style='color:#3fd47a'>● instalado</span>" if ok
                                                        else "<span style='color:#ffb020'>● não instalado</span>"))

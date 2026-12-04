@@ -12,6 +12,7 @@ A detecção roda numa thread; cada controle HID tem a própria thread de leitur
 from __future__ import annotations
 
 import logging
+import sys
 import threading
 import time
 import zlib
@@ -37,6 +38,7 @@ class Pad:
     vid: int = 0
     pid: int = 0
     edge: bool = False
+    hide: list[str] = field(default_factory=list)  # instance paths que o HidHide esconde (controle virtual)
 
     @property
     def has_light(self) -> bool:
@@ -107,6 +109,7 @@ class _HidReader:
                 if st is not None:
                     self.pad.state = st
                     self.pad.updated = time.monotonic()
+                    self.service._feed_virtual(self.pad)
                     if (self.pad.family == "ps5" and self.info.bluetooth and data[0] == 0x01
                             and time.monotonic() - getattr(self, "_kick", 0) > 1.0):
                         self._kick = time.monotonic()  # ainda no modo simples: pede o completo de novo
@@ -172,6 +175,7 @@ class GamepadService:
         self.version = 0
         self.xinput = None
         self._hid_pads = []
+        self.vpads = None  # vpad.VirtualPads, criado na primeira correção de drift ligada
 
     # -- ciclo de vida -------------------------------------------------------------------
     def start(self) -> None:
@@ -187,6 +191,64 @@ class GamepadService:
         if self._thread is not None:
             self._thread.join(timeout=1.5)
             self._thread = None
+        if self.vpads is not None:
+            try:
+                self.vpads.close()
+            except Exception:  # noqa: BLE001
+                log.exception("fechando controles virtuais")
+
+    # -- correção de drift: controle virtual ---------------------------------------------------
+    def drift_cfg(self, pad_id: str) -> dict:
+        return (self.settings_for(pad_id) or {}).get("drift") or {}
+
+    def virtual_status(self, pad_id: str) -> str:
+        """Texto para a página: o que está acontecendo com o controle virtual deste controle."""
+        pad = self._pads.get(pad_id)
+        if pad is None or not self.drift_cfg(pad_id).get("on"):
+            return "Desligado: os jogos leem o controle real."
+        if pad.family == "generic":
+            return "Este controle não está no modo Xbox: o controle virtual só funciona com PlayStation e Xbox."
+        if self.vpads is not None and self.vpads.active(pad_id):
+            from . import drivers
+
+            hidden = drivers.hidhide_installed()
+            return ("Controle virtual ativo: os jogos recebem o controle corrigido"
+                    + (" e o real fica escondido pelo HidHide." if hidden else
+                       ". Sem o HidHide, o jogo também vê o controle real (instale em Ajustes)."))
+        err = self.vpads.error if self.vpads is not None else ""
+        return f"Controle virtual indisponível: {err}" if err else "Ligando o controle virtual…"
+
+    def _feed_virtual(self, pad: Pad) -> None:
+        cfg = self.drift_cfg(pad.id)
+        on = bool(cfg.get("on")) and pad.family in ("ps5", "ps4", "xbox")
+        if not on:
+            if self.vpads is not None and self.vpads.active(pad.id):
+                self.vpads.remove(pad.id)
+            return
+        if sys.platform != "win32":
+            return
+        if self.vpads is None:
+            from .vpad import VirtualPads
+
+            self.vpads = VirtualPads(self._game_rumble)
+        try:
+            self.vpads.update(pad.id, gp.apply_drift(pad.state, cfg), pad.hide)
+        except Exception:  # noqa: BLE001
+            log.exception("controle virtual de %s", pad.id)
+
+    def _game_rumble(self, pad_id: str, large: int, small: int) -> None:
+        """Vibração que o jogo mandou para o controle virtual -> controle real."""
+        pad = self._pads.get(pad_id)
+        if pad is None:
+            return
+        if pad.family == "xbox" and self.xinput is not None:
+            self.xinput.vibrate(int(pad_id.split(":")[1]), large / 255, small / 255)
+        elif pad.family == "ps5":
+            r = self._readers.get(pad_id)
+            if r is not None:
+                out = self.output_for(pad_id)
+                out.rumble = (large, small)
+                r.send(out, force=True)
 
     def pads(self) -> list[Pad]:
         with self._lock:
@@ -198,6 +260,14 @@ class GamepadService:
     # -- detecção ------------------------------------------------------------------------
     def _loop(self) -> None:
         from .gamepad_win import XInput
+
+        if sys.platform == "win32":
+            try:
+                from .vpad import restore_hidden
+
+                restore_hidden()  # o app pode ter caído com um controle escondido
+            except Exception:  # noqa: BLE001
+                log.exception("HidHide")
 
         try:
             self.xinput = XInput()
@@ -239,7 +309,7 @@ class GamepadService:
                 continue
             pad = Pad(pid, gp.brand_name(info.vid, info.pid, info.product), fam,
                       "Bluetooth" if info.bluetooth else "USB", vid=info.vid, pid=info.pid,
-                      edge=info.pid == 0x0DF2)
+                      edge=info.pid == 0x0DF2, hide=[gp.instance_id(info.path)])
             reader = _HidReader(self, info, pad)
             with self._lock:
                 self._pads[pid] = pad
@@ -248,9 +318,18 @@ class GamepadService:
             log.info("controle conectado: %s (%s, %04X:%04X)", pad.name, pad.connection, info.vid, info.pid)
             reader.start()
 
-    def _xinput_names(self) -> list[tuple[str, int, int]]:
-        named = [(gp.brand_name(i.vid, i.pid, i.product), i.vid, i.pid)
+    def _xinput_names(self) -> list[tuple[str, int, int, str]]:
+        named = [(gp.brand_name(i.vid, i.pid, i.product), i.vid, i.pid, i.path)
                  for i in sorted(self._hid_pads, key=lambda i: i.path) if i.xinput]
+        virtual = self.vpads.count() if self.vpads is not None else 0
+        if virtual:  # os Xbox 360 virtuais (045E:028E) não são controles reais
+            keep, skip = [], virtual
+            for n in reversed(named):
+                if skip and n[1] == 0x045E and n[2] == 0x028E:
+                    skip -= 1
+                    continue
+                keep.append(n)
+            named = list(reversed(keep))
         return named
 
     def _scan_xinput(self, full: bool) -> None:
@@ -259,7 +338,12 @@ class GamepadService:
             return
         slots = range(4) if full else list(self._xslots)
         names = self._xinput_names() if full else []
+        virtual = self.vpads.slots() if self.vpads is not None else set()
         for slot in slots:
+            if slot in virtual:
+                if f"xbox:{slot}" in self._pads:
+                    self._lost(f"xbox:{slot}")
+                continue
             st = x.state(slot)
             pad_id = f"xbox:{slot}"
             if st is None:
@@ -279,7 +363,8 @@ class GamepadService:
             if full:
                 connected = sorted(self._xslots)
                 if names and len(names) >= len(connected):
-                    name, vid, pid = names[connected.index(slot)] if slot in connected else names[0]
+                    name, vid, pid, path = names[connected.index(slot)] if slot in connected else names[0]
+                    pad.hide = [gp.instance_id(path)]
                     if name != pad.name:
                         pad.name, pad.vid, pad.pid = name, vid, pid
                         self.version += 1
@@ -293,6 +378,7 @@ class GamepadService:
                 s.battery, s.charging = pad.state.battery, pad.state.charging
             pad.state = s
             pad.updated = time.monotonic()
+            self._feed_virtual(pad)
 
     def _lost(self, pad_id: str) -> None:
         with self._lock:
@@ -306,6 +392,8 @@ class GamepadService:
                 log.info("controle desconectado: %s", pad.name)
         if r is not None:
             r.stop()
+        if self.vpads is not None and self.vpads.active(pad_id):
+            self.vpads.remove(pad_id)
 
     # -- comandos --------------------------------------------------------------------------
     def output_for(self, pad_id: str) -> gp.DualSenseOutput:

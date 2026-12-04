@@ -105,3 +105,30 @@ def test_service_output_from_settings():
 
     devs[0].set_frame({0: [RGB(9, 8, 7)]})
     assert svc._sync["ps5:y"] == (9, 8, 7)
+
+
+def test_drift_correction():
+    cal = gp.suggest_calibration([(0.08, -0.05), (0.09, -0.06), (0.07, -0.04)])
+    assert abs(cal["cx"] - 0.08) < 1e-6 and abs(cal["cy"] + 0.05) < 1e-6 and 0.03 <= cal["inner"] < 0.1
+    assert gp.correct_stick(0.08, -0.05, cal) == (0.0, 0.0)
+    x, y = gp.correct_stick(1.0, 0.0, {"inner": 0.1, "outer": 0.9})
+    assert x == 1.0 and y == 0.0
+    x, _ = gp.correct_stick(0.5, 0.0, {"inner": 0.1, "outer": 0.9})
+    assert abs(x - 0.5) < 1e-9
+    assert gp.correct_trigger(0.05, 0.1) == 0 and gp.correct_trigger(1.0, 0.1) == 1.0
+    st = gp.PadState(lx=0.06, ly=0.0, lt=0.04)
+    out = gp.apply_drift(st, {"l": {"inner": 0.1}, "lt": 0.05})
+    assert out.lx == 0 and out.lt == 0 and st.lx == 0.06
+    assert gp.apply_drift(st, None) is st
+    assert abs(gp.drift_amount([(0.03, 0.04)]) - 0.05) < 1e-9
+
+
+def test_virtual_reports_and_instance_id():
+    s = gp.PadState(buttons={"south", "up", "right", "l1", "home"}, lx=1.0, ly=-1.0, lt=0.5)
+    b, lt, rt, lx, ly, rx, ry = gp.to_xusb(s)
+    assert b == 0x1000 | 0x0001 | 0x0008 | 0x0100 | 0x0400 and lt == 128 and lx == 32767 and ly == 32767
+    lx, ly, rx, ry, buttons, special, l2, r2 = gp.to_ds4(s)
+    assert lx == 255 and ly == 0 and rx == 128 and buttons & 0xF == 1 and buttons & (1 << 5) and special == 1
+    assert gp.to_ds4(gp.PadState())[4] & 0xF == 8
+    path = "\\\\?\\hid#vid_054c&pid_0ce6&mi_03#7&1a2b3c&0&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}"
+    assert gp.instance_id(path) == r"HID\VID_054C&PID_0CE6&MI_03\7&1A2B3C&0&0000"
