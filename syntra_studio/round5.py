@@ -13,7 +13,6 @@ import sys
 import threading
 import time
 from dataclasses import dataclass, replace
-from typing import Callable
 
 log = logging.getLogger(__name__)
 

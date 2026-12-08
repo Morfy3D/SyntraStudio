@@ -42,9 +42,9 @@ def test_prefs_roundtrip_and_recent_colors(tmp_path):
 def test_prefs_tolerate_bad_file(tmp_path):
     (tmp_path / "ui.json").write_text('{"theme": "rosa", "recent_colors": ["#12345", 7]}', encoding="utf-8")
     q = UiPrefs.load(tmp_path / "ui.json")
-    assert q.theme == "system" and q.recent_colors == []
+    assert q.theme == "syntra" and q.recent_colors == []
     (tmp_path / "ui.json").write_text("{quebrado", encoding="utf-8")
-    assert UiPrefs.load(tmp_path / "ui.json").theme == "system"
+    assert UiPrefs.load(tmp_path / "ui.json").theme == "syntra"
 
 
 # -------------------------------------------------------------------- perfis
@@ -240,7 +240,7 @@ def test_bell_shows_update_and_themes(qapp, window):
     assert win.titlebar.bell.has_news
     win.updates._on_found(None, False)
     assert not win.titlebar.bell.has_news
-    for choice in ("light", "dark", "system"):
+    for choice in ("light", "black", "syntra"):
         win.set_theme_choice(choice)
     for key in ["all", "canvas", "games", "fans", "profiles", "settings"] + [f"dev:{d.id}" for d in win.devices]:
         win.go(key)
@@ -394,6 +394,7 @@ def test_card_panel_animation_has_no_jumps(qapp, window):
     win.resize(1500, 760)
     win.go("games")
     page = win.games_page
+    page._filter("all")  # o teste precisa de várias fileiras
     _wait(qapp, lambda: False, 200)
     cols = page._cols
     sel, below = page.cards[cols], page.cards[min(len(page.cards) - 1, 2 * cols)]
@@ -475,6 +476,8 @@ def test_games_installed_first_and_search(qapp, window):
     page.refresh()
     ids = [c.info.id for c in page.shown()]
     assert ids[:2] == ["valorant", "rust"]  # instalados sobem, na ordem de sempre
+    assert sorted(ids) == ["rust", "valorant"]  # "Meus jogos": só os instalados ou ligados
+    page._filter("all")
     page.search.setText("elden")
     assert [c.info.id for c in page.shown()] == ["eldenring"] and not page.empty.isVisible()
     page.search.setText("PoKéMoN")
@@ -737,6 +740,7 @@ def test_settings_shows_drivers(qapp, window, monkeypatch):
     monkeypatch.setattr(rtss, "installed", lambda: True)
     win.go("settings")
     page = win.settings_page
+    page.show_tab("integrations")
     assert "não instalado" in page.drv_rows["pawnio"][1].text() and page.drv_rows["pawnio"][2].isVisibleTo(page)
     assert not page.drv_rows["rtss"][2].isVisibleTo(page)
 
@@ -891,3 +895,180 @@ def test_round5_sensor_widgets_are_drawn_on_media_frames_and_sent_rotated(qapp, 
     page._display_image(media, send=False)
     assert not any(page._preview_frame.pixelColor(x, y).green() > 150 for x in range(0, 200, 3)
                    for y in range(0, 120, 3))
+
+
+def test_device_photo_official_custom_and_drawing(qapp, window, tmp_path, monkeypatch):
+    from PySide6.QtGui import QColor, QImage, QPainter
+
+    from syntra_studio.gui import device_photos as dp
+
+    usb = r"HID: \\?\hid#vid_1532&pid_024e&mi_03#8&1&0&0000"
+    assert dp.razer_pid(usb) == 0x024E and 0x024E in dp.IMAGES
+    assert dp.razer_pid("HID: VID&00021532_PID&0095") == 0x0095
+    assert dp.razer_pid("I2C: 0x58") is None
+    assert all(url.startswith("https://") and ".razer" in url for url in dp.IMAGES.values())
+
+    def shot(path):  # produto no meio de uma margem transparente
+        img = QImage(600, 600, QImage.Format_ARGB32)
+        img.fill(0)
+        g = QPainter(img)
+        g.fillRect(100, 200, 400, 150, QColor("#202020"))
+        g.end()
+        img.save(str(path), "PNG")
+
+    asked = []
+    win = window
+    monkeypatch.setattr(win.photos, "_download", lambda url, target: (asked.append(url), shot(target)))
+    dev = win.devices[0].id
+    assert win.photos.image(dev) is None  # aparelho sem código Razer: fica o desenho
+    win.photos.register(dev, "Teclado", usb)
+    assert _wait(qapp, lambda: win.photos.image(dev) is not None)
+    img = win.photos.image(dev)
+    assert (img.width(), img.height()) == (400, 150)  # a sobra transparente saiu
+    assert asked == [dp.IMAGES[0x024E]]
+
+    mine = tmp_path / "minha.png"
+    shot(mine)
+    assert win.photos.set_custom(dev, str(mine))
+    mine.unlink()  # vale a cópia guardada
+    assert _wait(qapp, lambda: win.photos.image(dev) is not None)
+    assert not win.photos.set_custom(dev, str(tmp_path / "nao-existe.png"))
+    win.photos.set_choice(dev, "off")
+    assert win.photos.image(dev) is None
+    win.photos.set_choice(dev, "")
+    assert _wait(qapp, lambda: win.photos.image(dev) is not None)
+    win.go("home")
+    assert win.home_page.bars[dev].photo() is not None
+
+
+def test_device_photo_from_library_by_name(qapp, window, tmp_path, monkeypatch):
+    from PySide6.QtGui import QColor, QImage
+
+    from syntra_studio.gui import device_photos as dp
+
+    img = QImage(40, 20, QImage.Format_ARGB32)
+    img.fill(QColor("red"))
+    img.save(str(tmp_path / "nollie-8ch.png"))
+    monkeypatch.setattr(dp, "LIBRARY", tmp_path)
+    assert dp.library_photo("Nollie 8CH") and not dp.library_photo("Nollie 16CH")
+    window.photos.register("novo", "Nollie 8CH", "")
+    assert _wait(qapp, lambda: window.photos.image("novo") is not None)
+
+
+def test_device_photo_library_links():
+    from pathlib import Path
+
+    from syntra_studio.gui import device_photos as dp
+
+    def got(name, location=""):
+        return Path(dp.library_photo(name, location)).name
+
+    assert got("Gainward GeForce RTX 3080 Phoenix") == "gainward-rtx-3080-phoenix.png"
+    assert got("MSI", r"HID: \\?\hid#vid_1462&pid_7c56#x") == "msi-mpg-b550-gaming-plus.png"
+    assert got("MSI", r"HID: \\?\hid#vid_1462&pid_7d25#x") == ""  # outra placa MSI: não herda a foto
+    assert got("Nollie 8CH") == got("Nollie 12CH") == "nollie.png"
+    assert got("Corsair Dominator Platinum RGB") == "corsair-dominator.png"
+    assert got("Corsair Vengeance RGB PRO") == ""
+
+
+def test_device_photo_from_github_library(qapp, window, tmp_path, monkeypatch):
+    import hashlib
+    import json
+    import urllib.error
+
+    from PySide6.QtCore import QBuffer, QByteArray, QIODevice
+    from PySide6.QtGui import QColor, QImage
+
+    from syntra_studio.gui import device_photos as dp
+
+    def png(color):
+        img = QImage(30, 20, QImage.Format_ARGB32)
+        img.fill(QColor(color))
+        raw = QByteArray()
+        buf = QBuffer(raw)
+        buf.open(QIODevice.WriteOnly)
+        img.save(buf, "PNG")
+        return bytes(raw.data())
+
+    files, state = {"mouse-novo.png": png("red")}, {"etag": "1", "error": 0}
+
+    def sha(data):
+        return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+
+    def fetch(url, headers=None):
+        if state["error"]:
+            raise urllib.error.HTTPError(url, state["error"], "x", {}, None)
+        if url != dp.ONLINE:
+            return files[url.rsplit("/", 1)[1]], ""
+        if headers and headers.get("If-None-Match") == state["etag"]:
+            raise urllib.error.HTTPError(url, 304, "x", {}, None)
+        items = [{"type": "file", "name": n, "sha": sha(d), "download_url": dp.ONLINE_FILES + n}
+                 for n, d in files.items()]
+        items.append({"type": "file", "name": "../fora.png", "sha": "0" * 40, "download_url": dp.ONLINE_FILES + "a"})
+        items.append({"type": "file", "name": "outro.png", "sha": "0" * 40, "download_url": "https://exemplo.com/a"})
+        return json.dumps(items).encode(), state["etag"]
+
+    monkeypatch.setattr(dp, "_fetch", fetch)
+    photos = window.photos
+    photos.register("m", "Mouse Novo", "")
+    assert photos.image("m") is None
+    photos.online = True
+
+    def color():
+        img = photos.image("m")
+        return img.pixelColor(5, 5).name() if img else ""
+
+    def sync():
+        photos.refresh()
+        assert _wait(qapp, lambda: not photos._syncing)
+
+    sync()
+    assert set(photos._index["files"]) == {"mouse-novo.png"}
+    assert _wait(qapp, lambda: color() == "#ff0000")
+    sync()  # 304: continua igual
+    state["error"] = 403
+    sync()  # limite do GitHub: continua com a guardada
+    assert color() == "#ff0000"
+    state.update(error=0, etag="2")
+    files["mouse-novo.png"] = png("blue")
+    sync()
+    assert _wait(qapp, lambda: color() == "#0000ff")
+    assert photos.has_automatic("m")
+
+
+def test_suspend_turns_leds_off_and_resume_restores(qapp, window):
+    win = window
+    sent = {}
+    for d in win.devices:
+        real = d.set_frame
+        d.set_frame = lambda frame, d=d, real=real: (sent.__setitem__(d.id, frame), real(frame))
+    win.manager.apply_all()
+    win.power_event(0x0004)
+    assert win.manager.engine.paused
+    lit = [d for d in win.devices if not d.static_only]
+    assert lit and all(all(c.r + c.g + c.b == 0 for z in sent[d.id].values() for c in z) for d in lit)
+    sent.clear()
+    win.manager.engine.tick()
+    assert not sent  # nada reacende enquanto está suspenso
+    win.power_event(0x0012)
+    idle(qapp, win)
+    assert not win.manager.engine.paused
+    win.manager.engine.tick()
+    assert sent
+
+
+def test_overlay_tab_summary_of_all_and_device_page_layout(qapp, window):
+    win = window
+    win.go("overlay")
+    assert win.nav_items["overlay"].isChecked() and not win.nav_items["settings"].isChecked()
+    win.go("all")
+    assert win.all_page.preview.count == len(win.included_devices()) == 3
+    assert win.all_page.preview.title
+    win.go(f"dev:{win.devices[0].id}")
+    page = win.device_page
+    assert page.editor.pad.isVisibleTo(page) and not page.editor.no_colors.isVisibleTo(page)
+    page.editor.chips.buttons["rainbow"].click()  # efeito com cores próprias
+    assert not page.editor.pad.isVisibleTo(page) and page.editor.no_colors.isVisibleTo(page)
+    page._arrange(True)
+    assert page.columns.getItemPosition(page.columns.indexOf(page.side))[:2] == (1, 0)
+

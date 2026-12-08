@@ -149,6 +149,7 @@ class EffectEngine:
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._t0 = time.monotonic()
+        self.paused = False  # PC suspendendo: nada pode reacender os LEDs
         # Identificar: dispositivo -> (aparelho, zona ou None, fim, ao terminar)
         self.canvas = None  # Canvas compartilhado (efeito "canvas")
         self.game = None  # GameService: com um jogo aberto, a cena dele vai por cima do efeito
@@ -175,6 +176,15 @@ class EffectEngine:
             self._states.setdefault(device.id, EffectState())
             self._dirty.add(device.id)
 
+    def pause(self) -> None:
+        with self._tick_lock:  # espera o quadro em andamento terminar
+            self.paused = True
+
+    def resume(self) -> None:
+        with self._lock:
+            self._dirty.update(self._jobs)  # efeitos parados também precisam ser reenviados
+        self.paused = False
+
     def start(self) -> None:
         if self._thread and self._thread.is_alive():
             return
@@ -190,7 +200,8 @@ class EffectEngine:
     def tick(self) -> None:
         """Renderiza um quadro para todos os jobs (público para testes)."""
         with self._tick_lock:
-            self._tick()
+            if not self.paused:
+                self._tick()
 
     def _tick(self) -> None:
         t = time.monotonic() - self._t0

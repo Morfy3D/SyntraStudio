@@ -8,6 +8,8 @@ Preferências, personalização e perfis ficam em ``store.py``.
 from __future__ import annotations
 
 import argparse
+import ctypes
+import ctypes.wintypes
 import faulthandler
 import logging
 import logging.handlers
@@ -16,11 +18,12 @@ import sys
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QPoint, QRectF, QSize, Qt, QTimer, QUrl
-from PySide6.QtGui import QAction, QColor, QDesktopServices, QIcon, QKeySequence, QPainter, QPixmap, QShortcut
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, Qt, QTimer, QUrl
+from PySide6.QtGui import (QBrush, QColor, QDesktopServices, QFont, QIcon, QKeySequence, QLinearGradient,
+                           QPainter, QPen, QPixmap, QShortcut)
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (
-    QApplication, QButtonGroup, QFrame, QScrollArea, QSizePolicy, QHBoxLayout, QMainWindow, QMenu, QMessageBox, QPushButton, QStackedWidget,
+    QApplication, QButtonGroup, QFrame, QScrollArea, QHBoxLayout, QMainWindow, QMenu, QMessageBox, QPushButton, QStackedWidget,
     QSystemTrayIcon, QVBoxLayout, QWidget,
 )
 
@@ -29,13 +32,15 @@ from ..config import config_dir
 from ..devices.base import Device
 from ..effects import EffectState
 from ..manager import Manager
+from . import glass
 from . import theme as themes
-from .editor import mode_info, norm_mode, preview_frame
+from .editor import norm_mode, preview_frame
 from ..fans import FanService
 from ..games import GameService
 from ..isengard import IsengardService
 from ..round5 import Round5Service
 from .canvas_page import CanvasFeed, CanvasPage
+from .device_photos import DevicePhotos
 from .fans_page import FansPage
 from .isengard_page import IsengardPage
 from .round5_page import Round5Page
@@ -44,8 +49,8 @@ from .pages import AllPage, DevicePage, NameDialog, ProfilesPage, SettingsPage
 from .store import ProfileStore, UiPrefs
 from .update_ui import UpdateController
 from .widgets import (
-    DeviceTile, HudBackdrop, vivid,
-    ElidedLabel, LightBar, ThemedWidget, Throttle, TitleBar, Toast, button, default_icon, icon_pixmap, label,
+    DeviceTile, HudBackdrop,
+    ThemedWidget, Throttle, TitleBar, Toast, button, default_icon, icon_pixmap, label,
     make_icon,
 )
 from .worker import HardwareWorker
@@ -72,63 +77,111 @@ def app_icon() -> QIcon:
     return QIcon(pm)
 
 
-class NavItem(QPushButton):
-    """Item da lateral: ícone, nome e (para dispositivos) a faixa de luz ao vivo."""
+class NavItem(QPushButton, ThemedWidget):
+    """Item da lateral, todo pintado aqui (o stylesheet do Qt serrilha cantos com degradê).
 
-    def __init__(self, key: str, text: str, icon: str, with_bar: bool) -> None:
+    A tela aberta fica roxa e acesa; o RGB ON GAME é o item em destaque, com borda em degradê mesmo parado.
+    """
+
+    def __init__(self, key: str, text: str, icon: str) -> None:
         super().__init__()
         self.key = key
         self.icon_name = icon
-        self.setObjectName("nav")
+        self.hero = key == "games"
+        self.label_ = text
+        self.setObjectName("navHero" if self.hero else "nav")
         self.setCheckable(True)
         self.setCursor(Qt.PointingHandCursor)
         self.setFocusPolicy(Qt.TabFocus)
         self.setAccessibleName(text)
-        lay = QHBoxLayout(self)
-        lay.setContentsMargins(14, 8, 14, 8)
-        lay.setSpacing(12)
-        self.icon_lbl = label()
-        self.icon_lbl.setFixedSize(20, 20)
-        self.icon_lbl.setAttribute(Qt.WA_TransparentForMouseEvents)
-        lay.addWidget(self.icon_lbl, 0, Qt.AlignVCenter)
-        col = QVBoxLayout()
-        col.setSpacing(5)
-        self.text = ElidedLabel(text)
-        self.text.setAttribute(Qt.WA_TransparentForMouseEvents)
-        self.text.setMinimumWidth(self.text.fontMetrics().horizontalAdvance(text) + 6)
-        if not with_bar:  # Perfis/Ajustes: texto inteiro, sem encurtar
-            self.text.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Preferred)
-            self.text.setFixedWidth(round(self.text.fontMetrics().horizontalAdvance(text) * 1.25) + 12)  # folga: a fonte do tema chega depois
-            self.setMinimumWidth(self.text.width() + 20 + 11 + 24)
-        col.addWidget(self.text)
-        self.bar = None
-        if with_bar:
-            self.bar = LightBar(4)
-            self.bar.setAttribute(Qt.WA_TransparentForMouseEvents)
-            col.addWidget(self.bar)
-        lay.addLayout(col, 1)
-        self.err = label("", "error")
-        self.err.setAttribute(Qt.WA_TransparentForMouseEvents)
-        lay.addWidget(self.err)
-        self.setMinimumHeight(52 if with_bar else 46)
-        if key == "games":  # o RGB ON GAME se destaca dos outros
-            self.setObjectName("navHero")
-            self.text.setStyleSheet("font-weight: 700; letter-spacing: 0.5px;")
-            self.text.setMinimumWidth(0)
-            self.text.setMaximumWidth(16777215)
-            self.text.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
-            self.setMinimumWidth(0)  # cabe na largura da barra, sem passar da borda
-            self.setMinimumHeight(54)
-
-    def set_theme(self, p) -> None:
-        hero = self.key == "games"
-        self.icon_lbl.setPixmap(icon_pixmap(self.icon_name, p.accent if (self.isChecked() or hero) else p.text, 20))
-        if self.bar is not None:
-            self.bar.set_theme(p)
+        self.setFixedHeight(72 if self.hero else 62)
 
     def set_text(self, text: str) -> None:
-        self.text.setText(text)
+        self.label_ = text
         self.setAccessibleName(text)
+        self.update()
+
+    def enterEvent(self, ev) -> None:  # noqa: N802
+        self.update()
+        super().enterEvent(ev)
+
+    def leaveEvent(self, ev) -> None:  # noqa: N802
+        self.update()
+        super().leaveEvent(ev)
+
+    def paintEvent(self, _ev) -> None:  # noqa: N802
+        p = self.palette_
+        g = QPainter(self)
+        g.setRenderHint(QPainter.Antialiasing)
+        r = QRectF(self.rect()).adjusted(6, 5, -6, -5)
+        on, hover = self.isChecked(), self.underMouse()
+        if on:
+            g.setBrush(glass.violet_fill(r))
+            g.setPen(QPen(QColor(p.accent if p.flat else "#BE7BFF"), 1.6))
+            g.drawRoundedRect(r, 14, 14)
+        elif self.hero:
+            fill = QLinearGradient(r.topLeft(), r.topRight())
+            fill.setColorAt(0, glass.alpha(p.accent, .34 if hover else .22))
+            fill.setColorAt(1, glass.alpha(p.amber, .52 if hover else .36))
+            edge = QLinearGradient(r.topLeft(), r.topRight())
+            edge.setColorAt(0, QColor(p.accent))
+            edge.setColorAt(1, QColor(p.amber))
+            g.setBrush(fill)
+            g.setPen(QPen(QBrush(edge), 1.6))
+            g.drawRoundedRect(r, 14, 14)
+        elif hover:
+            g.setBrush(QColor(p.raised) if p.flat else glass.alpha("#7A5CFF", .18))
+            g.setPen(Qt.NoPen)
+            g.drawRoundedRect(r, 14, 14)
+        color = "#FFFFFF" if on else p.text
+        size = 26 if self.hero else 24
+        g.drawPixmap(QPointF(r.left() + 18, r.center().y() - size / 2), icon_pixmap(self.icon_name, color, size, 1.7))
+        f = QFont(self.font())
+        f.setPixelSize(15 if self.hero else 16)
+        f.setWeight(QFont.Bold if self.hero or on else QFont.DemiBold)
+        if self.hero:
+            f.setLetterSpacing(QFont.AbsoluteSpacing, .8)
+        g.setFont(f)
+        g.setPen(QColor(color))
+        x = r.left() + 62
+        g.drawText(QRectF(x, r.top(), r.right() - x - 6, r.height()), Qt.AlignVCenter | Qt.AlignLeft,
+                   g.fontMetrics().elidedText(self.label_, Qt.ElideRight, int(r.right() - x - 6)))
+        if self.hasFocus() and not on:
+            g.setBrush(Qt.NoBrush)
+            g.setPen(QPen(QColor(p.accent), 1.5, Qt.DashLine))
+            g.drawRoundedRect(r.adjusted(3, 3, -3, -3), 11, 11)
+        g.end()
+
+
+class SidebarPanel(QFrame, ThemedWidget):
+    """A coluna da lateral: reta, separada do conteúdo por uma linha igual à do cabeçalho."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setObjectName("sidebar")
+
+    def paintEvent(self, _ev) -> None:  # noqa: N802
+        p = self.palette_
+        g = QPainter(self)
+        g.fillRect(self.rect(), QColor(p.surface) if p.flat else QColor(30, 32, 88, 80))
+        line = QColor(p.line) if p.flat else QColor(130, 140, 220, 90)
+        g.fillRect(self.width() - 1, 0, 1, self.height(), line)
+        g.end()
+
+
+class WheelStrip(QScrollArea):
+    """Faixa horizontal de aparelhos: a roda do mouse anda para os lados."""
+
+    def wheelEvent(self, ev) -> None:  # noqa: N802
+        bar = self.horizontalScrollBar()
+        delta = ev.angleDelta().y() or ev.angleDelta().x()
+        bar.setValue(bar.value() - delta)
+        ev.accept()
+
+
+# telas que pertencem a "Dispositivos" (aparelhos + iluminação num lugar só)
+def device_family(key: str) -> bool:
+    return key in ("all", "canvas", "isengard", "round5") or key.startswith(("dev:", "pad:"))
 
 
 class ConflictBar(QFrame):
@@ -250,6 +303,8 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.manager = manager
         self.prefs = UiPrefs.load()
+        self.photos = DevicePhotos(self.prefs)
+        self._suspended = False
         self.profiles = ProfileStore()
         self.palette = themes.resolve(self.prefs.theme)
         self.devices: list[Device] = []
@@ -259,7 +314,8 @@ class MainWindow(QMainWindow):
         self.last_mode: dict[str, str] = {}
         self.lights_on = True
         self.current_profile: str | None = None
-        self.current = "all"
+        self.current = "home"
+        self._last_device = "all"
         self.scanning = False
         self.last_update_check = 0.0
         self._rescan_again: bool | None = None
@@ -283,26 +339,32 @@ class MainWindow(QMainWindow):
         rl.setSpacing(0)
         self._apply_edges()
         self.titlebar = TitleBar(self)
-        self.titlebar.theme_btn.clicked.connect(self._theme_menu)
+        self.titlebar.profile_btn.clicked.connect(self._profile_menu)
+        self.titlebar.theme_btn.clicked.connect(
+            lambda: self.set_theme_choice({"syntra": "black", "black": "light"}.get(self.palette.name, "syntra")))
         self.titlebar.bell.clicked.connect(self._open_notifications)
         rl.addWidget(self.titlebar)
         body = QHBoxLayout()
         body.setSpacing(0)
         body.setContentsMargins(0, 0, 0, 0)
-        glow = QFrame()
-        glow.setFixedWidth(1)
-        glow.setStyleSheet("background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #5FE1FF, stop:1 #B14DFF);")
         body.addWidget(self._build_sidebar())
-        body.addWidget(glow)
         right = QVBoxLayout()
         right.setContentsMargins(0, 0, 0, 0)
         right.setSpacing(0)
+        bars = QVBoxLayout()
+        bars.setContentsMargins(28, 0, 28, 0)
+        bars.setSpacing(8)
         self.conflict_bar = ConflictBar(self)
-        right.addWidget(self.conflict_bar)
+        bars.addWidget(self.conflict_bar)
         self.restart_bar = ConflictBar(self)
-        right.addWidget(self.restart_bar)
+        bars.addWidget(self.restart_bar)
         self.driver_bar = ConflictBar(self)  # aviso geral: driver PawnIO faltando
-        right.addWidget(self.driver_bar)
+        bars.addWidget(self.driver_bar)
+        right.addLayout(bars)
+        self.device_header = self._build_device_header()
+        right.addWidget(self.device_header)
+        self.strip = self._build_strip()
+        right.addWidget(self.strip)
         self.stack = QStackedWidget()
         right.addWidget(self.stack, 1)
         body.addLayout(right, 1)
@@ -341,8 +403,13 @@ class MainWindow(QMainWindow):
         self.overlay_page = OverlayPage(self)
         self.profiles_page = ProfilesPage(self)
         self.settings_page = SettingsPage(self)
+        from .home_page import HomePage
+
+        self.home_page = HomePage(self)
+        self.photos.loaded.connect(self.home_page.photo_loaded)
+        self.photos.loaded.connect(self._photo_loaded)
         self.device_page: DevicePage | None = None
-        for p in (self.all_page, self.canvas_page, self.games_page, self.fans_page, self.isengard_page,
+        for p in (self.home_page, self.all_page, self.canvas_page, self.games_page, self.fans_page, self.isengard_page,
                   self.round5_page, self.overlay_page,
                   self.profiles_page, self.settings_page):
             self.stack.addWidget(p)
@@ -361,13 +428,10 @@ class MainWindow(QMainWindow):
         self._save_timer = QTimer(self, singleShot=True, interval=800)
         self._save_timer.timeout.connect(self._save_config)
         QShortcut(QKeySequence("F5"), self, activated=lambda: self.scan(rescan=True))
-        try:
-            QApplication.instance().styleHints().colorSchemeChanged.connect(
-                lambda *_: self.prefs.theme == "system" and self.apply_theme())
-        except AttributeError:
-            pass
         self._setup_tray()
-        self.go("all")
+        self.go("home")
+        self.root.setFocusPolicy(Qt.ClickFocus)  # ao abrir, nenhum botão aparece marcado pelo foco
+        self.root.setFocus()
         self._check_pawnio()
         from .. import autostart
 
@@ -376,92 +440,134 @@ class MainWindow(QMainWindow):
 
     # ============================================================ estrutura
     def _build_sidebar(self) -> QFrame:
-        """Barra lateral esquerda: Todos, dispositivos (rola verticalmente), Canvas, Fans, Perfis e Ajustes."""
-        side = QFrame()
-        side.setObjectName("sidebar")
-        side.setFixedWidth(250)
+        """RGB ON GAME em destaque no topo; Início, Dispositivos, Fans, Overlay, Perfis e Ajustes; o estado embaixo."""
+        side = SidebarPanel()
+        side.setFixedWidth(272)
         lay = QVBoxLayout(side)
-        lay.setContentsMargins(16, 16, 16, 16)
-        lay.setSpacing(8)
+        lay.setContentsMargins(14, 14, 14, 18)
+        lay.setSpacing(2)
         self.nav_group = QButtonGroup(self)
         self.nav_items: dict = {}
-        lay.addWidget(self._group("JOGOS"))
-        lay.addWidget(self._nav("games", "RGB ON GAME", "game", False))
-        lay.addWidget(self._group("ILUMINAÇÃO"))
-        self.all_item = self._nav("all", "Todos os dispositivos", "all", True)
-        lay.addWidget(self.all_item)
-        lay.addWidget(self._nav("canvas", "Canvas", "light", False))
-        head = QHBoxLayout()
-        head.setContentsMargins(4, 6, 0, 0)
-        head.addWidget(label("Dispositivos", "small"))
-        head.addStretch()
-        self.scan_btn = button("", "square", tip="Procurar dispositivos de novo (F5)")
-        self.scan_btn.setFixedSize(30, 30)
-        self.scan_btn.clicked.connect(lambda: self.scan(rescan=True))
-        head.addWidget(self.scan_btn)
-        lay.addLayout(head)
-        self.track = QScrollArea()
-        self.track.setFrameShape(QFrame.NoFrame)
-        self.track.setWidgetResizable(True)
-        self.track.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.track.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        inner = QWidget()
-        inner.setObjectName("clear")
-        self.dev_list = QVBoxLayout(inner)
-        self.dev_list.setContentsMargins(0, 0, 0, 0)
-        self.dev_list.setSpacing(6)
-        self.dev_empty = label("", "small")
-        self.dev_list.addWidget(self.dev_empty)
-        self.isengard_item = self._nav("isengard", "SuperFrame Isengard", "fan", True)
-        self.isengard_item.setVisible(False)
-        self.dev_list.addWidget(self.isengard_item)
-        self.round5_item = self._nav("round5", "ROUND5 Zephyro", "fan", True)
-        self.round5_item.setVisible(False)
-        self.dev_list.addWidget(self.round5_item)
-        self.dev_list.addStretch()
-        self.track.setWidget(inner)
-        lay.addWidget(self.track, 1)
-        lay.addWidget(self._group("SISTEMA"))
-        lay.addWidget(self._nav("fans", "Fans", "fan", False))
-        lay.addWidget(self._nav("overlay", "Overlay", "gpu", False))
-        lay.addSpacing(4)
-        lay.addWidget(self._hline())
-        lay.addSpacing(4)
-        lay.addWidget(self._nav("profiles", "Perfis", "profiles", False))
-        lay.addWidget(self._nav("settings", "Ajustes", "settings", False))
+        lay.addWidget(self._nav_side("games", "RGB ON GAME", "pad"))
+        lay.addSpacing(8)
+        for key, text, icon in (("home", "Início", "home"), ("devices", "Dispositivos", "monitor"),
+                                ("fans", "Fans", "fan"), ("overlay", "Overlay", "gauge"),
+                                ("profiles", "Perfis", "profiles"),
+                                ("settings", "Ajustes", "settings")):
+            lay.addWidget(self._nav_side(key, text, icon))
+        lay.addStretch()
         self.status = label("", "small")
         lay.addWidget(self.status)
         return side
 
-    def _group(self, title: str) -> QLabel:
-        """Título de grupo da barra lateral (JOGOS, ILUMINAÇÃO, SISTEMA)."""
-        g = label(title, "navGroup")
-        g.setContentsMargins(6, 10, 0, 2)
-        return g
+    def _build_device_header(self) -> QWidget:
+        """Cabeçalho de Dispositivos (aparelhos e iluminação)."""
+        head = QWidget()
+        head.setObjectName("clear")
+        row = QHBoxLayout(head)
+        row.setContentsMargins(28, 8, 28, 2)
+        row.setSpacing(14)
+        texts = QVBoxLayout()
+        texts.setSpacing(0)
+        texts.addWidget(label("Iluminação", "h1"))
+        row.addLayout(texts, 1)
+        self.power_btn = button("Apagar luzes")
+        self.power_btn.clicked.connect(self.toggle_lights)
+        new = button("+ Novo perfil", "primary")
+        new.clicked.connect(self.create_profile)
+        self.more_btn = button("⋯", "square", tip="Mais ações")
+        self.more_btn.setFixedSize(44, 40)
+        self.more_btn.clicked.connect(self._device_menu)
+        for w in (self.power_btn, new, self.more_btn):
+            row.addWidget(w, 0, Qt.AlignVCenter)
+        return head
 
-    def _hline(self) -> QFrame:
-        f = QFrame()
-        f.setFixedHeight(1)
-        f.setObjectName("line")
-        return f
+    def _device_menu(self) -> None:
+        menu = QMenu(self)
+        menu.addAction("Aplicar o efeito de Todos em cada dispositivo", lambda: self.apply_to_all(True))
+        menu.addAction("Procurar dispositivos de novo\tF5", lambda: self.scan(rescan=True))
+        menu.addSeparator()
+        menu.addAction("Gerenciar perfis", lambda: self.go("profiles"))
+        b = self.more_btn
+        menu.exec(b.mapToGlobal(QPoint(b.width() - menu.sizeHint().width(), b.height() + 4)))
 
-    def _nav(self, key: str, text: str, icon: str, bar: bool):
-        it = DeviceTile(key, text, icon) if bar else NavItem(key, text, icon, False)
+    def _build_strip(self) -> QFrame:
+        """Faixa de aparelhos no topo de Dispositivos: Todos, cada aparelho, Canvas e procurar de novo."""
+        strip = QFrame()
+        strip.setObjectName("strip")
+        row = QHBoxLayout(strip)
+        row.setContentsMargins(22, 4, 28, 0)
+        row.setSpacing(10)
+        self.tile_group = QButtonGroup(self)
+        self.track = WheelStrip()
+        self.track.setFrameShape(QFrame.NoFrame)
+        self.track.setWidgetResizable(True)
+        self.track.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.track.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.track.setFixedHeight(DeviceTile.HEIGHT)
+        inner = QWidget()
+        inner.setObjectName("clear")
+        self.dev_list = QHBoxLayout(inner)
+        self.dev_list.setContentsMargins(0, 0, 0, 0)
+        self.dev_list.setSpacing(2)
+        self.all_item = self._nav("all", "Todos os dispositivos", "all")
+        self.all_item.setMinimumWidth(190)
+        self.dev_list.addWidget(self.all_item)
+        self.dev_empty = label("", "small")
+        self.dev_list.addWidget(self.dev_empty)
+        self.isengard_item = self._nav("isengard", "SuperFrame Isengard", "fan")
+        self.isengard_item.setVisible(False)
+        self.dev_list.addWidget(self.isengard_item)
+        self.round5_item = self._nav("round5", "ROUND5 Zephyro", "fan")
+        self.round5_item.setVisible(False)
+        self.dev_list.addWidget(self.round5_item)
+        self.dev_list.addWidget(self._nav("canvas", "Canvas", "light"))
+        self.dev_list.addStretch()
+        self.track.setWidget(inner)
+        row.addWidget(self.track, 1)
+        self.scan_btn = button("", "square", tip="Procurar dispositivos de novo (F5)")
+        self.scan_btn.setFixedSize(44, 44)
+        self.scan_btn.clicked.connect(lambda: self.scan(rescan=True))
+        row.addWidget(self.scan_btn)
+        return strip
+
+    def _nav_side(self, key: str, text: str, icon: str) -> NavItem:
+        it = NavItem(key, text, icon)
         it.clicked.connect(lambda: self.go(key))
         self.nav_group.addButton(it)
         self.nav_items[key] = it
         return it
 
+    def _nav(self, key: str, text: str, icon: str) -> DeviceTile:
+        it = DeviceTile(key, text, icon)
+        kind, _, dev_id = key.partition(":")
+        if kind in ("dev", "pad"):
+            it.photo = lambda: self.photos.image(dev_id)
+        it.setMinimumWidth(190)
+        it.setMaximumWidth(280)
+        it.clicked.connect(lambda: self.go(key))
+        self.tile_group.addButton(it)
+        self.nav_items[key] = it
+        return it
+
+    def _photo_loaded(self, dev_id: str) -> None:
+        for key in (f"dev:{dev_id}", f"pad:{dev_id}"):
+            if key in self.nav_items:
+                self.nav_items[key].update()
+        page = self.stack.currentWidget()
+        if isinstance(page, DevicePage) and page.device.id == dev_id:
+            page.art.update()
+
     def _rebuild_device_nav(self) -> None:
         for key in [k for k in self.nav_items if k.startswith("dev:")]:
             it = self.nav_items.pop(key)
-            self.nav_group.removeButton(it)
+            self.tile_group.removeButton(it)
             it.hide()
             it.deleteLater()
         for d in self.devices:
             if getattr(d, "kind", "") == "dualsense":
                 continue  # aparece como controle (pad:), com a página própria
-            it = self._nav(f"dev:{d.id}", self.device_name(d), self.device_icon(d), True)
+            it = self._nav(f"dev:{d.id}", self.device_name(d), self.device_icon(d))
             it.set_theme(self.palette)
             self.dev_list.insertWidget(self.dev_list.indexOf(self.isengard_item), it)
         detected = bool(getattr(self, "isengard", None) and self.isengard.status().detected)
@@ -474,11 +580,11 @@ class MainWindow(QMainWindow):
     def _rebuild_pad_nav(self) -> None:
         for key in [k for k in self.nav_items if k.startswith("pad:")]:
             it = self.nav_items.pop(key)
-            self.nav_group.removeButton(it)
+            self.tile_group.removeButton(it)
             it.hide()
             it.deleteLater()
         for pad in self.gamepads.pads():
-            it = self._nav(f"pad:{pad.id}", self.prefs.device_name(pad.id, pad.name), "game", True)
+            it = self._nav(f"pad:{pad.id}", self.prefs.device_name(pad.id, pad.name), "game")
             it.set_theme(self.palette)
             it.setToolTip(f"{pad.name} · {pad.connection}")
             self.dev_list.insertWidget(self.dev_list.indexOf(self.isengard_item), it)
@@ -525,6 +631,8 @@ class MainWindow(QMainWindow):
 
     # ============================================================ navegação
     def go(self, key: str) -> None:
+        if key == "devices":  # volta ao aparelho que estava aberto
+            key = self._last_device
         if key.startswith("dev:"):
             dev = next((d for d in self.devices if f"dev:{d.id}" == key), None)
             if dev is None:
@@ -559,18 +667,29 @@ class MainWindow(QMainWindow):
         if key == "round5" and not self.round5.status().detected:
             key = "all"
         if not key.startswith(("dev:", "pad:")):
-            self.stack.setCurrentWidget({"all": self.all_page, "canvas": self.canvas_page, "games": self.games_page,
+            self.stack.setCurrentWidget({"home": self.home_page, "all": self.all_page, "canvas": self.canvas_page, "games": self.games_page,
                                          "fans": self.fans_page, "isengard": self.isengard_page,
                                          "round5": self.round5_page, "overlay": self.overlay_page,
                                          "profiles": self.profiles_page, "settings": self.settings_page}[key])
         self.current = key
+        if device_family(key):
+            self._last_device = key
+        self.strip.setVisible(device_family(key))
+        self.device_header.setVisible(device_family(key))
         self._mark_nav()
         self.stack.currentWidget().refresh()
 
     def _mark_nav(self) -> None:
+        side = "devices" if device_family(self.current) else self.current
         for k, it in self.nav_items.items():
-            it.setChecked(k == self.current)
+            if isinstance(it, NavItem):
+                it.setChecked(k == side)
+            else:
+                it.setChecked(k == self.current)
             it.set_theme(self.palette)
+        current = self.nav_items.get(self.current)
+        if isinstance(current, DeviceTile):
+            self.track.ensureWidgetVisible(current, 8, 0)
 
     def pages_changed(self, source=None) -> None:
         w = self.stack.currentWidget()
@@ -636,6 +755,7 @@ class MainWindow(QMainWindow):
     def apply_theme(self) -> None:
         old = self.palette
         self.palette = p = themes.resolve(self.prefs.theme)
+        glass.current = p
         app = QApplication.instance()
         app.setPalette(themes.qpalette(p))
         app.setStyleSheet(themes.stylesheet(p))
@@ -644,7 +764,8 @@ class MainWindow(QMainWindow):
             self._smooth_buttons = SmoothButtons(p, app)
             app.installEventFilter(self._smooth_buttons)
         self._smooth_buttons.set_palette(p)
-        self.scan_btn.setIcon(make_icon("refresh", p.muted, 16))
+        self.scan_btn.setIcon(make_icon("refresh", p.text, 18))
+        self.power_btn.setIcon(make_icon("power", p.text, 16))
         self.theme_widget(self.root)
         for it in self.nav_items.values():
             it.set_theme(p)
@@ -652,13 +773,24 @@ class MainWindow(QMainWindow):
         if old.name != p.name:  # menus e páginas usam ícones pintados com as cores do tema
             self.profiles_page.rebuild()
             self.all_page.rebuild()
+            self.home_page.rebuild()
             if self.current.startswith("dev:"):
                 self.go(self.current)
         self._update_status()
 
-    def _theme_menu(self) -> None:
-        """Um clique alterna entre claro e escuro (o "igual ao Windows" continua nos Ajustes)."""
-        self.set_theme_choice("light" if self.palette.dark else "dark")
+    def _profile_menu(self) -> None:
+        """Menu do perfil na barra de título."""
+        menu = QMenu(self)
+        for prof in self.profiles.profiles:
+            act = menu.addAction(prof.name, lambda p=prof: self.apply_profile(p))
+            act.setCheckable(True)
+            act.setChecked(prof.id == self.current_profile)
+        if self.profiles.profiles:
+            menu.addSeparator()
+        menu.addAction("Salvar o estado atual como perfil…", self.create_profile)
+        menu.addAction("Gerenciar perfis", lambda: self.go("profiles"))
+        b = self.titlebar.profile_btn
+        menu.exec(b.mapToGlobal(QPoint(0, b.height() + 4)))
 
     def set_theme_choice(self, choice: str) -> None:
         self.prefs.theme = choice
@@ -719,6 +851,10 @@ class MainWindow(QMainWindow):
         return "ok", f"Conectado, {n} dispositivo{'s' if n != 1 else ''}"
 
     def _update_status(self) -> None:
+        prof = self.profiles.get(self.current_profile) if self.current_profile else None
+        name = prof.name if prof else "nenhum"
+        self.titlebar.profile_btn.setText(f"Perfil: {name}")
+        self.power_btn.setText("Apagar luzes" if self.lights_on else "Acender luzes")
         kind, text = self.openrgb_state()
         p = self.palette
         color = {"ok": p.ok, "busy": p.warn, "error": p.error}[kind]
@@ -728,8 +864,8 @@ class MainWindow(QMainWindow):
                             f"<td><span style='color:{p.text}; font-size:14px'>{title}</span><br>"
                             f"<span style='color:{p.muted}; font-size:12px'>{detail}</span></td></tr></table>")
         self.status.setToolTip(text)
-        self.status.setStyleSheet(f"QLabel {{ background: {p.tint(.14, color)}; border: 1px solid {p.tint(.6, color)};"
-                                  f" border-radius: 12px; padding: 8px 10px; }}")
+        self.status.setStyleSheet(f"QLabel {{ background: {p.tint(.12, color)}; border: 1px solid {p.tint(.45, color)};"
+                                  f" border-radius: 14px; padding: 11px 12px; margin: 0 6px; }}")
         for d in self.devices:
             it = self.nav_items.get(f"dev:{d.id}")
             if it:
@@ -765,10 +901,14 @@ class MainWindow(QMainWindow):
         ids = {d.id for d in self.devices}
         self.device_errors = {k: v for k, v in self.device_errors.items() if k in ids}
         self.frames = {k: v for k, v in self.frames.items() if k in ids}
+        for d in self.devices:
+            self.photos.register(d.id, d.name, getattr(getattr(d, "ctrl", None), "location", "") or "")
+        self.photos.refresh()  # foto nova no GitHub entra a cada busca
         self._rebuild_device_nav()
         self.all_page.rebuild()
         self.canvas_page.rebuild()
         self.profiles_page.rebuild()
+        self.home_page.rebuild()
         if self.current.startswith("dev:"):
             self.go(self.current)  # recria com o objeto novo (ou volta para Todos se sumiu)
         self._update_status()
@@ -902,6 +1042,42 @@ class MainWindow(QMainWindow):
             name = self.prefs.zone_meta(device.id, zone).get("name") or device.zones[zone].name
             self.toast(f"Piscando a saída {zone + 1}: {name}")
 
+    # -- suspensão do PC --------------------------------------------------------
+    def watch_power(self) -> None:
+        """Pede ao Windows o aviso de suspender/voltar (cobre também o "modo de espera moderno")."""
+        if sys.platform != "win32":
+            return
+        try:
+            register = ctypes.windll.user32.RegisterSuspendResumeNotification
+            register.argtypes, register.restype = [ctypes.c_void_p, ctypes.c_uint], ctypes.c_void_p
+            register(int(self.winId()), 0)
+        except OSError as exc:
+            log.warning("sem aviso de suspensão do Windows: %s", exc)
+
+    def nativeEvent(self, kind, message):  # noqa: N802
+        if sys.platform == "win32" and bytes(kind) == b"windows_generic_MSG":
+            msg = ctypes.wintypes.MSG.from_address(int(message))
+            if msg.message == 0x0218:  # WM_POWERBROADCAST
+                self.power_event(int(msg.wParam))
+        return super().nativeEvent(kind, message)
+
+    def power_event(self, event: int) -> None:
+        if event == 0x0004 and not self._suspended:  # vai suspender
+            self._suspended = True
+            log.info("PC suspendendo: apagando os LEDs")
+
+            def off() -> None:
+                self.manager.suspend()
+                time.sleep(.5)  # o núcleo do OpenRGB envia em segundo plano
+
+            self.worker.run_now(off, 1.8)
+        elif event in (0x0007, 0x0012) and self._suspended:  # voltou
+            self._suspended = False
+            log.info("PC voltou da suspensão: acendendo os LEDs")
+            self.worker.submit(self.manager.resume)
+            # USB e SMBus podem demorar a responder depois de acordar
+            QTimer.singleShot(6000, lambda: self._suspended or self.worker.submit(self.manager.apply_all))
+
     def toggle_lights(self) -> None:
         """Apaga ou acende tudo, lembrando o efeito de cada dispositivo."""
         turning_off = self.lights_on
@@ -962,6 +1138,8 @@ class MainWindow(QMainWindow):
 
     def profiles_changed(self, message: str) -> None:
         self.profiles_page.rebuild()
+        self.home_page.rebuild()
+        self._update_status()
         self.toast(message)
 
     # =================================================================== app
@@ -1030,17 +1208,19 @@ class MainWindow(QMainWindow):
             all_cols += [c for zi in sorted(fr) for c in fr[zi]][:40]
         for d in self.devices:
             it = self.nav_items.get(f"dev:{d.id}")
+            if it is None:
+                continue
             fr = self.frames.get(d.id)
-            if it and self.manager.settings(d).released:
-                it.set_live(None)  # liberado para o software do fabricante: ícone apagado
+            released = self.manager.settings(d).released
+            if released:
                 it.setToolTip(f"{self.device_name(d)}: com o software do fabricante")
-            elif it and fr:
-                it.set_live(vivid([c for zi in sorted(fr) for c in fr[zi]]))
+            it.set_colors([] if released or not fr else [c for zi in sorted(fr) for c in fr[zi]][:48])
         inc = self.included_devices()
-        if inc:  # "Todos" passa pela cor de cada dispositivo incluído
-            d = inc[int(time.monotonic() / 1.5) % len(inc)]
-            fr = self.frames.get(d.id, {})
-            self.all_item.set_live(vivid([c for zi in sorted(fr) for c in fr[zi]]))
+        g = self.manager.config.global_settings
+        synced = bool(inc) and all(norm_mode(self.manager.settings(d).mode) == norm_mode(g.mode)
+                                   and list(self.manager.settings(d).colors) == list(g.colors) for d in inc)
+        self.all_item.set_subtitle("Sincronizado" if synced else "")
+        self.all_item.set_colors(all_cols[:96])
         w = self.stack.currentWidget()
         if w is not None:
             w.tick()
@@ -1083,8 +1263,8 @@ class MainWindow(QMainWindow):
         self._watch_icue()
         if self.stack.currentWidget() is self.settings_page:
             self.settings_page.refresh()
-        elif self.stack.currentWidget() is self.games_page:
-            self.games_page.refresh()
+        elif self.stack.currentWidget() in (self.games_page, self.home_page):
+            self.stack.currentWidget().refresh()
 
     def _watch_icue(self) -> None:
         """A cada 5 s: se o iCUE abriu (ou reabriu) e os aparelhos dele não estão na lista, procura de novo."""
@@ -1213,6 +1393,7 @@ class MainWindow(QMainWindow):
         self.round5.stop()
         self.overlay.shutdown()
         self.ult_watch.stop()
+        self.photos.stop()
         self.fans.stop()  # devolve as fans para a placa-mãe/GPU antes de sair
         self.worker.shutdown()
         self.manager.shutdown()
@@ -1321,6 +1502,8 @@ def main(argv: list[str] | None = None) -> int:
 
     manager = Manager()
     win = MainWindow(manager)
+    win.photos.online = True
+    win.watch_power()
     manager.start()
     win.fans.start()
     win.isengard.start()

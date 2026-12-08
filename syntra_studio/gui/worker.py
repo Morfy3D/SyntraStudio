@@ -38,6 +38,13 @@ class HardwareWorker(QObject):
 
         self._pool.submit(run)
 
+    def run_now(self, fn: Callable[[], Any], timeout: float) -> None:
+        """Entra na fila e espera terminar (o Windows só dá um instante antes de suspender)."""
+        try:
+            self._pool.submit(fn).result(timeout)
+        except Exception as exc:
+            log.warning("operação de hardware não terminou a tempo: %s", exc)
+
     def _deliver(self, callback, result, exc) -> None:
         self.pending -= 1
         if callback:

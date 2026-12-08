@@ -10,13 +10,15 @@ import time
 from typing import TYPE_CHECKING, Callable
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QComboBox, QGridLayout, QHBoxLayout, QSlider, QWidget
+from PySide6.QtWidgets import QComboBox, QGridLayout, QHBoxLayout, QSlider, QVBoxLayout, QWidget
 
+from .. import canvas_fx
 from ..color import RGB
 from ..devices.base import Device
 from ..effects import EFFECTS_BY_ID, EffectState, render
 from ..layers import apply_layers, key_input, parse_layers
-from .widgets import ChipGroup, ColorButton, label
+from .effect_tiles import SWATCHES, EffectTiles, HueStrip, Swatch
+from .widgets import ChipGroup, ColorButton, Section, icon_pixmap, label
 
 if TYPE_CHECKING:
     from .app import MainWindow
@@ -128,31 +130,60 @@ def slider_to_speed(v: int) -> float:
     return round(0.1 + (v - 1) * 3.9 / 99, 2)
 
 
+# blocos da tela de Iluminação: os do app mais alguns efeitos do Canvas que combinam com a mesa inteira
+STUDIO_EFFECTS = [("static", "Estático"), ("breathing", "Respiração"), ("gradient", "Gradiente"),
+                  ("rainbow", "Arco-íris"), ("spectrum", "Ciclo de cores"), ("color_wave", "Onda"),
+                  ("starlight", "Estrelas"), ("fx:screen", "Tela"), ("fx:cyber_rain", "Chuva"),
+                  ("fx:hyperspace", "Meteoros"), ("fx:matrix", "Matrix"), ("fx:fireplace", "Fogo"),
+                  ("fx:arctic", "Gelo"), ("fx:aurora", "Aurora"), ("off", "Desligado")]
+
+
+class ColorPad(QWidget):
+    """Barra de matiz e cores prontas para a cor principal."""
+
+    def __init__(self, pick: Callable[[str, bool], None]) -> None:
+        super().__init__()
+        self.setObjectName("clear")
+        col = QVBoxLayout(self)
+        col.setContentsMargins(0, 0, 0, 0)
+        col.setSpacing(10)
+        self.hue = HueStrip()
+        self.hue.picking.connect(lambda c: pick(c, False))
+        self.hue.picked.connect(lambda c: pick(c, True))
+        col.addWidget(self.hue)
+        row = QHBoxLayout()
+        row.setSpacing(4)
+        for color in SWATCHES:
+            s = Swatch(color)
+            s.clicked.connect(lambda _=False, c=color: pick(c, True))
+            row.addWidget(s)
+        row.addStretch()
+        col.addLayout(row)
+
+
 class LightingEditor(QWidget):
+    """Com ``loose`` a tela monta as peças (efeitos, cores, controles) onde quiser; ``studio`` é a de "Todos"."""
+
     def __init__(self, win: "MainWindow", target: Target, on_change: Callable[[bool], None],
-                 device: Device | None = None, allow_hw: bool = False, allow_custom: bool = False) -> None:
+                 device: Device | None = None, allow_hw: bool = False, allow_custom: bool = False,
+                 studio: bool = False, loose: bool = False) -> None:
         super().__init__()
         self.setObjectName("clear")
         self.win = win
         self.target = target
         self.on_change = on_change
         self.device = device
+        self.studio = studio
+        loose = loose or studio
         self._block = False
-        effects = [(k, t) for k, t in APP_EFFECTS if allow_custom or k != "custom"]
+        self.galleries: list[EffectTiles] = []
         hw = device.hardware_effects() if (device and allow_hw) else []
 
-        grid = QGridLayout(self)
-        grid.setContentsMargins(0, 0, 0, 0)
-        grid.setHorizontalSpacing(18)
-        grid.setVerticalSpacing(14)
-        grid.setColumnMinimumWidth(0, 92)
-        grid.setColumnStretch(1, 1)
-        row = 0
-        grid.addWidget(label("Efeito", "field"), row, 0, Qt.AlignTop)
-        self.chips = ChipGroup(effects)
-        self.chips.changed.connect(lambda k: self._set_mode(f"sw:{k}"))
-        grid.addWidget(self.chips, row, 1)
-        row += 1
+        if studio:
+            self.chips = EffectTiles(STUDIO_EFFECTS, 5)
+        else:
+            self.chips = EffectTiles([(k, t) for k, t in APP_EFFECTS if allow_custom or k != "custom"], 5 if loose else 0)
+        self.chips.changed.connect(self._pick)
         self.hw = None
         if hw:
             self.hw = QComboBox()
@@ -161,12 +192,8 @@ class LightingEditor(QWidget):
             for e in hw:
                 self.hw.addItem(e.name, f"hw:{e.id}")
             self.hw.currentIndexChanged.connect(lambda *_: self.hw.currentData() and self._set_mode(self.hw.currentData()))
-            grid.addWidget(label("Do dispositivo", "field"), row, 0)
-            grid.addWidget(self.hw, row, 1)
-            row += 1
-            self.hw_note = label("Modos do dispositivo rodam no próprio firmware e continuam com o app fechado.", "small", wrap=True)
-            grid.addWidget(self.hw_note, row, 1)
-            row += 1
+            self.hw_note = label("Modos do dispositivo rodam no próprio firmware e continuam com o app fechado.", "small",
+                                 wrap=True)
 
         self.colors_label = label("Cores", "field")
         colors = QHBoxLayout()
@@ -184,30 +211,80 @@ class LightingEditor(QWidget):
         self.colors_box.setObjectName("clear")
         self.colors_box.setLayout(colors)
         colors.setContentsMargins(0, 0, 0, 0)
-        grid.addWidget(self.colors_label, row, 0)
-        grid.addWidget(self.colors_box, row, 1)
-        row += 1
 
         self.bright_label = label("Brilho", "field")
         self.bright, self.bright_value, bright_row = self._slider("Brilho", 0, 100)
-        grid.addWidget(self.bright_label, row, 0)
-        grid.addWidget(bright_row, row, 1)
-        row += 1
         self.speed_label = label("Velocidade", "field")
         self.speed, self.speed_value, speed_row = self._slider("Velocidade", 1, 100)
-        grid.addWidget(self.speed_label, row, 0)
-        grid.addWidget(speed_row, row, 1)
-        row += 1
         self.dir_label = label("Direção", "field")
-        self.direction = ChipGroup([("1", "Esquerda para direita"), ("2", "Direita para esquerda")])
+        self.direction = ChipGroup([("1", "←  Esquerda para direita"), ("2", "→  Direita para esquerda")])
         self.direction.changed.connect(lambda k: self._put({"direction": int(k)}, True))
-        grid.addWidget(self.dir_label, row, 0)
-        grid.addWidget(self.direction, row, 1)
-        row += 1
         self.note = label("", "small", wrap=True)
-        grid.addWidget(self.note, row, 1)
         self.speed_row, self.bright_row = speed_row, bright_row
+
+        self.sliders = Section()  # brilho, velocidade e direção num painel
+        grid = QGridLayout(self.sliders)
+        grid.setContentsMargins(18, 12, 18, 12)
+        grid.setHorizontalSpacing(14)
+        grid.setVerticalSpacing(10)
+        grid.setColumnMinimumWidth(1, 86)
+        grid.setColumnStretch(2, 1)
+        self.slider_icons = []
+        for row, (icon, text, widget) in enumerate((("sun", self.bright_label, bright_row),
+                                                    ("gauge", self.speed_label, speed_row),
+                                                    ("cycle", self.dir_label, self.direction))):
+            mark = label()
+            self.slider_icons.append((mark, icon))
+            grid.addWidget(mark, row, 0)
+            grid.addWidget(text, row, 1)
+            grid.addWidget(widget, row, 2)
+
+        self.pad = None
+        if loose:
+            self.pad = ColorPad(lambda c, final: self._set_color(0, c, final))
+            self.no_colors = label("", "small", wrap=True)
+            # filhos do editor até a tela posicionar: peça sem pai vira janela solta ao ficar visível
+            for piece in (self.chips, self.hw, getattr(self, "hw_note", None), self.colors_label, self.colors_box,
+                          self.pad, self.no_colors, self.sliders, self.note):
+                if piece is not None:
+                    piece.setParent(self)
+        else:
+            col = QVBoxLayout(self)
+            col.setContentsMargins(0, 0, 0, 0)
+            col.setSpacing(12)
+            col.addWidget(self.chips)
+            if self.hw is not None:
+                row = QHBoxLayout()
+                row.addWidget(label("Do dispositivo", "field"))
+                row.addWidget(self.hw, 1)
+                col.addLayout(row)
+                col.addWidget(self.hw_note)
+            row = QHBoxLayout()
+            row.setSpacing(14)
+            row.addWidget(self.colors_label)
+            row.addWidget(self.colors_box, 1)
+            col.addLayout(row)
+            col.addWidget(self.sliders)
+            col.addWidget(self.note)
         self.refresh()
+
+    def add_gallery(self, tiles: EffectTiles) -> None:
+        """Outra grade de efeitos que segue a mesma escolha (aba Dinâmico)."""
+        self.galleries.append(tiles)
+        tiles.changed.connect(self._pick)
+
+    def _pick(self, key: str) -> None:
+        if not key.startswith("fx:"):
+            self._set_mode(f"sw:{key}")
+            return
+        source = key[3:]
+        canvas = self.win.manager.canvas
+        if source in canvas_fx.BY_ID:
+            canvas.config["last_fx"] = source
+        canvas.config["source"] = source
+        self.win.canvas_feed.apply()
+        self.win._save_timer.start()
+        self._set_mode("sw:canvas")
 
     def _slider(self, name: str, lo: int, hi: int):
         box = QWidget()
@@ -217,12 +294,11 @@ class LightingEditor(QWidget):
         s = QSlider(Qt.Horizontal)
         s.setRange(lo, hi)
         s.setAccessibleName(name)
-        s.setMaximumWidth(360)
         v = label("", "value")
-        v.setMinimumWidth(40)
+        v.setMinimumWidth(44)
+        v.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         lay.addWidget(s, 1)
         lay.addWidget(v)
-        lay.addStretch()
         s.valueChanged.connect(lambda *_: self._slid(final=not s.isSliderDown()))
         s.sliderReleased.connect(lambda: self._slid(final=True))
         return s, v, box
@@ -232,7 +308,15 @@ class LightingEditor(QWidget):
         d = self.target.get()
         info = mode_info(self.device, d["mode"])
         self._block = True
-        self.chips.set_value(None if info["hw"] else info["effect"])
+        value = None if info["hw"] else info["effect"]
+        if value == "canvas":
+            source = f"fx:{self.win.manager.canvas.source}"
+            if any(source in t.buttons for t in [self.chips, *self.galleries]):
+                value = source
+        for tiles in [self.chips, *self.galleries]:
+            tiles.set_value(value)
+        for mark, icon in self.slider_icons:
+            mark.setPixmap(icon_pixmap(icon, self.win.palette.text, 20))
         if self.hw is not None:
             self.hw.setCurrentIndex(max(0, self.hw.findData(norm_mode(d["mode"]))) if info["hw"] else 0)
         cs = list(d["colors"]) + ["#ffffff", "#ff3fae"]
@@ -248,12 +332,18 @@ class LightingEditor(QWidget):
         self.colors_label.setVisible(n > 0)
         self.colors_box.setVisible(n > 0)
         self.c2.setVisible(n > 1)
-        for w in (self.bright_label, self.bright_row):
-            w.setVisible(info["brightness"])
-        for w in (self.speed_label, self.speed_row):
-            w.setVisible(info["speed"])
-        for w in (self.dir_label, self.direction):
-            w.setVisible(info["direction"])
+        if self.pad is not None:
+            self.pad.setVisible(n > 0)
+            self.pad.hue.set_color(cs[0])
+            self.no_colors.setText("A luz está desligada." if info["effect"] == "off" else
+                                   "Este modo já traz as próprias cores.")
+            self.no_colors.setVisible(n == 0)
+        for (mark, _), pair, shown in zip(self.slider_icons, ((self.bright_label, self.bright_row),
+                                          (self.speed_label, self.speed_row), (self.dir_label, self.direction)),
+                                          (info["brightness"], info["speed"], info["direction"])):
+            for w in (mark, *pair):
+                w.setVisible(shown)
+        self.sliders.setVisible(info["brightness"] or info["speed"] or info["direction"])
         missing = [n for n, ok in (("brilho", info["brightness"]), ("velocidade", info["speed"])) if not ok and info["hw"]]
         notes = []
         if missing:

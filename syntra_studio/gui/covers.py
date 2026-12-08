@@ -25,6 +25,8 @@ MS_CATALOG = "https://displaycatalog.mp.microsoft.com/v7.0/products?bigIds={id}&
 GENERATED = {"chroma"}  # não é um jogo: arte própria
 URLS = ("https://cdn.cloudflare.steamstatic.com/steam/apps/{id}/library_600x900.jpg",
         "https://cdn.cloudflare.steamstatic.com/steam/apps/{id}/header.jpg")
+WIDE_URLS = ("https://cdn.cloudflare.steamstatic.com/steam/apps/{id}/capsule_616x353.jpg",
+             "https://cdn.cloudflare.steamstatic.com/steam/apps/{id}/header.jpg")
 
 
 def cache_dir() -> Path:
@@ -42,14 +44,18 @@ class Covers(QObject):
 
     loaded = Signal(str)
 
-    def __init__(self, custom: dict, size: tuple[int, int] = (0, 0)) -> None:
+    def __init__(self, custom: dict, size: tuple[int, int] = (0, 0), wide: bool = False) -> None:
         super().__init__()
+        self.wide = wide      # arte deitada (cards e destaque); sem ela, vale a vertical recortada
         self.custom = custom  # {id do jogo: caminho de uma imagem escolhida}
         self.size = size      # tamanho máximo útil (px); 0 = original
         self._images: dict[str, QImage] = {}
         self._busy: set[str] = set()
         self._lock = threading.Lock()
         self._pool = ThreadPoolExecutor(max_workers=3, thread_name_prefix="capa")
+
+    def _file(self, gid: str) -> Path:
+        return cache_dir() / (f"{gid}_wide.jpg" if self.wide else f"{gid}.jpg")
 
     def _key(self, gid: str) -> str:
         path = self.custom.get(gid)
@@ -78,11 +84,13 @@ class Covers(QObject):
             if path and Path(path).exists():
                 img = QImage(path)
             if img.isNull():
-                f = cache_dir() / f"{gid}.jpg"
+                f = self._file(gid)
                 if not f.exists():
                     app = STEAM_APPS.get(gid) or MS_APPS.get(gid)
                     if app:
                         self._download(gid, app)
+                if self.wide and not f.exists():
+                    f = cache_dir() / f"{gid}.jpg"
                 if f.exists():
                     img = QImage(str(f))
                 elif gid in GENERATED:
@@ -105,7 +113,7 @@ class Covers(QObject):
         self.loaded.emit(gid)
 
     def _download(self, gid: str, app) -> None:
-        target = cache_dir() / f"{gid}.jpg"
+        target = self._file(gid)
         for url in self._urls(gid, app):
             try:
                 req = urllib.request.Request(url, headers={"User-Agent": "SyntraStudio"})
@@ -118,22 +126,23 @@ class Covers(QObject):
                 log.debug("capa de %s em %s: %s", gid, url, exc)
         log.info("capa de %s indisponível; usando a gerada", gid)
 
-    @staticmethod
-    def _urls(gid: str, app):
-        """Steam (arte vertical) ou, para quem não está na Steam, a arte oficial da Microsoft Store."""
+    def _urls(self, gid: str, app):
+        """Steam ou, para quem não está na Steam, a arte oficial da Microsoft Store."""
         if isinstance(app, int):
-            for url in URLS:
+            for url in (WIDE_URLS if self.wide else URLS):
                 yield url.format(id=app)
             return
         req = urllib.request.Request(MS_CATALOG.format(id=app), headers={"User-Agent": "SyntraStudio"})
         with urllib.request.urlopen(req, timeout=8) as r:  # noqa: S310 - catálogo público da Microsoft Store
             data = json.loads(r.read().decode("utf-8"))
         images = data["Products"][0]["LocalizedProperties"][0]["Images"]
-        for purpose in ("Poster", "BrandedKeyArt", "BoxArt", "SuperHeroArt"):
+        purposes = (("SuperHeroArt", "TitledHeroArt", "BrandedKeyArt") if self.wide
+                    else ("Poster", "BrandedKeyArt", "BoxArt", "SuperHeroArt"))
+        for purpose in purposes:
             for im in images:
                 if im.get("ImagePurpose") == purpose and im.get("Uri"):
                     uri = im["Uri"]
-                    yield ("https:" + uri if uri.startswith("//") else uri) + "?w=600"
+                    yield ("https:" + uri if uri.startswith("//") else uri) + ("?w=920" if self.wide else "?w=600")
 
 
 def generated_art(gid: str, size: tuple[int, int]) -> QImage:

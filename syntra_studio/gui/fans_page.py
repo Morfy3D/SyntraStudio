@@ -15,6 +15,7 @@ from .. import elevation
 from ..fans import (DEFAULT_FAILSAFE, PRESET_NAMES, PRESETS, FanChannel, RpmSensor, component_display_name,
                     fan_settings, rpm_sensor_name, visible_fan_channels)
 from .. import sensor_layout
+from . import glass
 from .pages import page_base, section
 from .games_page import Expander
 from .widgets import ChipGroup, Stepper, ThemedWidget, ToggleSwitch, button, clear_layout, icon_pixmap, label
@@ -330,9 +331,7 @@ class SensorTile(QWidget):
         g = QPainter(self)
         g.setRenderHint(QPainter.Antialiasing)
         r = QRectF(self.rect()).adjusted(1, 1, -1, -1)
-        g.setPen(QPen(QColor(p.line), 1))
-        g.setBrush(QColor(p.raised))
-        g.drawRoundedRect(r, 10, 10)
+        glass.panel(g, r, p, 12, strength=.85)
         color = QColor(self.page._component_color(self.hardware, self.kind))
         f = QFont(self.font())
         f.setPixelSize(12)
@@ -415,9 +414,7 @@ class FanCard(QAbstractButton):
         g.setRenderHint(QPainter.Antialiasing)
         r = QRectF(0, 0, self.width(), CARD_H).adjusted(1.5, 1.5, -1.5, -1.5)
         on, hover = self.isChecked(), self.underMouse()
-        g.setBrush(QColor(p.raised) if (on or hover) else QColor(p.surface))
-        g.setPen(QPen(QColor(p.accent), 2) if on else QPen(QColor(p.accent if hover else p.line), 1))
-        g.drawRoundedRect(r, 14, 14)
+        glass.panel(g, r, p, 14, selected=on or hover or self.hasFocus())
         blue = QColor(self.page._fan_color(self.fan.id))
         g.drawPixmap(int(r.left() + 14), int(r.top() + 14), icon_pixmap("fan", blue.name(), 22))
         f = QFont(self.font())
@@ -636,13 +633,15 @@ class FansPage(QWidget):
         self._cols = 0
         self._last = 0.0
         page, lay = page_base(label("Fans", "h1"), "Velocidade e temperatura ao vivo. Clique numa fan para deixá-la com o "
-                                                     "próprio dispositivo, numa velocidade fixa ou seguindo uma curva.")
+                                                     "próprio dispositivo, numa velocidade fixa ou seguindo uma curva.",
+                              icon="fan")
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.addWidget(page)
 
         self.admin, al = section("Fans da placa-mãe", "Para ver e controlar as fans ligadas na placa-mãe, o Syntra Studio "
-                                                      "precisa rodar como administrador.")
+                                                      "precisa rodar como administrador.", icon="motherboard",
+                              tone="accent")
         ab = button("Reabrir como administrador", "primary")
         ab.clicked.connect(win.relaunch_as_admin)
         ab.setEnabled(elevation.supported())
@@ -651,7 +650,7 @@ class FansPage(QWidget):
         al.addWidget(ab, 0, Qt.AlignLeft)
         lay.addWidget(self.admin)
 
-        self.error, el = section("Leitura indisponível")
+        self.error, el = section("Leitura indisponível", icon="alert", tone="warn")
         self.error_text = label("", "muted", wrap=True)
         el.addWidget(self.error_text)
         lay.addWidget(self.error)
@@ -661,6 +660,7 @@ class FansPage(QWidget):
             "Clique numa ventoinha para abrir os controles. Arraste cartões para agrupar painéis; no menu do botão "
             "direito você pode separar, minimizar, reorganizar, redimensionar e escolher cores individuais. "
             "Ao fechar o Syntra, as ventoinhas voltam ao controle automático do hardware.",
+            icon="fan", tone="accent",
         )
         # QGridLayout já redimensiona os cartões. Não reconstruir os widgets dentro de
         # resizeEvent: isso mudava a altura do host, disparava outro resize e fazia a
@@ -683,6 +683,7 @@ class FansPage(QWidget):
             "Sensores",
             "Arraste um cartão sobre outro para agrupar componentes. Clique com o botão direito para separar, "
             "minimizar, mudar a largura, reorganizar ou escolher uma cor para cada componente.",
+            icon="thermo", tone="accent",
         )
         self.sensor_grid = QGridLayout()
         self.sensor_grid.setHorizontalSpacing(14)
@@ -691,7 +692,8 @@ class FansPage(QWidget):
         lay.addWidget(self.temps_box)
 
         self.safety, sl = section("Segurança", "Se uma temperatura seguida por alguma curva passar deste limite, ou um "
-                                               "sensor parar de responder, todas as fans controladas vão a 100%.")
+                                               "sensor parar de responder, todas as fans controladas vão a 100%.",
+                              icon="alert", tone="warn")
         row = QHBoxLayout()
         row.addWidget(label("Limite", "field"))
         self.limit = Stepper(60, 100, int(win.manager.config.fans.get("failsafe_temp", DEFAULT_FAILSAFE)), "°C",

@@ -18,7 +18,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from ..color import BLACK, RGB
+from ..color import RGB
 from ..config import config_dir
 from .base import Device, HardwareEffect, Zone
 

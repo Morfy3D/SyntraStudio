@@ -9,7 +9,7 @@ import webbrowser
 from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtWidgets import QMessageBox, QProgressDialog, QWidget
 
-from .. import __version__, updater
+from .. import updater
 
 log = logging.getLogger(__name__)
 

@@ -3,19 +3,21 @@
 from __future__ import annotations
 
 import math
+from functools import lru_cache
 from pathlib import Path
 from typing import Callable
 
 from PySide6.QtCore import QEasingCurve, QPoint, QPointF, QPropertyAnimation, QRect, QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QBrush, QColor, QFont, QIcon, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QPolygonF
+from PySide6.QtGui import QBrush, QColor, QFont, QFontMetrics, QIcon, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QPolygonF
 from PySide6.QtWidgets import (
     QAbstractButton, QButtonGroup, QFrame, QGraphicsOpacityEffect, QHBoxLayout, QLabel, QLayout, QLineEdit,
-    QPushButton, QSizePolicy, QVBoxLayout, QWidget, QWidgetItem,
+    QPushButton, QSizePolicy, QVBoxLayout, QWidget,
 )
 
 from ..color import RGB
 from ..devices.base import Zone
-from .theme import DARK, Palette
+from . import art, glass
+from .theme import SYNTRA, Palette
 
 # ===================================================================== ícones
 _ICONS: dict[str, Callable[[QPainterPath], None]] = {}
@@ -34,6 +36,13 @@ def _(p):
     for x in (6, 12, 18):
         for y in (6, 12, 18):
             p.addEllipse(QPointF(x, y), 1.6, 1.6)
+
+
+@_icon("home")
+def _(p):
+    p.moveTo(3.5, 11); p.lineTo(12, 4); p.lineTo(20.5, 11)
+    p.moveTo(6, 9.5); p.lineTo(6, 20); p.lineTo(18, 20); p.lineTo(18, 9.5)
+    p.moveTo(10, 20); p.lineTo(10, 14.5); p.lineTo(14, 14.5); p.lineTo(14, 20)
 
 
 @_icon("profiles")
@@ -257,6 +266,203 @@ ZONE_KINDS = [("strip", "Fita de LED"), ("fan", "Fan"), ("pump", "Bomba do water
 ICON_NAMES = dict(DEVICE_ICONS)
 
 
+def _draw_icons() -> None:
+    """Ícones do visual novo (traço, caixa 24x24)."""
+
+    def add(name, fn):
+        _ICONS[name] = fn
+
+    def lines(*paths):
+        def fn(p):
+            for pts in paths:
+                p.moveTo(*pts[0])
+                for q in pts[1:]:
+                    p.lineTo(*q)
+        return fn
+
+    def user(p):
+        p.addEllipse(QPointF(12, 8), 4, 4)
+        p.moveTo(4.5, 20); p.cubicTo(5, 13.5, 19, 13.5, 19.5, 20)
+
+    def gear(p):
+        p.addEllipse(QPointF(12, 12), 3.2, 3.2)
+        for i in range(48):
+            a = i / 48 * math.tau
+            r = 9.4 if (i % 6) in (0, 1, 2) else 7.4
+            pt = QPointF(12 + r * math.cos(a), 12 + r * math.sin(a))
+            p.moveTo(pt) if i == 0 else p.lineTo(pt)
+        p.closeSubpath()
+
+    def star(p):
+        for i in range(10):
+            a = -math.pi / 2 + i * math.pi / 5
+            r = 9 if i % 2 == 0 else 3.9
+            pt = QPointF(12 + r * math.cos(a), 12.5 + r * math.sin(a))
+            p.moveTo(pt) if i == 0 else p.lineTo(pt)
+        p.closeSubpath()
+
+    def grid(p):
+        for x in (4.5, 13.5):
+            for y in (4.5, 13.5):
+                p.addRoundedRect(QRectF(x, y, 6, 6), 1.2, 1.2)
+
+    def search(p):
+        p.addEllipse(QPointF(10.5, 10.5), 6, 6); p.moveTo(15, 15); p.lineTo(20, 20)
+
+    def heart(p):
+        p.moveTo(12, 20); p.cubicTo(2, 13.5, 2.5, 5, 8, 5); p.cubicTo(10.5, 5, 12, 7, 12, 8.5)
+        p.cubicTo(12, 7, 13.5, 5, 16, 5); p.cubicTo(21.5, 5, 22, 13.5, 12, 20)
+
+    def alert(p):
+        p.addEllipse(QPointF(12, 12), 9, 9); p.moveTo(12, 7.5); p.lineTo(12, 13); p.moveTo(12, 16.2); p.lineTo(12, 16.5)
+
+    def info(p):
+        p.addEllipse(QPointF(12, 12), 9, 9); p.moveTo(12, 11); p.lineTo(12, 16.5); p.moveTo(12, 7.6); p.lineTo(12, 7.9)
+
+    def monitor(p):
+        p.addRoundedRect(QRectF(3, 4, 18, 12.5), 2, 2); p.moveTo(8.5, 20); p.lineTo(15.5, 20)
+        p.moveTo(12, 16.5); p.lineTo(12, 20)
+
+    def thermo(p):
+        p.moveTo(10, 14); p.lineTo(10, 5.5); p.cubicTo(10, 3, 14, 3, 14, 5.5); p.lineTo(14, 14)
+        p.cubicTo(18.5, 17, 16, 21.5, 12, 21.5); p.cubicTo(8, 21.5, 5.5, 17, 10, 14)
+        p.moveTo(12, 9); p.lineTo(12, 17)
+
+    def ring(p):
+        p.addEllipse(QPointF(12, 12), 8, 8)
+
+    def gradient_(p):
+        p.addEllipse(QPointF(12, 12), 8.5, 8.5)
+        for d in (-5, -1.5, 2, 5.5):
+            p.moveTo(6 + d / 2, 17 - d / 2 - 1); p.lineTo(17 + d / 2 - 1, 6 - d / 2)
+
+    def wave(p):
+        p.moveTo(3, 14); p.cubicTo(7, 4, 9, 6, 12, 12); p.cubicTo(15, 18, 17, 20, 21, 10)
+
+    def rainbow(p):
+        for r in (9.5, 6.5, 3.5):
+            box = QRectF(12 - r, 17 - r, 2 * r, 2 * r)
+            p.arcMoveTo(box, 0); p.arcTo(box, 0, 180)
+
+    def cycle(p):
+        box = QRectF(4, 4, 16, 16)
+        p.arcMoveTo(box, 20); p.arcTo(box, 20, 140); p.arcMoveTo(box, 200); p.arcTo(box, 200, 140)
+        p.moveTo(4.3, 5.5); p.lineTo(4.8, 10.2); p.lineTo(9.4, 9.4)
+        p.moveTo(19.7, 18.5); p.lineTo(19.2, 13.8); p.lineTo(14.6, 14.6)
+
+    def sparkles(p):
+        for cx, cy, r in ((9, 13, 6.5), (17, 7, 3.5)):
+            p.moveTo(cx, cy - r); p.quadTo(cx, cy, cx + r, cy); p.quadTo(cx, cy, cx, cy + r)
+            p.quadTo(cx, cy, cx - r, cy); p.quadTo(cx, cy, cx, cy - r)
+
+    def rain(p):
+        for x, y in ((8, 4), (16, 7), (9.5, 13)):
+            p.moveTo(x, y); p.cubicTo(x - 4.5, y + 6, x - 1.5, y + 8, x, y + 8)
+            p.cubicTo(x + 1.5, y + 8, x + 4.5, y + 6, x, y)
+
+    def flame(p):
+        p.moveTo(12, 3); p.cubicTo(13, 8, 19, 9.5, 18.5, 15); p.cubicTo(18, 23, 6, 23, 5.5, 15)
+        p.cubicTo(5.5, 11, 8, 10, 8.5, 8); p.cubicTo(10, 9, 10.5, 10.5, 10.5, 11.5); p.cubicTo(13, 10, 12.5, 6, 12, 3)
+
+    def snow(p):
+        for i in range(6):
+            a = i * math.pi / 3
+            c, s_ = math.cos(a), math.sin(a)
+            p.moveTo(12, 12); p.lineTo(12 + 9 * c, 12 + 9 * s_)
+            for side in (-1, 1):
+                b = a + side * .75
+                p.moveTo(12 + 5.5 * c, 12 + 5.5 * s_)
+                p.lineTo(12 + 5.5 * c + 3 * math.cos(b), 12 + 5.5 * s_ + 3 * math.sin(b))
+
+    def matrix(p):
+        for x in (5, 10, 15, 20):
+            for y in (5, 10, 15, 20):
+                p.addEllipse(QPointF(x - .5, y - .5), .8, .8)
+
+    def meteor(p):
+        p.addEllipse(QPointF(8, 16), 3.2, 3.2)
+        p.moveTo(10, 13.5); p.lineTo(20, 4); p.moveTo(11, 17.5); p.lineTo(19, 10); p.moveTo(6.5, 12.5); p.lineTo(13, 5)
+
+    def image(p):
+        p.addRoundedRect(QRectF(3, 4.5, 18, 15), 2.5, 2.5); p.addEllipse(QPointF(8.5, 9.5), 1.6, 1.6)
+        p.moveTo(4, 18); p.lineTo(10, 12.5); p.lineTo(13.5, 15.5); p.lineTo(16.5, 13); p.lineTo(20.5, 16.5)
+
+    def brush(p):
+        p.moveTo(20, 4); p.lineTo(10.5, 13.5); p.moveTo(10, 13); p.cubicTo(6, 13, 7, 18, 3.5, 20)
+        p.cubicTo(8, 21.5, 13, 19, 11.5, 14.5)
+
+    def palette(p):
+        p.addEllipse(QPointF(12, 12), 9, 9)
+        for x, y in ((8, 9), (12, 7.5), (16, 9), (8, 14)):
+            p.addEllipse(QPointF(x, y), 1.1, 1.1)
+
+    def drop(p):
+        p.addEllipse(QPointF(12, 8.5), 5, 5); p.addEllipse(QPointF(8.5, 15), 5, 5); p.addEllipse(QPointF(15.5, 15), 5, 5)
+
+    def link(p):
+        p.moveTo(10, 14); p.lineTo(14, 10)
+        p.moveTo(11, 7.5); p.lineTo(13.5, 5); p.cubicTo(17, 1.5, 22.5, 7, 19, 10.5); p.lineTo(16.5, 13)
+        p.moveTo(13, 16.5); p.lineTo(10.5, 19); p.cubicTo(7, 22.5, 1.5, 17, 5, 13.5); p.lineTo(7.5, 11)
+
+    def puzzle(p):
+        p.moveTo(4, 8); p.lineTo(9, 8); p.cubicTo(7, 3.5, 14, 3.5, 12, 8); p.lineTo(17, 8); p.lineTo(17, 12.5)
+        p.cubicTo(21.5, 10.5, 21.5, 17.5, 17, 15.5); p.lineTo(17, 20); p.lineTo(4, 20); p.closeSubpath()
+
+    def doc(p):
+        p.moveTo(6, 3); p.lineTo(14, 3); p.lineTo(19, 8); p.lineTo(19, 21); p.lineTo(6, 21); p.closeSubpath()
+        p.moveTo(14, 3); p.lineTo(14, 8); p.lineTo(19, 8); p.moveTo(9, 12.5); p.lineTo(16, 12.5)
+        p.moveTo(9, 16.5); p.lineTo(16, 16.5)
+
+    def gauge(p):
+        box = QRectF(3, 4, 18, 18)
+        p.arcMoveTo(box, -20); p.arcTo(box, -20, 220); p.moveTo(12, 13); p.lineTo(16, 9)
+
+    def syntra(p):  # o hexágono com o S da marca: o tema Syntra
+        p.moveTo(12, 2.2); p.lineTo(20.5, 7.1); p.lineTo(20.5, 16.9); p.lineTo(12, 21.8); p.lineTo(3.5, 16.9)
+        p.lineTo(3.5, 7.1); p.closeSubpath()
+        p.moveTo(15.2, 9.3); p.cubicTo(13.8, 7.3, 8.8, 7.5, 9, 10.1); p.cubicTo(9.2, 12.4, 15, 11.6, 15, 14.1)
+        p.cubicTo(15, 16.7, 10.2, 16.7, 8.8, 14.7)
+
+    def bolt(p):
+        p.moveTo(13.5, 2.5); p.lineTo(5, 13.5); p.lineTo(11, 13.5); p.lineTo(10, 21.5); p.lineTo(19, 10)
+        p.lineTo(13, 10); p.closeSubpath()
+
+    def power_off(p):
+        p.addEllipse(QPointF(12, 12), 8.5, 8.5); p.moveTo(6, 6); p.lineTo(18, 18)
+
+    def undo(p):
+        box = QRectF(4.5, 4.5, 15, 15)
+        p.arcMoveTo(box, 150); p.arcTo(box, 150, -300)
+        p.moveTo(3.8, 5.8); p.lineTo(5.5, 8.4); p.lineTo(8.5, 7.4)
+
+    def pad(p):
+        p.moveTo(7, 7); p.lineTo(17, 7); p.cubicTo(22, 7, 23.5, 18, 19.5, 18.5); p.cubicTo(17, 18.5, 16, 15, 14, 15)
+        p.lineTo(10, 15); p.cubicTo(8, 15, 7, 18.5, 4.5, 18.5); p.cubicTo(.5, 18, 2, 7, 7, 7)
+        p.moveTo(7.5, 9.5); p.lineTo(7.5, 12.5); p.moveTo(6, 11); p.lineTo(9, 11)
+        p.addEllipse(QPointF(15.5, 10), .7, .7); p.addEllipse(QPointF(17.5, 12), .7, .7)
+
+    for name, fn in (("user", user), ("gear", gear), ("star", star), ("grid", grid), ("search", search),
+                     ("heart", heart), ("alert", alert), ("info", info), ("monitor", monitor), ("thermo", thermo),
+                     ("ring", ring), ("gradient", gradient_), ("wave", wave), ("rainbow", rainbow), ("cycle", cycle),
+                     ("sparkles", sparkles), ("rain", rain), ("flame", flame), ("snow", snow), ("matrix", matrix),
+                     ("meteor", meteor), ("image", image), ("brush", brush), ("palette", palette), ("drop", drop),
+                     ("link", link), ("puzzle", puzzle), ("doc", doc), ("gauge", gauge), ("bolt", bolt),
+                     ("power_off", power_off), ("undo", undo), ("pad", pad), ("syntra", syntra)):
+        add(name, fn)
+    add("down", lines(((7, 10), (12, 15), (17, 10))))
+    add("right", lines(((10, 6.5), (15.5, 12), (10, 17.5))))
+    add("left_arrow", lines(((19, 12), (5, 12)), ((11, 6), (5, 12), (11, 18))))
+    add("right_arrow", lines(((5, 12), (19, 12)), ((13, 6), (19, 12), (13, 18))))
+    add("play", lines(((8, 5), (19, 12), (8, 19), (8, 5))))
+    add("pulse", lines(((2.5, 12), (7, 12), (9.5, 5), (14, 19), (16.5, 12), (21.5, 12))))
+    add("swords", lines(((4, 4), (15, 15)), ((4, 4), (4, 7.5)), ((4, 4), (7.5, 4)), ((20, 4), (9, 15)),
+                        ((20, 4), (20, 7.5)), ((20, 4), (16.5, 4)), ((12.5, 17.5), (17.5, 12.5)),
+                        ((6.5, 12.5), (11.5, 17.5)), ((15.5, 15.5), (20, 20)), ((8.5, 15.5), (4, 20))))
+
+
+_draw_icons()
+
+
 def default_icon(type_name: str) -> str:
     t = type_name.lower()
     for key, icon in (("controle de jogo", "game"), ("teclado", "keyboard"), ("keypad", "keyboard"), ("mousepad", "generic"), ("mouse", "mouse"),
@@ -272,7 +478,13 @@ def make_icon(name: str, color: str, size: int = 20, width: float = 1.6) -> QIco
     return QIcon(icon_pixmap(name, color, size, width))
 
 
-def icon_pixmap(name: str, color: str, size: int = 20, width: float = 1.6) -> QPixmap:
+def icon_pixmap(name: str, color, size: int = 20, width: float = 1.6) -> QPixmap:
+    # QColor não serve de chave de cache: normaliza para texto (com a transparência)
+    return _icon_pixmap(name, QColor(color).name(QColor.HexArgb), int(size), float(width))
+
+
+@lru_cache(maxsize=512)  # os cards pedem o mesmo ícone a cada quadro (quem recebe só desenha, não altera)
+def _icon_pixmap(name: str, color: str, size: int, width: float) -> QPixmap:
     pm = QPixmap(size * 2, size * 2)
     pm.setDevicePixelRatio(2)
     pm.fill(Qt.transparent)
@@ -342,7 +554,7 @@ def clear_layout(lay: QLayout) -> None:
 class ThemedWidget:
     """Mixin: recebe a paleta atual (para o que é desenhado com QPainter)."""
 
-    palette_: Palette = DARK
+    palette_: Palette = SYNTRA
 
     def set_theme(self, p: Palette) -> None:
         self.palette_ = p
@@ -562,7 +774,7 @@ class IconBadge(QWidget, ThemedWidget):
 
 # ================================================================ controles
 class ToggleSwitch(QAbstractButton, ThemedWidget):
-    """Interruptor 34×20 com rótulo opcional à esquerda."""
+    """Interruptor 44×24 com rótulo opcional à esquerda."""
 
     def __init__(self, text: str = "", checked: bool = False) -> None:
         super().__init__()
@@ -576,41 +788,56 @@ class ToggleSwitch(QAbstractButton, ThemedWidget):
 
     def sizeHint(self) -> QSize:
         fm = self.fontMetrics()
-        return QSize(38 + (fm.horizontalAdvance(self.text()) + 16 if self.text() else 0), 28)
+        return QSize(50 + (fm.horizontalAdvance(self.text()) + 18 if self.text() else 0), 30)
 
     def paintEvent(self, _ev) -> None:
         p = self.palette_
         g = QPainter(self)
         g.setRenderHint(QPainter.Antialiasing)
         on = self.isChecked()
-        track = QRectF(self.width() - 36, (self.height() - 20) / 2, 34, 20)
+        track = QRectF(self.width() - 47, (self.height() - 24) / 2, 44, 24)
         if not self.isEnabled():
             g.setOpacity(0.45)
         if self.text():
             g.setPen(QColor(p.text))
             g.drawText(QRectF(0, 0, track.left() - 10, self.height()), Qt.AlignVCenter | Qt.AlignLeft, self.text())
-        if on:
-            grad = QLinearGradient(track.topLeft(), track.topRight())
-            grad.setColorAt(0, QColor(p.accent))
-            grad.setColorAt(1, QColor(p.amber))
-            g.setPen(Qt.NoPen)
-            g.setBrush(grad)
-        else:
-            g.setPen(QPen(QColor(p.line), 1))
-            g.setBrush(QColor(p.raised))
-        g.drawRoundedRect(track, 10, 10)
-        g.setPen(Qt.NoPen)
-        g.setBrush(QColor(p.on_accent if on else p.muted))
-        g.setBrush(QColor("#FFFFFF" if on else p.muted))
-        g.drawEllipse(QRectF(track.left() + (17 if on else 3), track.top() + 3, 14, 14))
+        paint_switch(g, track, on, p)
         if self.hasFocus():
             g.setPen(QPen(QColor(p.accent), 2))
             g.setBrush(Qt.NoBrush)
-            g.drawRoundedRect(track.adjusted(-3, -3, 3, 3), 13, 13)
+            g.drawRoundedRect(track.adjusted(-2, -2, 2, 2), 14, 14)
         g.end()
 
     def hitButton(self, pos) -> bool:
         return self.rect().contains(pos)
+
+
+def paint_switch(g: QPainter, track: QRectF, on: bool, p: Palette) -> None:
+    """O desenho do interruptor (usado também dentro dos cards de jogo)."""
+    radius = track.height() / 2
+    if p.flat:
+        g.setPen(Qt.NoPen)
+        if on:
+            grad = QLinearGradient(track.topLeft(), track.topRight())
+            grad.setColorAt(0, QColor(p.fill))
+            grad.setColorAt(1, QColor(p.fill2))
+            g.setBrush(grad)
+        else:
+            g.setBrush(QColor(p.faint))
+    elif on:
+        grad = QLinearGradient(track.topLeft(), track.topRight())
+        grad.setColorAt(0, QColor("#5B4BFF"))
+        grad.setColorAt(1, QColor("#A63BFF"))
+        g.setPen(QPen(QColor(190, 150, 255, 150), 1))
+        g.setBrush(grad)
+    else:
+        g.setPen(QPen(QColor(120, 128, 190, 110), 1))
+        g.setBrush(QColor(60, 64, 120, 160) if p.dark else QColor(190, 194, 214))
+    g.drawRoundedRect(track, radius, radius)
+    knob = track.height() - 6
+    g.setPen(Qt.NoPen)
+    g.setBrush(QColor("#FFFFFF") if on or not p.dark else QColor("#C4C8E4"))
+    g.drawEllipse(QRectF(track.right() - knob - 3 if on else track.left() + 3, track.top() + 3, knob, knob))
 
 
 class ChipGroup(QWidget):
@@ -644,6 +871,122 @@ class ChipGroup(QWidget):
 
     def value(self) -> str | None:
         return next((k for k, b in self.buttons.items() if b.isChecked()), None)
+
+
+class HeaderIcon(QWidget, ThemedWidget):
+    """Ícone grande ao lado do título de uma tela ou de um painel, com um halo da própria cor."""
+
+    def __init__(self, icon: str, size: int = 46, tone: str = "amber") -> None:
+        super().__init__()
+        self.icon_name = icon
+        self.size_ = size
+        self.tone = tone
+        self.setFixedSize(size + 10, size + 10)
+
+    def paintEvent(self, _ev) -> None:
+        p = self.palette_
+        color = QColor(getattr(p, self.tone))
+        if p.flat:
+            color = QColor(p.accent)
+        elif self.tone == "amber":
+            color = QColor("#A978FF")
+        g = QPainter(self)
+        g.setRenderHint(QPainter.Antialiasing)
+        g.drawPixmap(QPointF(5, 5), icon_pixmap(self.icon_name, color.name(), self.size_, 1.7))
+        g.end()
+
+
+class _Segment(QAbstractButton, ThemedWidget):
+    def __init__(self, text: str, icon: str, height: int) -> None:
+        super().__init__()
+        self.setText(text)
+        self.icon_name = icon
+        self.setCheckable(True)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setFocusPolicy(Qt.TabFocus)
+        self.setAccessibleName(text)
+        self.setFixedHeight(height)
+
+    def sizeHint(self) -> QSize:
+        f = QFont(self.font())
+        f.setPixelSize(14)
+        f.setWeight(QFont.DemiBold)
+        w = QFontMetrics(f).horizontalAdvance(self.text()) + (30 if self.icon_name else 0) + 40
+        return QSize(w, self.height())
+
+    def minimumSizeHint(self) -> QSize:
+        return QSize(self.sizeHint().width() - 22, self.height())
+
+    def paintEvent(self, _ev) -> None:
+        p = self.palette_
+        g = QPainter(self)
+        g.setRenderHint(QPainter.Antialiasing)
+        r = QRectF(self.rect()).adjusted(1, 5, -1, -5)
+        on = self.isChecked()
+        radius = 10  # concêntrico com a barra (raio 14, folga de 4)
+        if on:
+            g.setBrush(glass.violet_fill(r))
+            g.setPen(QPen(QColor(p.accent if p.flat else "#B672FF"), 1.4))
+            g.drawRoundedRect(r, radius, radius)
+        elif self.underMouse() or self.hasFocus():
+            g.setPen(QPen(glass.alpha(p.accent, .6), 1) if self.hasFocus() else Qt.NoPen)
+            g.setBrush(glass.alpha("#7A5CFF", .18))
+            g.drawRoundedRect(r, radius, radius)
+        f = QFont(self.font())
+        f.setPixelSize(14)
+        f.setWeight(QFont.DemiBold)
+        g.setFont(f)
+        color = "#FFFFFF" if on else p.text
+        text_w = g.fontMetrics().horizontalAdvance(self.text())
+        total = text_w + (28 if self.icon_name else 0)
+        x = r.center().x() - total / 2
+        if self.icon_name:
+            g.drawPixmap(QPointF(x, r.center().y() - 9), icon_pixmap(self.icon_name, color, 18))
+            x += 28
+        g.setPen(QColor(color))
+        g.drawText(QRectF(x, r.top(), text_w + 8, r.height()), Qt.AlignVCenter | Qt.AlignLeft, self.text())
+        g.end()
+
+
+class SegmentedTabs(QWidget, ThemedWidget):
+    """Abas em pílula dentro de uma barra de vidro; a escolhida fica roxa e acesa."""
+
+    changed = Signal(str)
+
+    def __init__(self, options: list[tuple[str, str, str]], value: str, height: int = 46) -> None:
+        super().__init__()
+        self.setObjectName("clear")
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(4, 0, 4, 0)
+        lay.setSpacing(0)
+        self.group = QButtonGroup(self)
+        self.buttons: dict[str, _Segment] = {}
+        for key, text, icon in options:
+            b = _Segment(text, icon, height)
+            b.clicked.connect(lambda _=False, k=key: self._pick(k))
+            self.group.addButton(b)
+            lay.addWidget(b, 1)
+            self.buttons[key] = b
+        self.setFixedHeight(height)
+        self.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
+        self.value = ""
+        self.set_value(value)
+
+    def _pick(self, key: str) -> None:
+        self.value = key
+        self.changed.emit(key)
+
+    def set_value(self, value: str) -> None:
+        self.value = value
+        if value in self.buttons:
+            self.buttons[value].setChecked(True)
+
+    def paintEvent(self, _ev) -> None:
+        g = QPainter(self)
+        g.setRenderHint(QPainter.Antialiasing)
+        r = QRectF(self.rect()).adjusted(1, 1, -1, -1)
+        glass.panel(g, r, self.palette_, 14, strength=.75)
+        g.end()
 
 
 class Toast(QLabel):
@@ -1182,7 +1525,7 @@ class BellButton(QPushButton, ThemedWidget):
     def __init__(self) -> None:
         super().__init__()
         self.setObjectName("titleBtn")
-        self.setFixedSize(46, 54)
+        self.setFixedSize(48, 48)
         self.setCursor(Qt.PointingHandCursor)
         self.setFocusPolicy(Qt.TabFocus)
         self.has_news = False
@@ -1199,66 +1542,117 @@ class BellButton(QPushButton, ThemedWidget):
         p = self.palette_
         g = QPainter(self)
         g.setRenderHint(QPainter.Antialiasing)
-        s = 18  # centralizado na barra, no mesmo tamanho visual dos outros ícones
+        s = 22
         x, y = (self.width() - s) // 2, (self.height() - s) // 2
-        g.drawPixmap(x, y, icon_pixmap("bell", "#E3EEF5", s))
+        g.drawPixmap(x, y, icon_pixmap("bell", p.text, s))
         if self.has_news:
             g.setPen(QPen(QColor(p.bg), 2))
             g.setBrush(QColor(p.amber))
-            g.drawEllipse(QPointF(x + s - 2, y + 3), 4.5, 4.5)
+            g.drawEllipse(QPointF(x + s - 3, y + 4), 4.5, 4.5)
         g.end()
 
 
-TITLE_H = 54  # altura da barra de título (logo maior e botões mais confortáveis)
+class Brand(QWidget, ThemedWidget):
+    """Emblema + "SYNTRA STUDIO", com as cores do tema (a barra de título é transparente)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        path = Path(__file__).resolve().parent.parent / "assets" / "emblem.png"
+        self.emblem = QPixmap(str(path))
+        self.setAccessibleName("Syntra Studio")
+        self.setFixedSize(262, 48)
+
+    def paintEvent(self, _ev) -> None:
+        p = self.palette_
+        g = QPainter(self)
+        g.setRenderHint(QPainter.Antialiasing)
+        g.setRenderHint(QPainter.SmoothPixmapTransform)
+        if not self.emblem.isNull():
+            g.drawPixmap(QRectF(0, 2, 44, 44), self.emblem, QRectF(self.emblem.rect()))
+        f = QFont(self.font())
+        f.setPixelSize(22)
+        f.setWeight(QFont.Bold)
+        f.setLetterSpacing(QFont.AbsoluteSpacing, .4)
+        g.setFont(f)
+        g.setPen(QColor(p.text))
+        g.drawText(QRectF(56, 0, 200, 48), Qt.AlignVCenter | Qt.AlignLeft, "SYNTRA")
+        x = 56 + g.fontMetrics().horizontalAdvance("SYNTRA ")
+        grad = QLinearGradient(x, 0, x + 100, 0)
+        grad.setColorAt(0, QColor(p.accent if p.flat else "#8E6BFF"))
+        grad.setColorAt(1, QColor(p.amber if p.flat else "#C45CFF"))
+        g.setPen(QPen(QBrush(grad), 1))
+        g.drawText(QRectF(x, 0, 130, 48), Qt.AlignVCenter | Qt.AlignLeft, "STUDIO")
+        g.end()
+
+
+class ProfileButton(QPushButton, ThemedWidget):
+    """"Perfil: …" da barra de título, com ícone de pessoa e a seta do menu."""
+
+    def __init__(self) -> None:
+        super().__init__("Perfil: nenhum")
+        self.setObjectName("profileBtn")
+        self.setFixedSize(244, 44)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setFocusPolicy(Qt.TabFocus)
+        self.setToolTip("Aplicar ou salvar um perfil")
+
+    def paintEvent(self, _ev) -> None:
+        p = self.palette_
+        g = QPainter(self)
+        g.setRenderHint(QPainter.Antialiasing)
+        r = QRectF(self.rect()).adjusted(1, 1, -1, -1)
+        glass.panel(g, r, p, 12, selected=self.underMouse() or self.hasFocus())
+        g.drawPixmap(QPointF(16, r.center().y() - 10), icon_pixmap("user", p.text, 20))
+        f = QFont(self.font())
+        f.setPixelSize(14)
+        f.setWeight(QFont.DemiBold)
+        g.setFont(f)
+        g.setPen(QColor(p.text))
+        text = g.fontMetrics().elidedText(self.text(), Qt.ElideRight, self.width() - 86)
+        g.drawText(QRectF(48, 0, self.width() - 84, self.height()), Qt.AlignVCenter | Qt.AlignLeft, text)
+        g.drawPixmap(QPointF(self.width() - 32, r.center().y() - 9), icon_pixmap("down", p.text, 18))
+        g.end()
+
+
+TITLE_H = 76  # altura da barra de título
 
 
 class TitleBar(QWidget, ThemedWidget):
-    """Barra de título própria: arrastar move a janela, duplo clique maximiza."""
+    """Barra de título própria (transparente): arrastar move a janela, duplo clique maximiza."""
 
     def __init__(self, window: QWidget) -> None:
         super().__init__()
         self.setObjectName("titleBar")
-        self.setAttribute(Qt.WA_StyledBackground, True)
         self.win = window
         self.setFixedHeight(TITLE_H)
         lay = QHBoxLayout(self)
-        lay.setContentsMargins(22, 0, 0, 0)
-        lay.setSpacing(0)
-        logo = Path(__file__).resolve().parent.parent / "assets" / "logo.png"
-        if logo.exists():  # logo oficial (letras claras: a barra de título é sempre escura)
-            pm = QPixmap(str(logo))
-            pm.setDevicePixelRatio(pm.height() / 38)
-            mark = QLabel()
-            mark.setPixmap(pm)
-            mark.setAccessibleName("Syntra Studio")
-            lay.addWidget(mark)
-        else:
-            lay.addWidget(BrandMark())
-            lay.addSpacing(10)
-            lay.addWidget(label("SYNTRA", "brand"))
-            lay.addSpacing(4)
-            lay.addWidget(label("STUDIO", "brandSub"), 0, Qt.AlignVCenter)
+        lay.setContentsMargins(28, 0, 8, 0)
+        lay.setSpacing(4)
+        lay.addWidget(Brand())
         lay.addStretch()
+        self.profile_btn = ProfileButton()
         self.theme_btn = QPushButton()
         self.bell = BellButton()
         self.min_btn = QPushButton()
         self.max_btn = QPushButton()
         self.close_btn = QPushButton()
-        for b, tip in ((self.theme_btn, "Tema"), (self.min_btn, "Minimizar"), (self.max_btn, "Maximizar"),
-                       (self.close_btn, "Fechar para a bandeja")):
+        for b, tip in ((self.theme_btn, "Tema claro ou escuro"), (self.min_btn, "Minimizar"),
+                       (self.max_btn, "Maximizar"), (self.close_btn, "Fechar para a bandeja")):
             b.setObjectName("closeBtn" if b is self.close_btn else "titleBtn")
-            b.setFixedSize(50 if b in (self.min_btn, self.max_btn, self.close_btn) else 46, TITLE_H)
+            b.setFixedSize(48, 48)
             b.setCursor(Qt.PointingHandCursor)
             b.setFocusPolicy(Qt.TabFocus)
             b.setToolTip(tip)
             b.setAccessibleName(tip)
-            b.setIconSize(QSize(16, 16))
+            b.setIconSize(QSize(22, 22) if b is self.theme_btn else QSize(18, 18))
+        lay.addWidget(self.profile_btn)
+        lay.addSpacing(18)
         lay.addWidget(self.theme_btn)
         lay.addWidget(self.bell)
         lay.addSpacing(8)
         sep = QFrame()
-        sep.setFixedSize(1, 26)
-        sep.setStyleSheet("background: #1E2C38;")
+        sep.setFixedSize(1, 28)
+        sep.setStyleSheet("background: rgba(130,140,220,90);")
         lay.addWidget(sep)
         lay.addSpacing(8)
         lay.addWidget(self.min_btn)
@@ -1268,19 +1662,26 @@ class TitleBar(QWidget, ThemedWidget):
         self.max_btn.clicked.connect(self.toggle_max)
         self.close_btn.clicked.connect(window.close)
 
+    def paintEvent(self, _ev) -> None:
+        g = QPainter(self)  # a linha que separa o cabeçalho do resto
+        p = self.palette_
+        line = QColor(p.line) if p.flat else QColor(130, 140, 220, 90)
+        g.fillRect(0, self.height() - 1, self.width(), 1, line)
+
     def set_theme(self, p: Palette) -> None:
         super().set_theme(p)
-        bar_text = "#E3EEF5"  # a barra de título é sempre escura
-        self.theme_btn.setIcon(make_icon("sun" if p.dark else "moon", bar_text, 18))
-        self.min_btn.setIcon(make_icon("min", bar_text, 16, 1.2))
-        self.close_btn.setIcon(make_icon("close", bar_text, 16, 1.2))
+        icon, theme = {"black": ("moon", "DARK"), "light": ("sun", "LIGHT")}.get(p.name, ("syntra", "SYNTRA"))
+        self.theme_btn.setIcon(make_icon(icon, p.accent if icon == "syntra" else p.text, 22))
+        self.theme_btn.setToolTip(f"Tema {theme} (clique para trocar)")
+        self.min_btn.setIcon(make_icon("min", p.text, 18, 1.4))
+        self.close_btn.setIcon(make_icon("close", p.text, 18, 1.4))
         self.update_max()
         self.bell.set_theme(p)
 
     def update_max(self) -> None:
         p = self.palette_
         maxed = self.win.isMaximized()
-        self.max_btn.setIcon(make_icon("restore" if maxed else "max", "#E3EEF5", 16, 1.2))
+        self.max_btn.setIcon(make_icon("restore" if maxed else "max", p.text, 18, 1.4))
         self.max_btn.setToolTip("Restaurar" if maxed else "Maximizar")
 
     def toggle_max(self) -> None:
@@ -1346,53 +1747,28 @@ def chamfer_path(r: QRectF, cut: float) -> QPainterPath:
     return p
 
 
-def vivid(colors: list[RGB]) -> QColor | None:
-    """A cor acesa mais viva (a média de um arco-íris daria branco), no brilho máximo."""
-    best, score = None, -1.0
-    for c in colors[:: max(1, len(colors) // 64)]:
-        mx, mn = max(c.r, c.g, c.b), min(c.r, c.g, c.b)
-        if mx < 12:
-            continue
-        s = (mx - mn) / mx + mx / 2550
-        if s > score:
-            best, score = c, s
-    if best is None:
-        return None
-    m = max(best.r, best.g, best.b, 1)
-    return QColor(round(best.r / m * 255), round(best.g / m * 255), round(best.b / m * 255))
-
-
 class HudBackdrop(QWidget, ThemedWidget):
-    """Fundo: grade técnica fina e anéis de radar à direita."""
+    """Fundo da janela (``glass.backdrop``), guardado pronto: só é redesenhado quando muda o tamanho ou o tema."""
+
+    _cache: QPixmap | None = None
+    _key: tuple | None = None
+
+    def set_theme(self, p: Palette) -> None:
+        self._cache = None
+        super().set_theme(p)
 
     def paintEvent(self, _ev) -> None:
-        p = self.palette_
+        key = (self.width(), self.height(), self.palette_.name, self.devicePixelRatioF())
+        if self._cache is None or key != self._key:
+            self._key = key
+            self._cache = glass.backdrop(self.width(), self.height(), self.palette_, self.devicePixelRatioF())
         g = QPainter(self)
-        g.fillRect(self.rect(), QColor(p.bg))
-        grid = QColor(p.accent)
-        grid.setAlphaF(0.05 if p.dark else 0.07)
-        g.setPen(QPen(grid, 1))
-        step = 44
-        for x in range(0, self.width(), step):
-            g.drawLine(x, 0, x, self.height())
-        for y in range(0, self.height(), step):
-            g.drawLine(0, y, self.width(), y)
-        g.setRenderHint(QPainter.Antialiasing)
-        ring = QColor(p.line)
-        c = QPointF(self.width() + 130, self.height() * 0.42)
-        g.setPen(QPen(ring, 1))
-        g.setBrush(Qt.NoBrush)
-        g.drawEllipse(c, 310, 310)
-        dashed = QPen(ring, 1, Qt.DashLine)
-        g.setPen(dashed)
-        g.drawEllipse(c, 220, 220)
+        g.drawPixmap(0, 0, self._cache)
         g.end()
 
 
 class Section(QFrame, ThemedWidget):
-    """Seção chanfrada com o traço ciano no canto (desenhada à mão: o QSS não corta cantos)."""
-
-    CUT = 14
+    """Painel de vidro (translúcido, borda em degradê)."""
 
     def __init__(self) -> None:
         super().__init__()
@@ -1400,41 +1776,34 @@ class Section(QFrame, ThemedWidget):
         self.setAttribute(Qt.WA_StyledBackground, False)
 
     def paintEvent(self, _ev) -> None:
-        p = self.palette_
         g = QPainter(self)
         g.setRenderHint(QPainter.Antialiasing)
-        r = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
-        edge = QColor(p.line)
-        edge.setAlphaF(0.65)  # borda mais suave
-        g.setPen(QPen(edge, 1))
-        fill = QLinearGradient(r.topLeft(), r.bottomLeft())  # leve luz de cima
-        top = QColor(p.surface)
-        fill.setColorAt(0, top.lighter(106) if p.dark else top)
-        fill.setColorAt(1, top)
-        g.setBrush(fill)
-        g.drawRoundedRect(r, 16, 16)
+        glass.panel(g, QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), self.palette_, 18)
         g.end()
 
 
 class DeviceTile(QAbstractButton, ThemedWidget):
-    """Bloco da barra superior: hexágono com o ícone aceso na cor real do dispositivo e o nome."""
+    """Aparelho na faixa de Dispositivos: o mesmo card do Início (foto ou desenho, nome, luz ao vivo) e o ponto de conectado."""
+
+    HEIGHT = 168
 
     def __init__(self, key: str, text: str, icon: str) -> None:
         super().__init__()
         self.key = key
         self.icon_name = icon
-        self.bar = None
-        self.live: QColor | None = None
+        self.photo = None  # função que devolve a foto do aparelho, quando houver
+        self.colors: list[RGB] = []
+        self.subtitle = ""
         self.setCheckable(True)
         self.setCursor(Qt.PointingHandCursor)
         self.setFocusPolicy(Qt.TabFocus)
-        self.setFixedHeight(56)
-        self.setMinimumWidth(140)
+        self.setFixedHeight(self.HEIGHT)
+        self.setMinimumWidth(168)
         self.setText(text)
         self.setAccessibleName(text)
         self.err = QLabel(self)
         self.err.setObjectName("error")
-        self.err.move(self.width() - 22, 6)
+        self.err.move(8, 8)
         self.err.resize(16, 16)
         self.err.raise_()
 
@@ -1447,61 +1816,31 @@ class DeviceTile(QAbstractButton, ThemedWidget):
         self.setToolTip(text)
         self.update()
 
-    def set_live(self, color: QColor | None) -> None:
-        if color != self.live:
-            self.live = color
+    def set_colors(self, colors: list[RGB]) -> None:
+        if colors != self.colors:
+            self.colors = colors
+            update_card_light(self)
+
+    def set_subtitle(self, text: str) -> None:
+        if text != self.subtitle:
+            self.subtitle = text
             self.update()
-
-    PURPLE = "#B14DFF"
-
-    def _split(self, fm, width: float) -> tuple[str, str]:
-        """Primeira linha com as palavras que cabem; o resto vai para a segunda (mais discreta)."""
-        words, first = self.text().split(), ""
-        while words and fm.horizontalAdvance((first + " " + words[0]).strip()) <= width:
-            first = (first + " " + words.pop(0)).strip()
-        if not first and words:
-            first = words.pop(0)
-        return first, " ".join(words)
 
     def paintEvent(self, _ev) -> None:
         p = self.palette_
         g = QPainter(self)
         g.setRenderHint(QPainter.Antialiasing)
-        r = QRectF(self.rect()).adjusted(1, 1, -1, -1)
-        on, hover = self.isChecked(), self.underMouse()
-        purple = QColor(self.PURPLE)
-        if on:  # selecionado: fundo roxo e borda em degradê ciano -> roxo
-            fill = QLinearGradient(r.topLeft(), r.bottomLeft())
-            top, bottom = QColor(purple), QColor(purple)
-            top.setAlphaF(0.22 if p.dark else 0.14)
-            bottom.setAlphaF(0.10 if p.dark else 0.06)
-            fill.setColorAt(0, top)
-            fill.setColorAt(1, bottom)
-            g.setBrush(fill)
-            edge = QLinearGradient(r.topLeft(), r.topRight())
-            edge.setColorAt(0, QColor(p.accent))
-            edge.setColorAt(1, purple)
-            g.setPen(QPen(QBrush(edge), 1.5))
-        else:
-            g.setBrush(QColor(p.surface))
-            g.setPen(QPen(QColor(p.accent) if hover else QColor(p.line), 1))
-        g.drawRoundedRect(r, 10, 10)
-        color = purple if on else (QColor(p.accent) if self.live is not None or self.key == "all" else QColor(p.faint))
-        name_font = QFont(self.font())
-        name_font.setPixelSize(13)
-        name_font.setWeight(QFont.DemiBold)
-        sub_font = QFont(self.font())
-        sub_font.setPixelSize(11)
-        g.drawPixmap(14, int(self.height() / 2 - 12), icon_pixmap(self.icon_name, color.name(), 24, 1.6))
-        g.setFont(name_font)
-        g.setPen(QColor(p.text))
-        text_rect = QRectF(48, 0, self.width() - 58, self.height())
-        g.drawText(text_rect, Qt.AlignVCenter | Qt.AlignLeft,
-                   g.fontMetrics().elidedText(self.text(), Qt.ElideRight, int(text_rect.width())))
+        r = QRectF(self.rect()).adjusted(3, 3, -3, -3)
+        paint_device_card(self, g, r, p, self.text(), self.icon_name, self.photo() if self.photo else None,
+                          self.colors, self.isChecked() or self.underMouse(), self.subtitle)
+        if self.key.startswith(("dev:", "pad:")) or self.key in ("isengard", "round5"):
+            g.setPen(Qt.NoPen)
+            g.setBrush(QColor(p.error if self.err.text() else p.ok))
+            g.drawEllipse(QPointF(r.right() - 12, r.top() + 12), 4, 4)
         if self.hasFocus():
-            g.setPen(QPen(QColor(p.accent), 2, Qt.DashLine))
+            g.setPen(QPen(QColor(p.accent), 1.5, Qt.DashLine))
             g.setBrush(Qt.NoBrush)
-            g.drawRoundedRect(r.adjusted(3, 3, -3, -3), 8, 8)
+            g.drawRoundedRect(r.adjusted(3, 3, -3, -3), 11, 11)
         g.end()
 
     def enterEvent(self, ev) -> None:
@@ -1511,3 +1850,61 @@ class DeviceTile(QAbstractButton, ThemedWidget):
     def leaveEvent(self, ev) -> None:
         self.update()
         super().leaveEvent(ev)
+
+
+def paint_device_card(widget, g: QPainter, r: QRectF, p: Palette, name: str, icon: str, img, colors: list,
+                      selected: bool, note: str = "") -> None:
+    """O card de um aparelho, usado no Início e em Dispositivos."""
+    glass.panel(g, r, p, 14, selected=selected)
+    area = QRectF(r.left() + 14, r.top() + 10, r.width() - 28, 94)
+    if img is not None:
+        art.draw_photo(g, area, img, colors)
+    elif icon == "all":
+        art.draw_ring(g, area, colors)
+    else:
+        art.draw_device(g, area, icon, colors)
+    font = QFont(widget.font())
+    font.setPixelSize(13)
+    font.setWeight(QFont.DemiBold)
+    g.setFont(font)
+    text = g.fontMetrics().elidedText(name, Qt.ElideRight, int(r.width() - 52))
+    width = g.fontMetrics().horizontalAdvance(text) + 26
+    x = r.center().x() - width / 2
+    g.drawPixmap(QPointF(x, r.top() + 116), icon_pixmap(icon, p.text, 18))
+    g.setPen(QColor(p.text))
+    g.drawText(QRectF(x + 26, r.top() + 114, width, 22), Qt.AlignVCenter | Qt.AlignLeft, text)
+    if note:
+        font.setPixelSize(11)
+        font.setWeight(QFont.Normal)
+        g.setFont(font)
+        g.setPen(QColor(p.muted))
+        g.drawText(QRectF(r.left(), r.bottom() - 23, r.width(), 18), Qt.AlignCenter, note)
+    else:
+        paint_light(g, QRectF(r.left() + 22, r.bottom() - 15, r.width() - 44, 4), colors, p)
+
+
+def update_card_light(card) -> None:
+    """Cores novas: com foto só a faixa de luz muda, então redesenha só ela (o desenho aceso muda inteiro)."""
+    if card.photo is not None and card.photo() is not None:
+        card.update(0, card.height() - 24, card.width(), 18)
+    else:
+        card.update()
+
+
+def paint_light(g: QPainter, r: QRectF, colors: list[RGB], p: Palette) -> None:
+    """A faixa de luz (cores na ordem dos LEDs); apagado vira uma linha neutra."""
+    radius = r.height() / 2
+    g.setPen(Qt.NoPen)
+    if not any(c.r + c.g + c.b > 12 for c in colors):
+        g.setBrush(QColor(p.line))
+        g.drawRoundedRect(r, radius, radius)
+        return
+    sample = colors[::max(1, len(colors) // 48)]
+    grad = QLinearGradient(r.topLeft(), r.topRight())
+    for i, c in enumerate(sample):
+        q = QColor(c.r, c.g, c.b) if c.r + c.g + c.b > 12 else QColor(p.line)
+        grad.setColorAt(i / max(1, len(sample) - 1), q)
+    if len(sample) == 1:
+        grad.setColorAt(1, QColor(sample[0].r, sample[0].g, sample[0].b))
+    g.setBrush(grad)
+    g.drawRoundedRect(r, radius, radius)

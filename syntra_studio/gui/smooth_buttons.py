@@ -11,7 +11,7 @@ from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPen
 from PySide6.QtWidgets import QAbstractButton, QPushButton, QToolButton
 
 # botões com visual próprio no stylesheet: não mexe
-SKIP = {"closeBtn", "icon", "nav", "navHero", "r5BgThumb", "square", "titleBtn"}
+SKIP = {"closeBtn", "icon", "nav", "navHero", "profileBtn", "r5BgThumb", "square", "titleBtn", "tile"}
 
 
 def _tint(color: str, alpha: float) -> QColor:
@@ -50,26 +50,42 @@ class SmoothButtons(QObject):
         hover = enabled and b.underMouse()
         down = enabled and b.isDown()
         focus = b.hasFocus() and b.focusPolicy() != Qt.NoFocus and name != "r5Tool"
-        radius_cap = 14 if name == "chip" else 17
+        radius_cap = 10 if name == "chip" else 12
         fill = border = None
         bw = 1.0
-        solid = name == "primary" or (name == "chip" and b.isChecked())
+        glass = QColor(46, 50, 120, 120) if p.dark else QColor(255, 255, 255, 190)
+        edge = QColor(128, 138, 236, 95) if p.dark else QColor(112, 112, 192, 105)
         if not enabled:
-            fill = (QColor(p.raised), QColor(p.raised)) if name == "primary" else None
-            border = QColor(p.line)
-        elif solid:
-            a = .7 if down else .85 if hover else 1.0
-            fill = (_tint(p.accent, a), _tint(p.amber, a))
+            fill = (glass, glass) if name == "primary" else None
+            border = edge
+        elif name == "primary":
+            a = .72 if down else .9 if hover else 1.0
+            fill = (_tint("#3D63FF", a), _tint("#A236F0", a))
+            border = QColor(190, 160, 255, 170)
+        elif name == "chip" and b.isChecked():
+            fill = (QColor("#4A26B4"), QColor("#8A2EDC"))
+            border = QColor("#B672FF")
         else:
             if name == "quiet":
-                a = .34 if down else .22 if hover else 0
-            elif name == "chip":
-                a = .3 if down else .2 if hover else .12
+                fill = (_tint("#7A5CFF", .3 if down else .2),) * 2 if hover or down else None
+                border = _tint("#9C7BFF", .7) if hover else None
             else:
-                a = .42 if down else .30 if hover else .16
-            if a:
-                fill = (_tint(p.accent, a), _tint(p.amber, a))
-            border = QColor(p.accent) if hover else _tint(p.accent, .35 if name == "quiet" else .45)
+                fill = (_tint("#7A5CFF", .42 if down else .3),) * 2 if hover or down else (glass, glass)
+                border = _tint("#A878FF", .85) if hover else edge
+        if p.flat:  # Dark e Light: cor chapada
+            glass, edge = QColor(p.surface), QColor(p.line)
+            if not enabled:
+                fill = (glass, glass) if name == "primary" else None
+                border = edge
+            elif name == "primary" or (name == "chip" and b.isChecked()):
+                shade = 118 if down else 108 if hover else 100
+                fill = (QColor(p.fill).darker(shade), QColor(p.fill2).darker(shade))
+                border = None
+            else:
+                over = QColor(p.raised)
+                rest = None if name == "quiet" else (glass, glass)
+                fill = (over, over) if hover or down else rest
+                border = _tint(p.accent, .7) if hover else None if name == "quiet" else edge
         if focus:
             border, bw = QColor(p.text if name == "primary" else p.accent), 2.0
 

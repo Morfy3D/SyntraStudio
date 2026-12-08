@@ -451,7 +451,7 @@ class GamepadPage(QWidget):
         dl.addWidget(self.virtual_info)
         row = QHBoxLayout()
         self.drivers_btn = button("Instalar drivers (Ajustes)")
-        self.drivers_btn.clicked.connect(lambda: self.win.go("settings"))
+        self.drivers_btn.clicked.connect(self._open_drivers)
         row.addWidget(self.drivers_btn)
         row.addStretch()
         dl.addLayout(row)
@@ -471,6 +471,10 @@ class GamepadPage(QWidget):
         self.virtual_info.setText(self.win.gamepads.virtual_status(self.pad_id))
         missing = not (drivers.vigembus_installed() and drivers.hidhide_installed())
         self.drivers_btn.setVisible(missing and self.drift_on.isChecked())
+
+    def _open_drivers(self) -> None:
+        self.win.go("settings")
+        self.win.settings_page.show_tab("integrations")
 
     def _drift_cfg(self) -> dict:
         return dict(self._cfg().get("drift") or {})

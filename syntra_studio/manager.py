@@ -6,7 +6,7 @@ import logging
 import time
 from pathlib import Path
 
-from .color import RGB
+from .color import BLACK, RGB
 from .config import Config, DeviceSettings, config_dir
 from .devices import Device
 from .devices import openrgb
@@ -269,6 +269,23 @@ class Manager:
         self.engine.set_job(device, None)
         self.config.zone_order[device.id] = device.move_zone(i, j)
         self.apply(device)
+
+    def suspend(self) -> None:
+        """O PC vai suspender: apaga tudo (memória RAM e placa-mãe continuam alimentadas e ficariam acesas)."""
+        self.engine.pause()
+        for d in self.devices:
+            # Ucal Pro grava na memória a cada envio; liberado = o software do fabricante cuida
+            if getattr(d, "kind", "") == "ucal" or d.static_only or getattr(self.settings(d), "released", False):
+                continue
+            try:
+                d.on_software_mode()
+                d.set_frame({zi: [BLACK] * z.led_count for zi, z in enumerate(d.zones)})
+            except Exception as exc:
+                log.warning("falha ao apagar %s para suspender: %s", d.name, exc)
+
+    def resume(self) -> None:
+        self.engine.resume()
+        self.apply_all()
 
     def save(self) -> None:
         self.config.save(self.config_path)

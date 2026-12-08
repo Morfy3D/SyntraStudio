@@ -14,7 +14,7 @@ import threading
 import time
 from dataclasses import dataclass, replace
 
-from .fans import FanService, RpmSensor, Snapshot, component_display_name, rpm_sensor_name
+from .fans import FanService, Snapshot, component_display_name, rpm_sensor_name
 
 log = logging.getLogger(__name__)
 

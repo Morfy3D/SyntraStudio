@@ -19,7 +19,7 @@ from ..config import DeviceSettings, config_dir
 
 log = logging.getLogger(__name__)
 
-THEMES = ("system", "dark", "light")
+THEMES = ("syntra", "black", "light")  # "black" é o Dark
 MAX_RECENT = 8
 
 
@@ -52,7 +52,7 @@ def _hex(value) -> str | None:
 # ---------------------------------------------------------------- preferências
 @dataclass
 class UiPrefs:
-    theme: str = "system"              # "system", "dark" ou "light"
+    theme: str = "syntra"              # "syntra", "black" ou "light"
     reduce_motion: bool | None = None  # None = seguir o Windows
     recent_colors: list[str] = field(default_factory=list)
     # Personalização: id do dispositivo -> {"name", "icon", "zones": {"0": {"name", "kind"}}}
@@ -65,12 +65,12 @@ class UiPrefs:
         raw = _read_json(path or config_dir() / "ui.json") or {}
         if not isinstance(raw, dict):
             raw = {}
-        theme = raw.get("theme", "system")
+        theme = raw.get("theme", "syntra")
         rm = raw.get("reduce_motion")
         recent = [c for c in (_hex(v) for v in raw.get("recent_colors", []) or []) if c]
         devices = raw.get("devices") if isinstance(raw.get("devices"), dict) else {}
         return cls(
-            theme=theme if theme in THEMES else "system",
+            theme=theme if theme in THEMES else "syntra",  # "system"/"dark" antigos
             reduce_motion=rm if isinstance(rm, bool) else None,
             recent_colors=recent[:MAX_RECENT],
             devices={str(k): v for k, v in devices.items() if isinstance(v, dict)},

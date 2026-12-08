@@ -7,17 +7,22 @@ import zlib
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import QAbstractAnimation, QEasingCurve, QPropertyAnimation, QRectF, QSize, Qt, QVariantAnimation, Signal
-from PySide6.QtGui import (QColor, QFont, QKeySequence, QLinearGradient, QPainter, QPainterPath, QPen,
+from PySide6.QtCore import (QAbstractAnimation, QEasingCurve, QPointF, QPropertyAnimation, QRectF, QSize, Qt, QTimer,
+                            QVariantAnimation, Signal)
+from PySide6.QtGui import (QColor, QFont, QFontMetrics, QKeySequence, QLinearGradient, QPainter, QPainterPath, QPen,
                            QPixmap, QShortcut)
-from PySide6.QtWidgets import (QAbstractButton, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLineEdit, QScrollArea, QSizePolicy,
+from PySide6.QtWidgets import (QAbstractButton, QComboBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLineEdit, QScrollArea, QSizePolicy,
                                QVBoxLayout, QWidget)
 
 from ..color import RGB
-from ..games import GAMES, gsi_installed, install_gsi, key_id, key_selected, key_set, uninstall_gsi
+from ..games import (GAMES, gsi_installed, install_gsi, installed_games, key_id, key_selected, key_set,
+                     uninstall_gsi)
+from . import glass
 from .covers import Covers
+from .home_page import CoverView
 from .pages import page_base, section
-from .widgets import ColorButton, KeyMap, ToggleSwitch, button, label
+from .widgets import (ColorButton, KeyMap, Section, SegmentedTabs, ThemedWidget, ToggleSwitch, button,
+                      icon_pixmap, label, make_icon, paint_switch)
 
 if TYPE_CHECKING:
     from .app import MainWindow
@@ -29,15 +34,47 @@ def _fold(text: str) -> str:
 
 PRESETS = [("WASD", ["W", "A", "S", "D"]),
            ("Setas", ["Up Arrow", "Down Arrow", "Left Arrow", "Right Arrow"]), ("Limpar", [])]
-CARD_W, CARD_H, GAP = 168, 228, 14
+CARD_MIN_W, CARD_H, GAP = 196, 218, 10
+ART_H = 134
 MAX_H = 16777215
 OVERSCAN = 1.08  # a capa guardada é um pouco maior que o card, para o zoom ao passar o mouse
+BADGES = (("ambiente", "Ambiente", "pulse"), ("acao", "Ação", "swords"), ("vida", "Vida", "heart"),
+          ("perigo", "Perigo", "alert"))
+
+
+def game_badges(info) -> set[str]:
+    """O que a luz de fato acompanha em cada jogo (ver ``games.py`` e ``game_fx.py``)."""
+    if info.kind in ("gsi", "riot"):
+        return {"ambiente", "acao", "vida", "perigo"}
+    if info.id == "overwatch":
+        return {"ambiente", "acao", "vida"}
+    if info.kind == "chroma":
+        return {"ambiente", "acao"}
+    return {"ambiente"}
 
 
 def is_on(win: "MainWindow", info) -> bool:
     if not win.games.enabled(info.id):
         return False
     return gsi_installed(info.id) if info.kind == "gsi" else True
+
+
+def toggle_game(win: "MainWindow", info) -> None:
+    """Liga ou desliga um jogo (os de GSI instalam/removem o arquivo de configuração na pasta do jogo)."""
+    svc = win.games
+    on = is_on(win, info)
+    if info.kind != "gsi":
+        svc.set_enabled(info.id, not on)
+        win.toast(f"{info.name}: {'desativado' if on else 'ativado'}")
+    elif on:
+        ok, msg = uninstall_gsi(info.id)
+        svc.set_enabled(info.id, False)
+        win.toast(msg if ok else f"Não deu para remover: {msg}")
+    else:
+        ok, msg = install_gsi(info.id)
+        svc.set_enabled(info.id, ok)
+        win.toast(f"{info.name}: {msg}")
+    win._save_timer.start()
 
 
 def keyboard_zone(win: "MainWindow"):
@@ -50,13 +87,13 @@ def keyboard_zone(win: "MainWindow"):
 
 # ======================================================================= card
 class GameCard(QAbstractButton):
-    """Capa do jogo com o nome embaixo; cresce de leve ao passar o mouse."""
+    """Capa deitada, nome, estado e a chave; o jogo em destaque fica aceso em roxo."""
 
     def __init__(self, page: "GamesPage", info) -> None:
         super().__init__()
         self.page = page
         self.info = info
-        self.setFixedSize(CARD_W, CARD_H + GAP)  # o espaço até a fileira de baixo fica dentro do card: nada salta
+        self.setFixedSize(CARD_MIN_W, CARD_H + GAP)  # o espaço até a fileira de baixo fica dentro do card: nada salta
         self.setCursor(Qt.PointingHandCursor)
         self.setCheckable(True)
         self.setAccessibleName(info.name)
@@ -67,9 +104,16 @@ class GameCard(QAbstractButton):
         self._hover = QVariantAnimation(self, duration=160, easingCurve=QEasingCurve.OutCubic)
         self._hover.valueChanged.connect(self._set_h)
 
+    def set_width(self, w: int) -> None:
+        if w != self.width():
+            self.setFixedSize(w, CARD_H + GAP)
+
+    def body(self) -> QRectF:
+        return QRectF(0, 0, self.width(), CARD_H).adjusted(6, 6, -6, -4)
+
     def _cover_pix(self, r: QRectF) -> QPixmap | None:
         """Capa já reduzida ao tamanho do card (com folga para o zoom): reescalar a imagem grande a cada quadro travava."""
-        img = self.page.covers.image(self.info.id)
+        img = self.page.art.image(self.info.id)
         if img is None:
             return None
         dpr = self.devicePixelRatioF()
@@ -80,6 +124,24 @@ class GameCard(QAbstractButton):
             self._pix = QPixmap.fromImage(scaled.copy((scaled.width() - w) // 2, (scaled.height() - h) // 2, w, h))
             self._pix_key = key
         return self._pix
+
+    def switch_rect(self) -> QRectF:
+        r = self.body()
+        return QRectF(r.right() - 56, r.bottom() - 35, 44, 23)
+
+    def mousePressEvent(self, ev) -> None:  # noqa: N802
+        self._on_switch = ev.button() == Qt.LeftButton and self.switch_rect().contains(ev.position())
+        if not self._on_switch:
+            super().mousePressEvent(ev)
+
+    def mouseReleaseEvent(self, ev) -> None:  # noqa: N802
+        if not getattr(self, "_on_switch", False):
+            super().mouseReleaseEvent(ev)
+            return
+        self._on_switch = False
+        if self.switch_rect().contains(ev.position()):  # a chave não abre o jogo, só liga/desliga
+            toggle_game(self.page.win, self.info)
+            self.page.refresh()
 
     def _set_h(self, v) -> None:
         self._h = float(v)
@@ -104,73 +166,64 @@ class GameCard(QAbstractButton):
         g = QPainter(self)
         g.setRenderHint(QPainter.Antialiasing)
         g.setRenderHint(QPainter.SmoothPixmapTransform)
-        r = QRectF(0, 0, self.width(), CARD_H).adjusted(2, 2, -2, -2)
+        r = self.body()
+        featured = self.isChecked() or self.page.featured_id() == self.info.id
+        glass.panel(g, r, p, 13, selected=featured)
+
+        art = QRectF(r.left() + 4, r.top() + 4, r.width() - 8, ART_H)
         clip = QPainterPath()
-        clip.addRoundedRect(r, 14, 14)
+        clip.addRoundedRect(art, 10, 10)
         g.save()
         g.setClipPath(clip)
-        pix = self._cover_pix(r)
+        pix = self._cover_pix(art)
         zoom = 1.0 + 0.06 * self._h
         if pix is not None:
             dpr = self.devicePixelRatioF()
-            sw, sh = r.width() * OVERSCAN / zoom * dpr, r.height() * OVERSCAN / zoom * dpr
-            g.drawPixmap(r, pix, QRectF((pix.width() - sw) / 2, (pix.height() - sh) / 2, sw, sh))
-        else:  # sem capa: degradê com a inicial do jogo
+            sw, sh = art.width() * OVERSCAN / zoom * dpr, art.height() * OVERSCAN / zoom * dpr
+            g.drawPixmap(art, pix, QRectF((pix.width() - sw) / 2, (pix.height() - sh) / 2, sw, sh))
+        else:  # sem capa: degradê com o nome do jogo
             hue = (zlib.crc32(self.info.id.encode()) % 360) / 360
-            grad = QLinearGradient(r.topLeft(), r.bottomRight())
-            grad.setColorAt(0, QColor.fromHsvF(hue, .85, .85))
-            grad.setColorAt(1, QColor.fromHsvF((hue + .18) % 1, .9, .35))
-            g.fillRect(r, grad)
+            grad = QLinearGradient(art.topLeft(), art.bottomRight())
+            grad.setColorAt(0, QColor.fromHsvF(hue, .8, .75))
+            grad.setColorAt(1, QColor.fromHsvF((hue + .18) % 1, .9, .28))
+            g.fillRect(art, grad)
             f = QFont(self.font())
-            f.setPixelSize(int(64 * zoom))
+            f.setPixelSize(int(19 * zoom))
             f.setWeight(QFont.Black)
             g.setFont(f)
-            g.setPen(QColor(255, 255, 255, 70))
-            g.drawText(r.adjusted(0, -30, 0, -30), Qt.AlignCenter, self.info.name[:1])
-        shade = QLinearGradient(r.left(), r.bottom() - 110, r.left(), r.bottom())
-        shade.setColorAt(0, QColor(0, 0, 0, 0))
-        shade.setColorAt(1, QColor(0, 0, 0, 215))
-        g.fillRect(r, shade)
-        g.fillRect(r, QColor(255, 255, 255, int(18 * self._h)))
+            g.setPen(QColor(255, 255, 255, 230))
+            g.drawText(art.adjusted(12, 8, -12, -8), Qt.AlignCenter | Qt.TextWordWrap, self.info.name.upper())
+        g.fillRect(art, QColor(255, 255, 255, int(18 * self._h)))
         g.restore()
 
         f = QFont(self.font())
         f.setPixelSize(14)
-        f.setWeight(QFont.DemiBold)
+        f.setWeight(QFont.Bold)
         g.setFont(f)
-        g.setPen(QColor(255, 255, 255))
-        g.drawText(r.adjusted(12, 0, -12, -12), Qt.AlignBottom | Qt.AlignLeft | Qt.TextWordWrap, self.info.name)
+        g.setPen(QColor(p.text))
+        name_box = QRectF(r.left() + 14, art.bottom() + 8, r.width() - 24, 22)
+        g.drawText(name_box, Qt.AlignVCenter | Qt.AlignLeft,
+                   g.fontMetrics().elidedText(self.info.name, Qt.ElideRight, int(name_box.width())))
 
         snap = self.page.snap
         live = snap.active == self.info.id or self.info.id in snap.running
         on = self.page.on.get(self.info.id, False)
-        inst = self.info.id in snap.installed
-        if live or on or inst:
-            text = "RODANDO" if live else "ATIVO" if on else "INSTALADO"
-            f.setPixelSize(10)
-            f.setWeight(QFont.Bold)
-            g.setFont(f)
-            w = g.fontMetrics().horizontalAdvance(text) + 24
-            pill = QRectF(r.left() + 10, r.top() + 10, w, 20)
-            g.setPen(Qt.NoPen)
-            g.setBrush(QColor(0, 0, 0, 160))
-            g.drawRoundedRect(pill, 10, 10)
-            g.setBrush(QColor(p.ok if live else p.accent if on else "#9aa4b2"))
-            g.drawEllipse(QRectF(pill.left() + 8, pill.center().y() - 3.5, 7, 7))
-            g.setPen(QColor(255, 255, 255))
-            g.drawText(pill.adjusted(18, 0, 0, 0), Qt.AlignVCenter | Qt.AlignLeft, text)
-
-        if self.isChecked():
-            edge = QLinearGradient(r.topLeft(), r.bottomRight())
-            edge.setColorAt(0, QColor(p.accent))
-            edge.setColorAt(1, QColor(p.amber))
-            g.setPen(QPen(edge, 2.5))
-        else:
-            c = QColor(p.accent if self._h > 0 else p.line)
-            c.setAlphaF(0.35 + 0.65 * self._h if self._h > 0 else 1)
-            g.setPen(QPen(c, 1.2))
-        g.setBrush(Qt.NoBrush)
-        g.drawRoundedRect(r, 14, 14)
+        sw = self.switch_rect()
+        text, color = (("Aberto agora", p.ok) if live else ("Ativo", p.ok) if on else ("Inativo", p.muted))
+        g.setPen(Qt.NoPen)
+        g.setBrush(QColor(color))
+        g.drawEllipse(QRectF(r.left() + 15, sw.center().y() - 4.5, 9, 9))
+        f.setPixelSize(13)
+        f.setWeight(QFont.Normal)
+        g.setFont(f)
+        g.setPen(QColor(color))
+        g.drawText(QRectF(r.left() + 32, sw.top(), sw.left() - r.left() - 36, sw.height()),
+                   Qt.AlignVCenter | Qt.AlignLeft, text)
+        paint_switch(g, sw, on, p)
+        if self.hasFocus():
+            g.setBrush(Qt.NoBrush)
+            g.setPen(QPen(QColor(p.accent), 1.5, Qt.DashLine))
+            g.drawRoundedRect(r.adjusted(3, 3, -3, -3), 11, 11)
         g.end()
 
 
@@ -449,12 +502,14 @@ class GameDetail(QWidget):
         covers = self.page.covers
         if self.info.id in covers.custom:
             covers.set_custom(self.info.id, None)
+            self.page.art.loaded.emit(self.info.id)
         else:
             path, _ = QFileDialog.getOpenFileName(self, f"Capa de {self.info.name}", str(Path.home()),
                                                   "Imagens (*.png *.jpg *.jpeg *.webp *.bmp)")
             if not path:
                 return
             covers.set_custom(self.info.id, path)
+            self.page.art.loaded.emit(self.info.id)
         self.win._save_timer.start()
         self.refresh()
 
@@ -628,21 +683,7 @@ class GameDetail(QWidget):
         self.refresh()
 
     def _toggle(self) -> None:
-        svc = self.win.games
-        gid = self.info.id
-        on = is_on(self.win, self.info)
-        if self.info.kind != "gsi":
-            svc.set_enabled(gid, not on)
-            self.win.toast(f"{self.info.name}: {'desativado' if on else 'ativado'}")
-        elif on:
-            ok, msg = uninstall_gsi(gid)
-            svc.set_enabled(gid, False)
-            self.win.toast(msg if ok else f"Não deu para remover: {msg}")
-        else:
-            ok, msg = install_gsi(gid)
-            svc.set_enabled(gid, ok)
-            self.win.toast(f"{self.info.name}: {msg}")
-        self.win._save_timer.start()
+        toggle_game(self.win, self.info)
         self.page.refresh()
 
 
@@ -817,6 +858,270 @@ class Expander(QWidget):
             self._release()
 
 
+# =================================================================== destaque
+class StatePill(QWidget, ThemedWidget):
+    """"● Ativo" ao lado do nome do jogo."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.text = ""
+        self.color = "#4DFFA6"
+        self.setFixedSize(0, 26)
+
+    def set(self, text: str, color: str) -> None:
+        if (text, color) == (self.text, self.color):
+            return
+        self.text, self.color = text, color
+        f = QFont(self.font())
+        f.setPixelSize(12)
+        f.setWeight(QFont.Bold)
+        self.setFixedWidth(QFontMetrics(f).horizontalAdvance(text) + 34)
+        self.update()
+
+    def paintEvent(self, _ev) -> None:  # noqa: N802
+        g = QPainter(self)
+        g.setRenderHint(QPainter.Antialiasing)
+        r = QRectF(self.rect()).adjusted(1, 1, -1, -1)
+        g.setPen(QPen(glass.alpha(self.color, .45), 1))
+        g.setBrush(glass.alpha(self.color, .14))
+        g.drawRoundedRect(r, 12, 12)
+        g.setPen(Qt.NoPen)
+        g.setBrush(QColor(self.color))
+        g.drawEllipse(QRectF(10, r.center().y() - 3.5, 7, 7))
+        f = QFont(self.font())
+        f.setPixelSize(12)
+        f.setWeight(QFont.Bold)
+        g.setFont(f)
+        g.setPen(QColor(self.color))
+        g.drawText(r.adjusted(23, 0, 0, 0), Qt.AlignVCenter | Qt.AlignLeft, self.text)
+        g.end()
+
+
+class Badge(QWidget, ThemedWidget):
+    """O que a luz acompanha no jogo (só informa; apagado = o jogo não manda isso)."""
+
+    def __init__(self, text: str, icon: str) -> None:
+        super().__init__()
+        self.text = text
+        self.icon_name = icon
+        self.on = False
+        self.setFixedSize(94, 74)
+
+    def set_on(self, on: bool) -> None:
+        self.on = on
+        self.setToolTip(f"{self.text}: a luz acompanha" if on else f"{self.text}: este jogo não manda isso")
+        self.setAccessibleName(self.toolTip())
+        self.update()
+
+    def paintEvent(self, _ev) -> None:  # noqa: N802
+        p = self.palette_
+        g = QPainter(self)
+        g.setRenderHint(QPainter.Antialiasing)
+        glass.panel(g, QRectF(self.rect()).adjusted(1, 1, -1, -1), p, 12)
+        if not self.on:
+            g.setOpacity(.34)
+        color = {"heart": "#E45CFF", "alert": "#E45CFF"}.get(self.icon_name, p.text) if self.on else p.muted
+        g.drawPixmap(QPointF(self.width() / 2 - 13, 13), icon_pixmap(self.icon_name, color, 26))
+        f = QFont(self.font())
+        f.setPixelSize(12)
+        f.setWeight(QFont.DemiBold)
+        g.setFont(f)
+        g.setPen(QColor(p.text))
+        g.drawText(QRectF(0, 45, self.width(), 20), Qt.AlignCenter, self.text)
+        g.end()
+
+
+class SyncBox(QFrame, ThemedWidget):
+    """Caixa roxa de "Sincronizar com o jogo"."""
+
+    def __init__(self, switch: ToggleSwitch) -> None:
+        super().__init__()
+        self.setFixedHeight(54)
+        row = QHBoxLayout(self)
+        row.setContentsMargins(20, 0, 14, 0)
+        row.setSpacing(12)
+        self.icon = label()
+        row.addWidget(self.icon)
+        text = label("Sincronizar com o jogo")
+        text.setStyleSheet("font-weight: 700;")
+        row.addWidget(text, 1)
+        row.addWidget(switch)
+
+    def set_theme(self, p) -> None:
+        super().set_theme(p)
+        self.icon.setPixmap(icon_pixmap("play", "#B872FF" if p.dark else p.amber, 18, 2.2))
+
+    def paintEvent(self, _ev) -> None:  # noqa: N802
+        g = QPainter(self)
+        g.setRenderHint(QPainter.Antialiasing)
+        r = QRectF(self.rect()).adjusted(3, 3, -3, -3)
+        fill = QLinearGradient(r.topLeft(), r.topRight())
+        fill.setColorAt(0, glass.alpha("#5A28C8", .42 if self.palette_.dark else .12))
+        fill.setColorAt(1, glass.alpha("#8A2EDC", .34 if self.palette_.dark else .16))
+        g.setBrush(fill)
+        g.setPen(QPen(QColor("#9C58EE"), 1.4))
+        g.drawRoundedRect(r, 12, 12)
+        g.end()
+
+
+class GameHero(QWidget):
+    """O jogo em destaque no topo: o último clicado, o que está aberto ou o primeiro ligado."""
+
+    HEIGHT = 258
+
+    def __init__(self, page: "GamesPage") -> None:
+        super().__init__()
+        self.setObjectName("clear")
+        self.page = page
+        self.win = page.win
+        self.info = None
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        card, cl = section()
+        cl.setContentsMargins(13, 13, 20, 13)
+        card.setFixedHeight(self.HEIGHT)  # altura fixa: trocar o jogo em destaque não pode empurrar a grade
+        self.setFixedHeight(self.HEIGHT)  # nem absorver o espaço que a página reserva enquanto o painel abre
+        outer.addWidget(card)
+        row = QHBoxLayout()
+        row.setSpacing(0)
+        cl.addLayout(row)
+        self.cover = CoverView(page.art, 463, 232)
+        row.addWidget(self.cover, 0, Qt.AlignVCenter)
+
+        col = QVBoxLayout()
+        col.setContentsMargins(24, 14, 18, 10)
+        col.setSpacing(12)
+        head = QHBoxLayout()
+        head.setSpacing(16)
+        self.title = label("")
+        self.title.setStyleSheet("font-size: 26px; font-weight: 700;")
+        head.addWidget(self.title)
+        self.pill = StatePill()
+        head.addWidget(self.pill, 0, Qt.AlignVCenter)
+        head.addStretch()
+        col.addLayout(head)
+        self.note = label("", "lead", wrap=True)
+        self.note.setMaximumWidth(470)
+        col.addWidget(self.note)
+        badges = QHBoxLayout()
+        badges.setSpacing(12)
+        self.badges = {}
+        for key, text, icon in BADGES:
+            self.badges[key] = Badge(text, icon)
+            badges.addWidget(self.badges[key])
+        badges.addStretch()
+        col.addLayout(badges)
+        col.addStretch()
+        row.addLayout(col, 1)
+
+        line = QFrame()
+        line.setFixedWidth(1)
+        line.setStyleSheet("background: rgba(130,140,225,80);")
+        row.addWidget(line)
+
+        side = QVBoxLayout()
+        side.setContentsMargins(22, 8, 0, 8)
+        side.setSpacing(8)
+        self.sync = ToggleSwitch()
+        self.sync.setAccessibleName("Sincronizar com o jogo")
+        self.sync.clicked.connect(self._sync)
+        side.addWidget(SyncBox(self.sync))
+        side.addSpacing(6)
+        side.addWidget(label("Perfil do jogo", "field"))
+        self.profile = QComboBox()
+        self.profile.setAccessibleName("Perfil aplicado quando o jogo abre")
+        self.profile.setToolTip("Perfil aplicado quando o jogo abre")
+        self.profile.setFixedHeight(46)
+        self.profile.activated.connect(self._profile)
+        side.addWidget(self.profile)
+        side.addSpacing(6)
+        self.edit = button("Editar efeitos")
+        self.edit.setMinimumHeight(48)
+        self.edit.clicked.connect(self._edit)
+        side.addWidget(self.edit)
+        side.addStretch()
+        self.side = QWidget()
+        self.side.setObjectName("clear")
+        self.side.setLayout(side)
+        self.side.setFixedWidth(342)
+        row.addWidget(self.side)
+        self._icons = ""
+        self.title_room = 420
+
+    def fit(self, width: int) -> None:
+        """Capa, selos e coluna da direita encolhem junto com a janela."""
+        cover, badge, side = ((463, 94, 342) if width >= 1380 else (360, 82, 310) if width >= 1180
+                              else (250, 70, 274) if width >= 940 else (0, 62, 262))
+        self.cover.setVisible(cover > 0)
+        if cover:
+            self.cover.setFixedSize(cover, 232)
+        for b in self.badges.values():
+            b.setFixedWidth(badge)
+            b.setVisible(width >= 800)
+        self.side.setFixedWidth(side)
+        self.title_room = max(140, min(460, width - cover - side - 260))
+        if self.info is not None:
+            self.show_game(self.info)
+
+    def show_game(self, info) -> None:
+        self.info = info
+        win, svc = self.win, self.win.games
+        p = win.palette
+        snap = self.page.snap
+        on = self.page.on.get(info.id, False)
+        self.cover.set_game(info.id)
+        self.title.ensurePolished()
+        self.title.setText(self.title.fontMetrics().elidedText(info.name, Qt.ElideRight, self.title_room))
+        self.title.setToolTip(info.name)
+        if snap.active == info.id or info.id in snap.running:
+            self.pill.set("Aberto agora", p.ok)
+        elif on:
+            self.pill.set("Ativo", p.ok)
+        elif info.id in snap.installed:
+            self.pill.set("Inativo", p.muted)
+        else:
+            self.pill.set("Não instalado", p.muted)
+        self.note.setText(info.note)
+        active = game_badges(info)
+        for key, b in self.badges.items():
+            b.set_on(key in active)
+        if self.sync.isChecked() != on:
+            self.sync.setChecked(on)
+            self.sync.update()
+        if self._icons != p.name:
+            self._icons = p.name
+            self.edit.setIcon(make_icon("edit", p.text, 18))
+            self.profile.clear()
+        items = [("Nenhum", "")] + [(pr.name, pr.id) for pr in win.profiles.profiles]
+        current = [(self.profile.itemText(i), self.profile.itemData(i)) for i in range(self.profile.count())]
+        if current != items and not self.profile.view().isVisible():
+            self.profile.clear()
+            for name, pid in items:
+                self.profile.addItem(make_icon("profiles", p.text, 18), name, pid)
+        index = self.profile.findData(svc.profile_for(info.id))
+        if not self.profile.view().isVisible():
+            self.profile.setCurrentIndex(max(0, index))
+
+    def _sync(self) -> None:
+        if self.info is not None:
+            toggle_game(self.win, self.info)
+            self.page.refresh()
+
+    def _profile(self, _index: int) -> None:
+        if self.info is not None:
+            self.win.games.set_profile(self.info.id, self.profile.currentData() or "")
+            self.win._save_timer.start()
+
+    def _edit(self) -> None:
+        if self.info is None:
+            return
+        page = self.page
+        page.search.clear()
+        if not (page.selected == self.info.id and page.expander.content is not None):
+            page.select(self.info.id)
+        QTimer.singleShot(360, page.reveal_detail)
+
+
 # ====================================================================== página
 class GridHost(QWidget):
     resized = Signal()
@@ -826,85 +1131,164 @@ class GridHost(QWidget):
         self.resized.emit()
 
 
+HOW_IT_REACTS = (
+    ("Counter-Strike 2",
+     "• Todos os dispositivos: cor do seu time (azul CT, laranja TR); pulsa em vermelho com a vida baixa.\n"
+     "• Bomba plantada: vermelho no ritmo do bipe; a partir de 10 s alterna com rosa, nos últimos 5 s com amarelo.\n"
+     "• Fim de round: verde se você ganhou, vermelho se perdeu, até o próximo round começar.\n"
+     "• Flashbang: tudo fica branco e volta junto com a sua visão no jogo.\n"
+     "• Fogo e fumaça aparecem por cima (na fumaça a bomba continua piscando)."),
+    ("Dota 2 e League of Legends",
+     "• Onda na cor do time, barras de vida e mana no teclado e batimento com a vida baixa.\n"
+     "• Dano, cura, abate, nível, morte e volta à vida atravessam os LEDs."),
+    ("Os outros jogos",
+     "• Com o jogo aberto, a luz mostra o tema animado dele; jogos com Razer Chroma mandam a própria luz.\n"
+     "• As teclas destacadas de cada jogo ficam sempre na cor escolhida.\n"
+     "• Nada aqui lê a memória do jogo nem injeta código sem você pedir."),
+)
+
+
 class GamesPage(QWidget):
     def __init__(self, win: "MainWindow") -> None:
         super().__init__()
         self.win = win
-        self.covers = Covers(win.manager.config.games.setdefault("covers", {}),
-                             (round(CARD_W * OVERSCAN * 2), round(CARD_H * OVERSCAN * 2)))
+        custom = win.manager.config.games.setdefault("covers", {})
+        self.covers = Covers(custom, (360, 540))  # vertical (Início)
+        self.art = Covers(custom, (960, 560), wide=True)  # deitada (cards e destaque)
         # só o card daquela capa redesenha (antes eram todos, a cada capa que chegava)
-        self.covers.loaded.connect(lambda gid: [c.update() for c in self.cards if c.info.id == gid])
+        self.art.loaded.connect(lambda gid: [c.update() for c in self.cards if c.info.id == gid])
         self.snap = win.games.snapshot()
         self.on: dict[str, bool] = {}
         self.selected: str | None = None
+        self.featured = ""  # último jogo clicado (mostrado no destaque)
+        self.filter = "mine"
         self._cols = 0
+        self._card_w = 0
+        self._running: frozenset = frozenset()
+        self._icons = ""
+        self.cards: list[GameCard] = []
+        self.hero = None
 
-        self.master = ToggleSwitch("Ativar RGB ON GAME", win.games.rgb_on_game)
+        self.master = ToggleSwitch("", win.games.rgb_on_game)
+        self.master.setAccessibleName("Ativar RGB on Game")
         self.master.toggled.connect(self._master)
-        page, lay = page_base(label("RGB ON GAME", "h1"),
-                              "Com o modo ativado, a luz só muda enquanto um jogo vinculado está aberto. "
-                              "Fora do jogo, cada dispositivo volta ao efeito de sempre.", [self.master])
+        box = Section()
+        bl = QHBoxLayout(box)
+        bl.setContentsMargins(22, 10, 16, 10)
+        bl.setSpacing(18)
+        text = label("Ativar RGB on Game")
+        text.setStyleSheet("font-size: 15px; font-weight: 600;")
+        bl.addWidget(text)
+        bl.addWidget(self.master)
+        title = label("RGB on Game", "h1")
+        title.setStyleSheet("font-size: 38px;")
+        page, lay = page_base(title, "", [box], icon="pad")
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.addWidget(page)
-        self.state = label("", "small", wrap=True)
-        lay.addWidget(self.state)
-        gsec, gl = section("Jogos", "Clique num jogo para ver as opções dele. Nada aqui lê a memória do jogo nem "
-                                    "injeta código: só APIs oficiais.")
+
+        self.tabs = SegmentedTabs([("mine", "Meus Jogos", "grid"), ("all", "Compatíveis", "star"),
+                                   ("config", "Configurações", "gear")], self.filter, 54)
+        self.tabs.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.tabs.setMaximumWidth(740)
+        self.tabs.changed.connect(self._filter)
+        trow = QHBoxLayout()
+        trow.addWidget(self.tabs, 100)
+        trow.addStretch(1)
+        lay.addLayout(trow)
+
+        self.hero = GameHero(self)
+        lay.addWidget(self.hero)
+
+        self.list_head = QWidget()
+        self.list_head.setObjectName("clear")
+        self.list_head.setFixedHeight(56)
+        head = QHBoxLayout(self.list_head)
+        head.setContentsMargins(0, 6, 0, 0)
+        head.setSpacing(14)
+        tcol = QVBoxLayout()
+        tcol.setSpacing(0)
+        self.list_title = label("Jogos detectados", "h2")
+        self.list_title.setStyleSheet("font-size: 21px;")
+        tcol.addWidget(self.list_title)
+        self.list_hint = label("", "muted")
+        tcol.addWidget(self.list_hint)
+        head.addLayout(tcol, 1)
         self.search = QLineEdit()
-        self.search.setPlaceholderText("Pesquisar jogo…")
+        self.search.setPlaceholderText("Buscar jogo...")
         self.search.setClearButtonEnabled(True)
-        self.search.setMaximumWidth(360)
+        self.search.setFixedSize(320, 46)
         self.search.textChanged.connect(lambda _t: self._relayout(force=True))
-        gl.addWidget(self.search)
+        self.search_icon = self.search.addAction(make_icon("search", win.palette.muted, 18), QLineEdit.LeadingPosition)
+        head.addWidget(self.search, 0, Qt.AlignVCenter)
+        self.rescan_btn = button("", "square", tip="Procurar os jogos instalados de novo")
+        self.rescan_btn.setFixedSize(46, 46)
+        self.rescan_btn.clicked.connect(self._rescan)
+        head.addWidget(self.rescan_btn, 0, Qt.AlignVCenter)
+        lay.addWidget(self.list_head)
+
         self.empty = label("Nenhum jogo com esse nome.", "muted")
         self.empty.setVisible(False)
-        gl.addWidget(self.empty)
+        lay.addWidget(self.empty)
         self._order_key = None
         self.host = GridHost()
         self.host.setObjectName("clear")
+        self.host.setMinimumWidth(CARD_MIN_W)  # senão os cards de largura fixa não deixam a janela encolher
         self.grid = QGridLayout(self.host)
-        self.grid.setContentsMargins(0, 4, 0, 4)
-        self.grid.setHorizontalSpacing(GAP)
+        self.grid.setContentsMargins(0, 0, 0, 0)
+        self.grid.setHorizontalSpacing(0)
         self.grid.setVerticalSpacing(0)
         self.cards = [GameCard(self, info) for info in GAMES]
         for c in self.cards:
-            c.clicked.connect(lambda _=False, c=c: self.select(c.info.id))
+            c.clicked.connect(lambda _=False, c=c: self.feature(c.info.id))
         self.expander = Expander()
         self.host.resized.connect(self._relayout)
-        gl.addWidget(self.host)
-        lay.addWidget(gsec)
-
-        how_text = (label("• Todos os dispositivos: cor do seu time (azul CT, laranja TR); pulsa em vermelho com a "
-                           "vida baixa.\n"
-                           "• Bomba plantada: vermelho no ritmo do bipe; a partir de 10 s alterna com rosa, nos "
-                           "últimos 5 s com amarelo.\n"
-                           "• Fim de round: verde se você ganhou, vermelho se perdeu, até o próximo round começar.\n"
-                           "• Flashbang: tudo fica branco e volta junto com a sua visão no jogo.\n"
-                           "• Fogo e fumaça aparecem por cima (na fumaça a bomba continua piscando).\n"
-                           "• As teclas destacadas de cada jogo ficam sempre na cor escolhida.", "muted", wrap=True))
-        # fica ANTES da grade e recolhido: um bloco de texto embaixo do painel deixava a animação da última
-        # linha de jogos engasgando (o texto era recalculado e redesenhado a cada quadro)
-        how_btn = button("Como a luz reage no jogo  ▸", "quiet")
-        how_text.setVisible(False)
-        how_btn.clicked.connect(lambda: (how_text.setVisible(not how_text.isVisible()), how_btn.setText(
-            "Como a luz reage no jogo  ▾" if how_text.isVisible() else "Como a luz reage no jogo  ▸")))
-        i = lay.indexOf(gsec)
-        lay.insertWidget(i, how_btn, 0, Qt.AlignLeft)
-        lay.insertWidget(i + 1, how_text)
+        lay.addWidget(self.host)
+        self.config_box = self._build_config()
+        self.config_box.setVisible(False)
+        lay.addWidget(self.config_box)
         lay.addStretch()
         QShortcut(QKeySequence(Qt.Key_Escape), self, activated=self.close_detail)
         self._relayout(force=True)
         self.refresh()
+
+    def _build_config(self) -> QWidget:
+        box = QWidget()
+        box.setObjectName("clear")
+        bl = QVBoxLayout(box)
+        bl.setContentsMargins(0, 0, 0, 0)
+        bl.setSpacing(16)
+        card, cl = section("Estado", None, icon="pulse")
+        self.state = label("", None, wrap=True)
+        cl.addWidget(self.state)
+        self.services = label("", "muted", wrap=True)
+        cl.addWidget(self.services)
+        cl.addWidget(label("Com o modo ativado, a luz só muda enquanto um jogo vinculado está aberto. Fora do jogo, "
+                           "cada dispositivo volta ao efeito de sempre.", "muted", wrap=True))
+        bl.addWidget(card)
+        card, cl = section("Como a luz reage no jogo", None, icon="info")
+        for name, text in HOW_IT_REACTS:
+            cl.addWidget(label(name, "field"))
+            cl.addWidget(label(text, "muted", wrap=True))
+        bl.addWidget(card)
+        return box
+
+    def resizeEvent(self, ev) -> None:  # noqa: N802
+        super().resizeEvent(ev)
+        self.hero.fit(self.width())
+        self.search.setFixedWidth(320 if self.width() >= 940 else 220)
 
     # -- grade ----------------------------------------------------------------
     def shown(self) -> list:
         """Cards na ordem da grade: abertos, instalados e o resto (cada grupo na ordem de sempre), com a busca."""
         q = _fold(self.search.text())
         snap = self.snap
+        mine = set(snap.installed) | set(snap.running) | {g for g, on in self.on.items() if on}
+        only_mine = self.filter == "mine" and not q and bool(mine)  # a busca procura em todos
         rank = {c.info.id: (0 if (c.info.id in snap.running or snap.active == c.info.id) else
                             1 if c.info.id in snap.installed else 2, i) for i, c in enumerate(self.cards)}
-        return sorted((c for c in self.cards if not q or q in _fold(c.info.name) or q in c.info.id),
+        return sorted((c for c in self.cards if (not q or q in _fold(c.info.name) or q in c.info.id)
+                       and (not only_mine or c.info.id in mine or c.info.id == self.selected)),
                       key=lambda c: rank[c.info.id])
 
     def _row_of(self, gid: str | None) -> int | None:
@@ -914,10 +1298,12 @@ class GamesPage(QWidget):
         return None if i is None else i // self._cols
 
     def _relayout(self, force: bool = False) -> None:
-        cols = max(1, (self.host.width() + GAP) // (CARD_W + GAP)) if self.host.width() > 0 else 5
-        if cols == self._cols and not force:
+        width = self.host.width()
+        cols = max(1, width // CARD_MIN_W) if width > 0 else 5
+        card_w = min(280, width // cols) if width > 0 else CARD_MIN_W
+        if cols == self._cols and card_w == self._card_w and not force:
             return
-        self._cols = cols
+        self._cols, self._card_w = cols, card_w
         shown = self.shown()
         if self.selected and self.expander.content is not None and all(c.info.id != self.selected for c in shown):
             self.close_detail()  # a busca escondeu o jogo aberto
@@ -925,20 +1311,83 @@ class GamesPage(QWidget):
         while self.grid.count():
             self.grid.takeAt(0)
         for card in self.cards:
+            card.set_width(card_w)
             card.setVisible(card in shown)
-        self.empty.setVisible(not shown)
+        self.empty.setVisible(not shown and self.tabs.value != "config")
         for i, card in enumerate(shown):
             r = i // cols
             grid_row = r + (1 if sel_row is not None and r > sel_row else 0)  # abre espaço abaixo da fileira
             self.grid.addWidget(card, grid_row, i % cols, Qt.AlignLeft | Qt.AlignTop)
-        for c in range(cols + 1):  # sobra de largura vai para uma coluna vazia no fim
+        for c in range(max(cols + 1, self.grid.columnCount())):  # sobra de largura vai para a coluna vazia no fim
             self.grid.setColumnStretch(c, 1 if c == cols else 0)
         last = max(0, len(shown) - 1) // cols
-        exp_row = sel_row + 1 if sel_row is not None else last + 1 + (1 if sel_row is not None else 0)
+        exp_row = sel_row + 1 if sel_row is not None else last + 1
         self.grid.addWidget(self.expander, exp_row, 0, 1, cols + 1)
         self.expander.setVisible(sel_row is not None)
 
+    def _filter(self, value: str) -> None:
+        config = value == "config"
+        self.tabs.set_value(value)
+        if not config:
+            self.filter = value
+        for w in (self.hero, self.list_head, self.host):
+            w.setVisible(not config)
+        self.config_box.setVisible(config)
+        self._list_texts()
+        self._relayout(force=True)
+
+    def _list_texts(self) -> None:
+        mine = self.filter == "mine"
+        self.list_title.setText("Jogos detectados" if mine else "Jogos compatíveis")
+        self.list_hint.setText("Jogos instalados e compatíveis com sincronização RGB." if mine
+                               else "Tudo o que o Syntra reconhece, instalado ou não.")
+
+    def _rescan(self) -> None:
+        self.rescan_btn.setEnabled(False)
+
+        def done(found, exc) -> None:
+            self.rescan_btn.setEnabled(True)
+            if exc is not None:
+                self.win.toast(f"Não deu para procurar os jogos: {exc}", "error")
+                return
+            svc = self.win.games
+            with svc._lock:  # o serviço refaz essa lista sozinho a cada 2 minutos
+                svc._snap.installed = set(found)
+            self.refresh()
+            self.win.toast(f"{len(found)} jogo(s) instalado(s) encontrado(s)")
+
+        self.win.worker.submit(installed_games, done)
+
+    def reveal_detail(self) -> None:
+        """Rola a página até as opções do jogo que acabaram de abrir."""
+        area = self.expander._scroll_area()
+        if area is not None and self.expander.content is not None:
+            area.ensureWidgetVisible(self.expander, 0, 24)
+
+    def featured_game(self):
+        snap = self.snap
+        running = next((g.id for g in GAMES if g.id == snap.active or g.id in snap.running), "")
+        gid = (self.selected or self.featured or running
+               or next((g.id for g in GAMES if self.on.get(g.id)), "")
+               or next((g.id for g in GAMES if g.id in snap.installed), "") or GAMES[0].id)
+        return next(g for g in GAMES if g.id == gid)
+
+    def featured_id(self) -> str:
+        return self.hero.info.id if self.hero is not None and self.hero.info is not None else ""
+
+    def feature(self, gid: str) -> None:
+        """Clique num card: vai para o destaque (com o painel aberto, o painel troca junto)."""
+        if self.expander.content is not None:
+            self.select(gid)
+            return
+        self.featured = gid
+        self.hero.show_game(self.featured_game())
+        for c in self.cards:
+            c.setChecked(False)
+            c.update()
+
     def select(self, gid: str) -> None:
+        self.featured = gid
         if gid == self.selected and self.expander.content is not None:  # clicar de novo fecha
             self.close_detail()
             return
@@ -952,9 +1401,11 @@ class GamesPage(QWidget):
     def _open(self, gid: str, keep_height: bool = False) -> None:
         self.expander.h.setDuration(300)
         self.selected = gid
+        info = next(g for g in GAMES if g.id == gid)
+        self.hero.show_game(info)
         for c in self.cards:
             c.setChecked(c.info.id == gid)
-        info = next(g for g in GAMES if g.id == gid)
+            c.update()
         detail = GameDetail(self, info)
         self.win.theme_widget(detail)
         detail.closed.connect(self.close_detail)
@@ -997,12 +1448,29 @@ class GamesPage(QWidget):
     def refresh(self, source=None) -> None:
         svc = self.win.games
         self.snap = svc.snapshot()
-        key = (frozenset(self.snap.running), frozenset(self.snap.installed), self.snap.active)
+        self.on = {g.id: is_on(self.win, g) for g in GAMES}
+        running = frozenset(self.snap.running)
+        if running - self._running:
+            self.featured = ""  # um jogo acabou de abrir: ele assume o destaque
+        self._running = running
+        if self.master.isChecked() != svc.rgb_on_game:
+            self.master.blockSignals(True)
+            self.master.setChecked(svc.rgb_on_game)
+            self.master.blockSignals(False)
+            self.master.update()
+        p = self.win.palette
+        if self._icons != p.name:
+            self._icons = p.name
+            self.search_icon.setIcon(make_icon("search", p.muted, 18))
+            self.rescan_btn.setIcon(make_icon("refresh", p.text, 20))
+        self._list_texts()
+        key = (frozenset(self.snap.running), frozenset(self.snap.installed), self.snap.active,
+               frozenset(g for g, on in self.on.items() if on))
         if key != self._order_key:
             self._order_key = key
             if self.expander.h.state() != QAbstractAnimation.Running:
                 self._relayout(force=True)
-        self.on = {g.id: is_on(self.win, g) for g in GAMES}
+        self.hero.show_game(self.featured_game())
         for c in self.cards:
             c.update()
         if isinstance(self.expander.content, GameDetail):
@@ -1015,3 +1483,8 @@ class GamesPage(QWidget):
             self.state.setText(f"{name} aberto: a luz está seguindo o jogo.")
         else:
             self.state.setText("Ativado. Esperando um jogo vinculado abrir.")
+        lines = ["Receptor do CS2 e do Dota 2: " + ("pronto" if self.snap.gsi_ok else "desligado (nenhum ligado)"),
+                 "Porta do Razer Chroma: " + ("pronta" if self.snap.chroma_ok else "desligada ou ocupada")]
+        if self.snap.error:
+            lines.append(self.snap.error)
+        self.services.setText("\n".join(lines))
