@@ -520,7 +520,7 @@ class HomePage(QWidget):
         if win.isengard.status().detected:
             out.append(("isengard", "SuperFrame Isengard", "pump", ""))
         if win.round5.status().detected:
-            out.append(("round5", "ROUND5 Zephyro", "pump", ""))
+            out.append(("round5", "ROUND5 Zephyro", "pump", "round5"))
         return out
 
     def rebuild(self) -> None:

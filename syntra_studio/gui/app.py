@@ -426,6 +426,7 @@ class MainWindow(QMainWindow):
         self.home_page = HomePage(self)
         self.photos.loaded.connect(self.home_page.photo_loaded)
         self.photos.loaded.connect(self._photo_loaded)
+        self.photos.register("round5", "ROUND5 Zephyro", "")  # o WC aparece fora da lista de OpenRGB
         self.device_page: DevicePage | None = None
         for p in (self.home_page, self.all_page, self.canvas_page, self.games_page, self.fans_page, self.isengard_page,
                   self.round5_page, self.overlay_page,
@@ -559,6 +560,8 @@ class MainWindow(QMainWindow):
         kind, _, dev_id = key.partition(":")
         if kind in ("dev", "pad"):
             it.photo = lambda: self.photos.image(dev_id)
+        elif key == "round5":
+            it.photo = lambda: self.photos.image("round5")
         it.setMinimumWidth(190)
         it.setMaximumWidth(280)
         it.clicked.connect(lambda: self.go(key))
@@ -567,7 +570,7 @@ class MainWindow(QMainWindow):
         return it
 
     def _photo_loaded(self, dev_id: str) -> None:
-        for key in (f"dev:{dev_id}", f"pad:{dev_id}"):
+        for key in (f"dev:{dev_id}", f"pad:{dev_id}", dev_id):
             if key in self.nav_items:
                 self.nav_items[key].update()
         page = self.stack.currentWidget()
