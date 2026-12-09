@@ -913,6 +913,12 @@ class MainWindow(QMainWindow):
         return "ok", f"Conectado, {n} dispositivo{'s' if n != 1 else ''}"
 
     def _update_status(self) -> None:
+        cur = self.profiles.get(self.current_profile) if self.current_profile else None
+        key = (cur.name if cur else None, self.lights_on, self.palette, self.openrgb_state(),
+               tuple((d.id, self.device_errors.get(d.id)) for d in self.devices))
+        if key == getattr(self, "_status_key", None):
+            return  # nada mudou: evita refazer o estilo (caro) a cada segundo
+        self._status_key = key
         prof = self.profiles.get(self.current_profile) if self.current_profile else None
         name = prof.name if prof else "nenhum"
         self.titlebar.profile_btn.setText(f"Perfil: {name}")
@@ -1575,8 +1581,17 @@ def main(argv: list[str] | None = None) -> int:
     if _notify_running_instance():
         return 0
 
+    from ..games import running_processes
+
+    running_processes()  # começa já a ler a lista de processos em segundo plano (no PC lento leva segundos)
+    sys.setswitchinterval(0.001)  # a interface recupera o GIL em 1 ms (padrão 5 ms) quando as threads de luz/sensores rodam
     manager = Manager()
     win = MainWindow(manager)
+    stall = perf.StallWatch()
+    win.stall_beat = QTimer(win, interval=100)
+    win.stall_beat.timeout.connect(stall.beat)
+    win.stall_beat.start()
+    stall.start()
     if args.medir:
         perf.watch()
     win.photos.online = True

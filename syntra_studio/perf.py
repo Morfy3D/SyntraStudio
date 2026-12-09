@@ -10,6 +10,8 @@ import logging
 import os
 import sys
 import threading
+import time
+import traceback
 from ctypes import wintypes
 
 log = logging.getLogger(__name__)
@@ -95,6 +97,45 @@ def report(before: dict, after: dict, seconds: float, top: int = 10) -> str:
     lines = [f"consumo em {seconds:.0f} s: {sum(used.values()) / seconds * 100:.1f}% de um núcleo, {len(after)} threads"]
     lines += [f"  {used[t] / seconds * 100:5.1f}%  {after[t][1]}" for t in ranked]
     return "\n".join(lines)
+
+
+class StallWatch:
+    """Anota no registro quando a thread da interface fica parada, e em que linha.
+
+    A interface chama ``beat()`` a cada 100 ms (um QTimer). Se o sinal some por mais de ``limit`` s, a
+    thread de vigia registra onde a thread principal está presa, uma vez por parada.
+    """
+
+    def __init__(self, limit: float = 0.6) -> None:
+        self.limit = limit
+        self.main = threading.get_ident()
+        self._beat = time.monotonic()
+        self._reported = False
+        self._stop = threading.Event()
+
+    def beat(self) -> None:
+        now = time.monotonic()
+        if self._reported:
+            log.warning("interface voltou depois de %.1f s", now - self._beat)
+            self._reported = False
+        self._beat = now
+
+    def start(self) -> None:
+        threading.Thread(target=self._run, name="vigia", daemon=True).start()
+
+    def stop(self) -> None:
+        self._stop.set()
+
+    def _run(self) -> None:
+        while not self._stop.wait(0.25):
+            age = time.monotonic() - self._beat
+            if age < self.limit or self._reported or age > 120:  # >120 s: o PC dormiu
+                continue
+            self._reported = True
+            frame = sys._current_frames().get(self.main)
+            where = " <- ".join(f"{os.path.basename(f.filename)}:{f.lineno} {f.name}"
+                                for f in reversed(traceback.extract_stack(frame)[-7:])) if frame else "?"
+            log.warning("interface parada há %.1f s em: %s", age, where)
 
 
 def watch(seconds: float = 40.0, after: float = 60.0, rounds: int = 3) -> None:

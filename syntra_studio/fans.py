@@ -253,6 +253,7 @@ class LhmBackend:
         self.rpm_sensors: list[RpmSensor] = []
         self.slow_gpu = False   # ninguém olhando: a placa de vídeo é lida volta sim, volta não
         self._skip_gpu = False
+        self._slow_logged: dict[str, float] = {}
 
     @staticmethod
     def _items(coll) -> list:
@@ -271,9 +272,25 @@ class LhmBackend:
             hw = stack.pop(0)
             # ler a placa de vídeo é quase todo o custo; sem atualizar, ela mantém a última leitura
             if not (self.slow_gpu and self._skip_gpu and str(hw.HardwareType).startswith("Gpu")):
+                t0 = time.monotonic()
                 hw.Update()
+                self._note_slow(hw, time.monotonic() - t0)
             yield hw
             stack[0:0] = self._items(hw.SubHardware)
+
+    def _note_slow(self, hw, seconds: float) -> None:
+        """Leitura que passa de 1 s vira uma linha no registro (no máximo uma a cada 5 min por componente).
+
+        Quem costuma atrasar é o acesso ao barramento da placa (SMBus/PCI) disputado com outro programa,
+        como o Synapse, o iCUE ou uma segunda cópia do LibreHardwareMonitor.
+        """
+        if seconds < 1.0:
+            return
+        name = str(hw.Name)
+        now = time.monotonic()
+        if now - self._slow_logged.get(name, -1e9) > 300:
+            self._slow_logged[name] = now
+            log.warning("leitura lenta de %s (%s): %.1f s", name, str(hw.HardwareType), seconds)
 
     def read(self) -> tuple[list[FanChannel], list[Temp]]:
         st = self.SensorType

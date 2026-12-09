@@ -15,6 +15,7 @@ publica. Nada de ler memória nem injetar DLL (é o que faz anti-cheat banir).
 
 from __future__ import annotations
 
+import ctypes
 import dataclasses
 import json
 import re
@@ -26,6 +27,7 @@ import sys
 import threading
 import time
 import urllib.request
+from ctypes import wintypes
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -114,28 +116,30 @@ GAMES_BY_ID = {g.id: g for g in GAMES}
 
 
 # ------------------------------------------------------------------ processos
-def running_processes() -> set[str]:
-    """Nomes dos executáveis rodando agora, em minúsculas."""
+class _ProcessEntry(ctypes.Structure):
+    _fields_ = [("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD),
+                ("th32ProcessID", wintypes.DWORD), ("th32DefaultHeapID", ctypes.POINTER(ctypes.c_ulong)),
+                ("th32ModuleID", wintypes.DWORD), ("cntThreads", wintypes.DWORD),
+                ("th32ParentProcessID", wintypes.DWORD), ("pcPriClassBase", ctypes.c_long),
+                ("dwFlags", wintypes.DWORD), ("szExeFile", ctypes.c_char * 260)]
+
+
+def scan_processes() -> set[str]:
+    """Lê a lista de processos do Windows agora. Pode levar vários segundos com o sistema ocupado: só em thread de fundo."""
     if sys.platform != "win32":
         return set()
-    import ctypes
-    from ctypes import wintypes
-
-    class Entry(ctypes.Structure):
-        _fields_ = [("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD),
-                    ("th32ProcessID", wintypes.DWORD), ("th32DefaultHeapID", ctypes.POINTER(ctypes.c_ulong)),
-                    ("th32ModuleID", wintypes.DWORD), ("cntThreads", wintypes.DWORD),
-                    ("th32ParentProcessID", wintypes.DWORD), ("pcPriClassBase", ctypes.c_long),
-                    ("dwFlags", wintypes.DWORD), ("szExeFile", ctypes.c_char * 260)]
-
-    k = ctypes.windll.kernel32
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    k.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+    k.Process32First.argtypes = k.Process32Next.argtypes = [wintypes.HANDLE, ctypes.c_void_p]
+    k.CloseHandle.argtypes = [wintypes.HANDLE]
     snap = k.CreateToolhelp32Snapshot(0x2, 0)
-    if snap == -1:
+    if not snap or snap == wintypes.HANDLE(-1).value:
         return set()
     out: set[str] = set()
     try:
-        e = Entry()
-        e.dwSize = ctypes.sizeof(Entry)
+        e = _ProcessEntry()
+        e.dwSize = ctypes.sizeof(_ProcessEntry)
         ok = k.Process32First(snap, ctypes.byref(e))
         while ok:
             out.add(e.szExeFile.decode("latin-1", "ignore").lower())
@@ -143,6 +147,49 @@ def running_processes() -> set[str]:
     finally:
         k.CloseHandle(snap)
     return out
+
+
+_proc_lock = threading.Lock()
+_proc_cache: dict = {"procs": set(), "at": 0.0, "busy": False}
+_proc_first = threading.Event()
+
+
+def _refresh_processes() -> None:
+    try:
+        procs = scan_processes()
+    except Exception as exc:  # pragma: no cover - API do Windows
+        log.debug("não foi possível listar processos: %s", exc)
+        procs = None
+    with _proc_lock:
+        if procs is not None:
+            _proc_cache["procs"] = procs
+            _proc_cache["at"] = time.monotonic()
+        _proc_cache["busy"] = False
+    _proc_first.set()
+
+
+def running_processes(max_age: float = 2.0) -> set[str]:
+    """Nomes dos executáveis rodando agora, em minúsculas, **sem nunca travar quem chama**.
+
+    A lista do Windows chega a levar segundos com o PC ocupado, e isso na thread da interface congelava a
+    janela. Aqui devolve-se a última lida (no máximo ``max_age`` s atrás) e uma leitura nova corre em segundo plano.
+    """
+    if sys.platform != "win32":
+        return set()
+    with _proc_lock:
+        stale = time.monotonic() - _proc_cache["at"] > max_age
+        start = stale and not _proc_cache["busy"]
+        if start:
+            _proc_cache["busy"] = True
+        procs = set(_proc_cache["procs"])
+    if start:
+        threading.Thread(target=_refresh_processes, name="processos", daemon=True).start()
+    if not _proc_first.is_set() and not _proc_cache.get("waited"):
+        _proc_cache["waited"] = True  # só a primeira chamada espera (um instante); depois, nunca
+        _proc_first.wait(0.25)
+        with _proc_lock:
+            procs = set(_proc_cache["procs"])
+    return procs
 
 
 # ----------------------------------------------------------- pastas da Steam
@@ -1015,11 +1062,7 @@ class GameService:
             self._stop.wait(1.0)
 
     def _scan_processes(self) -> None:
-        try:
-            procs = running_processes()
-        except Exception as exc:  # pragma: no cover - API do Windows
-            log.debug("não foi possível listar processos: %s", exc)
-            return
+        procs = running_processes(max_age=0.5)
         found = {g.id for g in GAMES if g.processes and any(p.lower() in procs for p in g.processes)}
         with self._lock:
             self._snap.running = found
