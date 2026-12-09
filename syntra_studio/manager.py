@@ -6,7 +6,7 @@ import logging
 import time
 from pathlib import Path
 
-from .color import BLACK, RGB
+from .color import BLACK, RGB, calibrate
 from .config import Config, DeviceSettings, config_dir
 from .devices import Device
 from .devices import openrgb
@@ -184,7 +184,24 @@ class Manager:
     def settings(self, device: Device) -> DeviceSettings:
         return self.config.settings_for(device.id)
 
+    def set_calibration(self, device: Device, gains: list[float]) -> None:
+        """Guarda e passa a usar a correção de cor deste aparelho (1, 1, 1 = sem correção)."""
+        if all(g >= 0.999 for g in gains):
+            self.config.calibration.pop(device.id, None)
+        else:
+            self.config.calibration[device.id] = [round(float(g), 3) for g in gains]
+        device.calibration = self.config.calibration.get(device.id)
+        self.engine.refresh()
+
+    def set_test_color(self, color: RGB | None) -> None:
+        """A mesma cor em todos os aparelhos (cada um com a sua correção); ``None`` volta ao efeito."""
+        if color == self.engine.test_color:
+            return
+        self.engine.test_color = color
+        self.engine.refresh()
+
     def apply(self, device: Device) -> None:
+        device.calibration = self.config.calibration.get(device.id)
         # O Ucal Pro grava cada transação na memória interna. A aplicação de perfis,
         # a inicialização e as mudanças do editor não devem escrever no controlador:
         # a pessoa confirma a gravação pelo botão próprio da página do teclado.
@@ -202,7 +219,7 @@ class Manager:
             hw = {e.id: e for e in device.hardware_effects()}
             if effect in hw:
                 self.engine.set_job(device, None)
-                device.apply_hardware_effect(effect, colors[: hw[effect].colors], speed=round(s.speed * 2) or 1, direction=s.direction)
+                device.apply_hardware_effect(effect, calibrate(colors[: hw[effect].colors], device.calibration), speed=round(s.speed * 2) or 1, direction=s.direction)
                 device.set_brightness(s.brightness)
                 return
             # modo de outro dispositivo (ex.: sincronizado): cai para um efeito em software

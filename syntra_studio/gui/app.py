@@ -16,6 +16,7 @@ import logging
 import logging.handlers
 import os
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -492,12 +493,10 @@ class MainWindow(QMainWindow):
         row.addLayout(texts, 1)
         self.power_btn = button("Apagar luzes")
         self.power_btn.clicked.connect(self.toggle_lights)
-        new = button("+ Novo perfil", "primary")
-        new.clicked.connect(self.create_profile)
         self.more_btn = button("⋯", "square", tip="Mais ações")
         self.more_btn.setFixedSize(44, 40)
         self.more_btn.clicked.connect(self._device_menu)
-        for w in (self.power_btn, new, self.more_btn):
+        for w in (self.power_btn, self.more_btn):
             row.addWidget(w, 0, Qt.AlignVCenter)
         return head
 
@@ -505,8 +504,6 @@ class MainWindow(QMainWindow):
         menu = QMenu(self)
         menu.addAction("Aplicar o efeito de Todos em cada dispositivo", lambda: self.apply_to_all(True))
         menu.addAction("Procurar dispositivos de novo\tF5", lambda: self.scan(rescan=True))
-        menu.addSeparator()
-        menu.addAction("Gerenciar perfis", lambda: self.go("profiles"))
         b = self.more_btn
         menu.exec(b.mapToGlobal(QPoint(b.width() - menu.sizeHint().width(), b.height() + 4)))
 
@@ -691,6 +688,8 @@ class MainWindow(QMainWindow):
                                          "round5": self.round5_page, "overlay": self.overlay_page,
                                          "profiles": self.profiles_page, "settings": self.settings_page}[key])
         self.current = key
+        if not key.startswith("dev:"):
+            self.manager.set_test_color(None)  # a cor de teste só vale na calibração
         if device_family(key):
             self._last_device = key
         self.strip.setVisible(device_family(key))
@@ -744,6 +743,7 @@ class MainWindow(QMainWindow):
 
     def hideEvent(self, ev) -> None:  # noqa: N802
         super().hideEvent(ev)
+        self.manager.set_test_color(None)
         self._schedule_release()
 
     def showEvent(self, ev) -> None:  # noqa: N802
@@ -1003,6 +1003,10 @@ class MainWindow(QMainWindow):
     def request_apply(self, devices: list[Device], key: str, final: bool, what: str = "", quiet: bool = False) -> None:
         """Aplica com frequência limitada durante arrastes; o valor final sempre é enviado."""
         ids = [d.id for d in devices]
+        if final:  # no registro, para saber se o clique virou envio
+            for d in devices:
+                s = self.manager.settings(d)
+                log.info("luz: %s -> %s %s", d.name, s.mode, " ".join(s.colors))
         fn = lambda: self._submit_apply(ids, "" if quiet or not final else what)
         if final:
             self.throttle.flush(key, fn)
@@ -1551,6 +1555,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.after_restart:
         time.sleep(2)
     _setup_logging(args.verbose)
+    # no app empacotado, o erro que derruba uma thread sumia sem deixar rastro
+    threading.excepthook = lambda a: log.error("a thread %s parou", getattr(a.thread, "name", "?"),
+                                              exc_info=(a.exc_type, a.exc_value, a.exc_traceback))
 
     log.info("Syntra Studio %s iniciando", __version__)
     configure_video_decoding()

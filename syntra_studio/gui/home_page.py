@@ -11,11 +11,10 @@ from PySide6.QtWidgets import QAbstractButton, QFrame, QGridLayout, QHBoxLayout,
 
 from .. import fans as fan_model
 from .. import overlay as overlay_model
-from ..config import DeviceSettings
 from ..games import GAMES
 from . import glass
 from .device_photos import photo_menu
-from .pages import _ClickCard, confirm, page_base, section
+from .pages import _ClickCard, page_base, section
 from .widgets import (ThemedWidget, ToggleSwitch, button, clear_layout, icon_pixmap, label,
                       paint_device_card, update_card_light)
 
@@ -256,63 +255,6 @@ class FanRow(QAbstractButton, ThemedWidget):
         g.end()
 
 
-class Tile(QAbstractButton, ThemedWidget):
-    """Botão grande com ícone (perfis recentes e ações rápidas)."""
-
-    def __init__(self, text: str, icon: str, selected: bool = False) -> None:
-        super().__init__()
-        self.setText(text)
-        self.icon_name = icon
-        self.selected = selected
-        self.setCursor(Qt.PointingHandCursor)
-        self.setFocusPolicy(Qt.TabFocus)
-        self.setAccessibleName(text)
-        self.setFixedHeight(58)
-        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-
-    def sizeHint(self) -> QSize:  # noqa: N802
-        return QSize(120, 58)
-
-    def minimumSizeHint(self) -> QSize:  # noqa: N802
-        return QSize(96, 58)
-
-    def set_icon(self, icon: str) -> None:
-        self.icon_name = icon
-        self.update()
-
-    def enterEvent(self, ev) -> None:  # noqa: N802
-        self.update()
-        super().enterEvent(ev)
-
-    def leaveEvent(self, ev) -> None:  # noqa: N802
-        self.update()
-        super().leaveEvent(ev)
-
-    def paintEvent(self, _ev) -> None:  # noqa: N802
-        p = self.palette_
-        g = QPainter(self)
-        g.setRenderHint(QPainter.Antialiasing)
-        if not self.isEnabled():
-            g.setOpacity(.45)
-        r = QRectF(self.rect()).adjusted(3, 3, -3, -3)
-        hot = self.underMouse() or self.hasFocus()
-        glass.panel(g, r, p, 13, selected=self.selected or hot)
-        g.setFont(_font(self, 13, QFont.DemiBold))
-        if g.fontMetrics().horizontalAdvance(self.text()) + 46 > r.width():  # estreito: ícone em cima do texto
-            g.drawPixmap(QPointF(r.center().x() - 9, r.top() + 7), icon_pixmap(self.icon_name, p.text, 18))
-            g.setPen(QColor(p.text))
-            g.setFont(_font(self, 12, QFont.DemiBold))
-            g.drawText(QRectF(r.left() + 3, r.bottom() - 23, r.width() - 6, 19), Qt.AlignCenter,
-                       g.fontMetrics().elidedText(self.text(), Qt.ElideRight, int(r.width() - 6)))
-        else:
-            total = g.fontMetrics().horizontalAdvance(self.text()) + 30
-            x = r.center().x() - total / 2
-            g.drawPixmap(QPointF(x, r.center().y() - 10), icon_pixmap(self.icon_name, p.text, 20))
-            g.setPen(QColor(p.text))
-            g.drawText(QRectF(x + 30, r.top(), total, r.height()), Qt.AlignVCenter | Qt.AlignLeft, self.text())
-        g.end()
-
-
 class Wave(QWidget, ThemedWidget):
     """A ondinha colorida do card do jogo."""
 
@@ -384,16 +326,6 @@ class CoverView(QWidget, ThemedWidget):
         g.setBrush(Qt.NoBrush)
         g.drawRoundedRect(r, 12, 12)
         g.end()
-
-
-def profile_icon(name: str) -> str:
-    n = name.lower()
-    for words, icon in ((("jogo", "game", "gamer"), "pad"), (("trabalho", "work", "escrit"), "monitor"),
-                        (("silenc", "noite", "dormir"), "moon"), (("rgb", "total", "arco"), "sparkles"),
-                        (("dia", "claro"), "sun")):
-        if any(w in n for w in words):
-            return icon
-    return "profiles"
 
 
 class HomePage(QWidget):
@@ -552,35 +484,6 @@ class HomePage(QWidget):
         cl.addStretch()
         row(system, fans, 1, 1)
 
-        # perfis
-        save = button("Salvar o atual", "quiet")
-        save.clicked.connect(win.create_profile)
-        profiles, cl = section("Perfis Recentes", None, save, icon="profiles")
-        self.profile_row = QHBoxLayout()
-        self.profile_row.setSpacing(4)
-        cl.addLayout(self.profile_row)
-        self.no_profiles = label("Nenhum perfil salvo ainda. Ajuste a luz e clique em Salvar o atual.", "muted",
-                                 wrap=True)
-        cl.addWidget(self.no_profiles)
-        cl.addStretch()
-
-        # ações rápidas
-        quick, cl = section("Ações Rápidas", icon="bolt")
-        actions = QHBoxLayout()
-        actions.setSpacing(4)
-        self.on_btn = Tile("Ativar RGB", "play")
-        self.on_btn.clicked.connect(lambda: self._lights(True))
-        self.off_btn = Tile("Desativar RGB", "power_off")
-        self.off_btn.clicked.connect(lambda: self._lights(False))
-        self.overlay_btn = Tile("Mostrar Overlay", "monitor")
-        self.overlay_btn.clicked.connect(self._overlay)
-        self.reset_btn = Tile("Restaurar Padrão", "undo")
-        self.reset_btn.clicked.connect(self._reset)
-        for b in (self.on_btn, self.off_btn, self.overlay_btn, self.reset_btn):
-            actions.addWidget(b)
-        cl.addLayout(actions)
-        cl.addStretch()
-        row(profiles, quick, 1, 1)
         lay.addStretch()
 
     def resizeEvent(self, ev) -> None:  # noqa: N802
@@ -605,30 +508,6 @@ class HomePage(QWidget):
         if on != self.win.games.rgb_on_game:
             self.win.games_page.master.setChecked(on)  # mesmo caminho da página do jogo
             self.refresh()
-
-    def _lights(self, on: bool) -> None:
-        if on != self.win.lights_on:
-            self.win.toggle_lights()
-        else:
-            self.win.toast("As luzes já estão acesas" if on else "As luzes já estão apagadas")
-        self.refresh()
-
-    def _overlay(self) -> None:
-        on = not self.win.overlay.enabled
-        self.win.overlay.set_enabled(on)
-        self.win.toast("Overlay ligado" if on else "Overlay desligado")
-        self.refresh()
-
-    def _reset(self) -> None:
-        if not confirm(self, "Restaurar padrão", "Voltar todos os dispositivos incluídos para a cor fixa padrão? "
-                       "Os perfis salvos não mudam.", "Restaurar"):
-            return
-        base = DeviceSettings()
-        g = self.win.manager.config.global_settings
-        g.mode, g.colors, g.speed, g.brightness = "sw:static", list(base.colors), base.speed, base.brightness
-        self.win.apply_to_all(True)
-        self.win.all_page.rebuild()
-        self.win.pages_changed()
 
     # -- conteúdo -------------------------------------------------------------
     def _entries(self) -> list[tuple[str, str, str, str]]:
@@ -674,28 +553,13 @@ class HomePage(QWidget):
         for c in range(4):
             self.dev_grid.setColumnStretch(c, 1 if c < per_row else 0)
 
-    def _build_profiles(self) -> None:
-        clear_layout(self.profile_row)
-        win = self.win
-        recent = sorted(win.profiles.profiles, key=lambda p: p.updated, reverse=True)[:5]
-        for prof in recent:
-            current = prof.id == win.current_profile
-            b = Tile(prof.name, "check" if current else profile_icon(prof.name), current)
-            b.setToolTip(f"Aplicar o perfil {prof.name}")
-            b.clicked.connect(lambda _=False, p=prof: win.apply_profile(p))
-            win.theme_widget(b)
-            self.profile_row.addWidget(b)
-        self.no_profiles.setVisible(not recent)
-
     def refresh(self, source=None) -> None:
         win = self.win
         entries = self._entries()
-        signature = (tuple(entries), tuple((p.id, p.name, p.updated) for p in win.profiles.profiles),
-                     win.current_profile, win.palette.name, self.cards_per_row)
+        signature = (tuple(entries), win.palette.name, self.cards_per_row)
         if signature != self._signature:
             self._signature = signature
             self._build_devices(entries)
-            self._build_profiles()
             p = win.palette
             self.ram_icon.setPixmap(icon_pixmap("ram", p.text, 22))
             self.fps_icon.setPixmap(icon_pixmap("gauge", p.text, 22))
@@ -704,11 +568,6 @@ class HomePage(QWidget):
         self.count_btn.setText(f"{n} dispositivo{'s' if n != 1 else ''} conectado{'s' if n != 1 else ''}  ›")
         self.no_devices.setVisible(not entries)
         self.no_devices.setText("Procurando dispositivos…" if win.scanning else "Nenhum dispositivo encontrado.")
-        has = bool(win.devices)
-        for b in (self.on_btn, self.off_btn, self.reset_btn):
-            b.setEnabled(has)
-        self.overlay_btn.setText("Ocultar Overlay" if win.overlay.enabled else "Mostrar Overlay")
-        self.overlay_btn.update()
         self._refresh_game()
         self._refresh_sensors()
 

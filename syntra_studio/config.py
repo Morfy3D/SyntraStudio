@@ -74,6 +74,9 @@ class Config:
     # Redragon Ucal Pro direto por USB (experimental) e o mapa tecla -> slot HID calibrado pela pessoa
     ucal_enabled: bool = False
     ucal_map: dict[str, int] = field(default_factory=dict)
+    # Calibração de cor de cada aparelho: {dispositivo: [vermelho, verde, azul]} de 0 a 1. É do hardware, não do
+    # efeito: perfis, "Todos" e "Restaurar padrões" não mexem
+    calibration: dict[str, list[float]] = field(default_factory=dict)
 
     @classmethod
     def load(cls, path: Path | None = None) -> "Config":
@@ -105,6 +108,9 @@ class Config:
                         if isinstance(v, list)},
             ucal_enabled=bool(raw.get("ucal_enabled", False)),
             ucal_map={str(k): int(v) for k, v in (raw.get("ucal_map") or {}).items() if isinstance(v, int)},
+            calibration={str(k): [max(0.0, min(1.0, float(x))) for x in v]
+                         for k, v in (raw.get("calibration") or {}).items()
+                         if isinstance(v, list) and len(v) == 3 and all(isinstance(x, (int, float)) for x in v)},
         )
 
     def save(self, path: Path | None = None) -> None:

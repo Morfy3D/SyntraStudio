@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 from PySide6.QtCore import QObject, QPoint, QRectF, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (
-    QApplication, QComboBox, QDialog, QFrame, QGridLayout, QHBoxLayout, QLineEdit, QMenu, QMessageBox, QScrollArea, QSizePolicy,
+    QApplication, QDialog, QFrame, QGridLayout, QHBoxLayout, QLineEdit, QMenu, QMessageBox, QScrollArea, QSizePolicy,
     QVBoxLayout, QWidget,
 )
 
@@ -180,11 +180,6 @@ class NameDialog(QDialog):
         return d.edit.text().strip() if d.exec() else None
 
 
-def led_count(d: Device) -> int:
-    return sum(sum(1 for x in z.labels if x) if z.matrix and z.labels else z.led_count for z in d.zones)
-
-
-# ======================================================== Todos os dispositivos
 class _ClickCard(QFrame):
     """Card inteiro clicável (a chave e outros controles dentro dele continuam funcionando)."""
 
@@ -198,6 +193,11 @@ class _ClickCard(QFrame):
         super().mouseReleaseEvent(ev)
 
 
+def led_count(d: Device) -> int:
+    return sum(sum(1 for x in z.labels if x) if z.matrix and z.labels else z.led_count for z in d.zones)
+
+
+# ======================================================== Todos os dispositivos
 class AllPage(QWidget):
     """Um efeito para todos os dispositivos marcados, de uma vez.
 
@@ -288,14 +288,7 @@ class AllPage(QWidget):
 
         side = QVBoxLayout()
         side.setSpacing(10)
-        sync, sl = section("Sincronização", icon="link")
-        self.game_sync = ToggleSwitch("Sincronizar com o jogo", win.games.rgb_on_game)
-        self.game_sync.toggled.connect(self._game_sync)
-        sl.addWidget(self.game_sync)
-        line = QFrame()
-        line.setObjectName("line")
-        sl.addWidget(line)
-        sl.addWidget(label("Quem segue este efeito", "small"))
+        sync, sl = section("Quem segue o efeito", icon="link")
         self.rows = QVBoxLayout()
         self.rows.setSpacing(6)
         sl.addLayout(self.rows)
@@ -341,10 +334,6 @@ class AllPage(QWidget):
         self.editor.chips.setVisible(key == "fx")
         self.dynamic.setVisible(key == "dyn")
         self.custom_box.setVisible(key == "custom")
-
-    def _game_sync(self, on: bool) -> None:
-        if on != self.win.games.rgb_on_game:
-            self.win.games_page.master.setChecked(on)
 
     def _reset(self) -> None:
         base = DeviceSettings()
@@ -401,11 +390,6 @@ class AllPage(QWidget):
         if source is not self.editor:
             self.editor.refresh()
         self._summary()
-        if self.game_sync.isChecked() != win.games.rgb_on_game:
-            self.game_sync.blockSignals(True)
-            self.game_sync.setChecked(win.games.rgb_on_game)
-            self.game_sync.blockSignals(False)
-            self.game_sync.update()
 
     def _summary(self) -> None:
         g = self.win.manager.config.global_settings
@@ -804,7 +788,17 @@ class DevicePage(QWidget):
         cl.addStretch()
         side.addWidget(colors, 1)
         side.addWidget(self.editor.sliders)
-        self.columns.addWidget(effects, 0, 0)
+        left = QWidget()
+        left.setObjectName("clear")
+        stack = QVBoxLayout(left)
+        stack.setContentsMargins(0, 0, 0, 0)
+        stack.setSpacing(16)
+        stack.addWidget(effects, 1)
+        if not getattr(d, "static_only", False):  # o Ucal grava na memória interna: sem correção ao vivo
+            from .calibration_box import CalibrationBox
+
+            stack.addWidget(CalibrationBox(win, d))
+        self.columns.addWidget(left, 0, 0)
         self.columns.addWidget(self.side, 0, 1)
         self._narrow = None
         self._arrange(False)
@@ -1317,10 +1311,6 @@ class SettingsPage(QWidget):
             _setting(start, sl, "Iniciar com o Windows",
                      "Abre sozinho na bandeja ao ligar o PC, como administrador (para RAM, placa-mãe e fans).",
                      self.autostart)
-        upd = ToggleSwitch("", cfg.check_updates)
-        upd.setAccessibleName("Procurar atualizações sozinho ao abrir")
-        upd.toggled.connect(win.set_check_updates)
-        _setting(start, sl, "Procurar atualizações ao abrir", "Avisa no sino quando sair uma versão nova.", upd)
         sl.addStretch()
 
         keys, kl = _card("Atalhos e controle", "keyboard")
@@ -1330,30 +1320,6 @@ class SettingsPage(QWidget):
                  label("F5", "keycap"))
         _setting(keys, kl, "Voltar", "Fecha os detalhes de um jogo.", label("Esc", "keycap"))
         kl.addStretch()
-
-        prof, pl = _card("Perfil", "profiles")
-        self.profile = QComboBox()
-        self.profile.setAccessibleName("Perfil ativo")
-        self.profile.setMinimumWidth(240)
-        self.profile.activated.connect(self._pick_profile)
-        _setting(prof, pl, "Perfil ativo", "Aplica na hora as luzes guardadas no perfil.", self.profile)
-        save = button("Salvar perfil atual")
-        save.clicked.connect(win.create_profile)
-        manage = button("Gerenciar perfis", "quiet")
-        manage.clicked.connect(lambda: win.go("profiles"))
-        pl.addWidget(hline())
-        pl.addLayout(_buttons(save, manage))
-        pl.addStretch()
-
-        over, ol = _card("Overlay no jogo", "gauge")
-        self.overlay_on = ToggleSwitch("", win.overlay.enabled)
-        self.overlay_on.setAccessibleName("Mostrar o overlay")
-        self.overlay_on.toggled.connect(win.overlay.set_enabled)
-        _setting(over, ol, "Mostrar o overlay", "FPS, temperaturas e uso por cima do jogo.", self.overlay_on)
-        ov = button("Abrir o Overlay")
-        ov.clicked.connect(lambda: win.go("overlay"))
-        _setting(over, ol, "Aparência e itens", "Posição, tamanho, cores e o que aparece.", ov)
-        ol.addStretch()
 
         logs_card, gl = _card("Logs e diagnósticos", "doc")
         gl.addWidget(label("O registro do que o Syntra fez ajuda a descobrir por que um aparelho não respondeu.",
@@ -1372,9 +1338,6 @@ class SettingsPage(QWidget):
         col.addWidget(label("Syntra Studio", "h2"))
         col.addWidget(label(f"Versão {__version__}", "small"))
         top.addLayout(col, 1)
-        check = button("Verificar atualizações")
-        check.clicked.connect(lambda: win.updates.check(silent=False))
-        top.addWidget(check)
         al.addLayout(top)
         al.addWidget(hline())
         al.addWidget(label("Software livre, GPL-2.0 ou posterior. Usa o núcleo do OpenRGB e o LibreHardwareMonitor.",
@@ -1385,7 +1348,7 @@ class SettingsPage(QWidget):
         site.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(f"https://github.com/{updater.REPO}")))
         al.addLayout(_buttons(notes, site))
         al.addStretch()
-        panel("general", [start, prof, logs_card], [keys, over, about])
+        panel("general", [start, logs_card] if autostart.supported() else [logs_card], [keys, about])
 
         # ------------------------------------------------------------ Aparência
         theme_card, tl = _card("Tema", "palette")
@@ -1497,6 +1460,11 @@ class SettingsPage(QWidget):
         chk = button("Procurar atualizações agora")
         chk.clicked.connect(lambda: win.updates.check(silent=False))
         sl.addLayout(_buttons(self.upd_install, chk))
+        sl.addWidget(hline())
+        upd = ToggleSwitch("", cfg.check_updates)
+        upd.setAccessibleName("Procurar atualizações sozinho ao abrir")
+        upd.toggled.connect(win.set_check_updates)
+        _setting(news, sl, "Procurar atualizações ao abrir", "Avisa no sino quando sair uma versão nova.", upd)
         sl.addStretch()
         panel("updates", [news])
 
@@ -1508,30 +1476,10 @@ class SettingsPage(QWidget):
         for name, w in self.panels.items():
             w.setVisible(name == key)
 
-    def _pick_profile(self, index: int) -> None:
-        pid = self.profile.itemData(index)
-        profile = self.win.profiles.get(pid) if pid else None
-        if profile:
-            self.win.apply_profile(profile)
-
     def _sync(self) -> None:
-        """Perfil e overlay podem mudar por outras telas e por atalho."""
-        ctl = self.win.overlay
-        self.overlay_on.blockSignals(True)
-        self.overlay_on.setChecked(ctl.enabled)
-        self.overlay_on.blockSignals(False)
-        key = ctl.cfg.get("hotkey") or ""
+        """O atalho do overlay pode mudar na tela dele."""
+        key = self.win.overlay.cfg.get("hotkey") or ""
         self.overlay_key.setText(key.replace("+", " + "))
-        items = [(p.name, p.id) for p in self.win.profiles.profiles]
-        if not self.profile.view().isVisible():
-            current = self.win.current_profile
-            have = [(self.profile.itemText(i), self.profile.itemData(i)) for i in range(1, self.profile.count())]
-            if have != items or not self.profile.count():
-                self.profile.clear()
-                self.profile.addItem("Nenhum", None)
-                for name, pid in items:
-                    self.profile.addItem(name, pid)
-            self.profile.setCurrentIndex(max(0, self.profile.findData(current)) if current else 0)
 
     def _install_driver(self, key: str) -> None:
         from .. import drivers, rtss

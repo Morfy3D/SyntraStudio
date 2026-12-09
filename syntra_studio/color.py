@@ -52,3 +52,11 @@ class RGB:
 
 BLACK = RGB(0, 0, 0)
 WHITE = RGB(255, 255, 255)
+
+
+def calibrate(colors: list[RGB], gains) -> list[RGB]:
+    """Corrige o tom de um aparelho: cada canal é multiplicado pelo ganho dele. Sem ganhos, nada muda."""
+    if not gains:
+        return colors
+    r, g, b = gains
+    return [RGB(round(c.r * r), round(c.g * g), round(c.b * b)) for c in colors]

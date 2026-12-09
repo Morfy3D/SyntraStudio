@@ -1107,3 +1107,74 @@ def test_gpu_is_read_less_often_only_while_hidden_without_overlay(qapp, window):
     assert window.fans.background is False
     window.overlay.cfg["enabled"] = False
     window.show()
+
+
+def test_effect_engine_survives_a_broken_frame(caplog):
+    import time
+
+    from syntra_studio.effects import EffectEngine
+
+    engine = EffectEngine(fps=100)
+    calls = []
+
+    def broken():
+        calls.append(1)
+        raise RuntimeError("quadro ruim")
+
+    engine._tick = broken
+    engine.start()
+    end = time.monotonic() + 5
+    while len(calls) < 2 and time.monotonic() < end:
+        time.sleep(.05)
+    assert len(calls) >= 2 and engine._thread.is_alive()
+    engine.stop()
+    assert sum("motor de efeitos" in r.message for r in caplog.records) == 1
+
+
+def test_color_calibration_only_changes_what_the_device_receives(tmp_path):
+    from syntra_studio.color import RGB, calibrate
+    from syntra_studio.config import Config
+    from syntra_studio.effects import EffectEngine
+
+    assert calibrate([RGB(200, 100, 50)], None) == [RGB(200, 100, 50)]
+    assert calibrate([RGB(200, 100, 50)], [1.0, 0.5, 0.2]) == [RGB(200, 50, 10)]
+
+    cfg = Config()
+    cfg.calibration["openrgb:x"] = [1.0, 0.6, 0.8]
+    cfg.save(tmp_path / "config.json")
+    assert Config.load(tmp_path / "config.json").calibration == {"openrgb:x": [1.0, 0.6, 0.8]}
+
+    got = []
+
+    class Dev:
+        calibration = [0.5, 1.0, 1.0]
+
+        def set_frame(self, frame):
+            got.append(frame)
+
+    original = {0: [RGB(100, 100, 100)]}
+    EffectEngine._send(Dev(), original)
+    assert got == [{0: [RGB(50, 100, 100)]}]
+    assert original == {0: [RGB(100, 100, 100)]}
+
+
+def test_calibration_box_on_device_page(window, qapp):
+    from syntra_studio.color import RGB
+    from syntra_studio.gui.calibration_box import CalibrationBox
+
+    win = window
+    d = by_name(win.manager, "G502")
+    win.go(f"dev:{d.id}")
+    box = win.device_page.findChild(CalibrationBox)
+    box.sliders[1].setValue(60)
+    assert win.manager.config.calibration[d.id] == [1.0, 0.6, 1.0] and d.calibration == [1.0, 0.6, 1.0]
+    box.test.buttons["white"].click()
+    assert win.manager.engine.test_color == RGB(255, 255, 255)
+    win.manager.engine.tick()
+    win.go("all")  # sair do aparelho encerra o teste
+    assert win.manager.engine.test_color is None
+    win.apply_to_all(True)
+    assert win.manager.config.calibration[d.id] == [1.0, 0.6, 1.0]
+    win.go(f"dev:{d.id}")
+    win.device_page.findChild(CalibrationBox)._reset()
+    assert d.id not in win.manager.config.calibration and d.calibration is None

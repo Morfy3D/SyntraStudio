@@ -10,7 +10,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Callable
 
-from .color import BLACK, RGB
+from .color import BLACK, RGB, calibrate
 from . import layers as layers_mod
 from .devices.base import Device, Zone
 
@@ -150,6 +150,7 @@ class EffectEngine:
         self._thread: threading.Thread | None = None
         self._t0 = time.monotonic()
         self.paused = False  # PC suspendendo: nada pode reacender os LEDs
+        self.test_color: RGB | None = None  # calibração: a mesma cor em todos, para comparar o tom
         # Identificar: dispositivo -> (aparelho, zona ou None, fim, ao terminar)
         self.canvas = None  # Canvas compartilhado (efeito "canvas")
         self.game = None  # GameService: com um jogo aberto, a cena dele vai por cima do efeito
@@ -175,6 +176,18 @@ class EffectEngine:
             self._jobs[device.id] = (device, job)
             self._states.setdefault(device.id, EffectState())
             self._dirty.add(device.id)
+
+    def refresh(self) -> None:
+        """Reenvia tudo no próximo quadro (efeito parado só é enviado quando muda)."""
+        with self._lock:
+            self._dirty.update(self._jobs)
+
+    @staticmethod
+    def _send(device: Device, frame: dict[int, list[RGB]]) -> None:
+        gains = getattr(device, "calibration", None)
+        if gains:
+            frame = {zi: calibrate(colors, gains) for zi, colors in frame.items()}
+        device.set_frame(frame)
 
     def pause(self) -> None:
         with self._tick_lock:  # espera o quadro em andamento terminar
@@ -228,7 +241,7 @@ class EffectEngine:
             frame = {zi: ([RGB(255, 255, 255)] if on and (zone is None or zone == zi) else [BLACK]) * z.led_count
                      for zi, z in enumerate(device.zones)}
             try:
-                device.set_frame(frame)
+                self._send(device, frame)
             except Exception as exc:
                 log.warning("falha ao piscar %s: %s", device.name, exc)
         scene = None
@@ -245,7 +258,8 @@ class EffectEngine:
             static_only = getattr(device, "static_only", False)
             if static_only and dev_id not in dirty:
                 continue
-            dev_scene = None if static_only else scene
+            test = None if static_only else self.test_color
+            dev_scene = None if static_only or test is not None else scene
             tt = 0.0 if static_only else t  # a "foto" é sempre o mesmo instante (igual à prévia na tela)
             # efeitos estáticos só precisam ser enviados quando mudam (ou quando o jogo entra/sai)
             if not job.animated and dev_id not in dirty and dev_scene is None and dev_id not in self._gamed:
@@ -259,7 +273,9 @@ class EffectEngine:
                     frame[zi] = self.canvas.sample(dev_id, zi, z, tt, c1, c2, j.speed, j.brightness)
                     continue
                 frame[zi] = render(j.effect, zi, z, tt, j.colors, j.speed, j.brightness, j.custom, self._states[dev_id])
-            if job.layers and not static_only:  # efeito personalizado: tecla acende, onda... por cima do efeito
+            if test is not None:
+                frame = {zi: [test] * z.led_count for zi, z in enumerate(device.zones)}
+            if job.layers and not static_only and test is None:  # efeito personalizado: tecla acende, onda... por cima do efeito
                 inp = layers_mod.key_input()
                 inp.poll(now)
                 for zi, z in enumerate(device.zones):
@@ -271,7 +287,7 @@ class EffectEngine:
             else:
                 self._gamed.discard(dev_id)
             try:
-                device.set_frame(frame)
+                self._send(device, frame)
             except Exception as exc:
                 log.warning("falha ao atualizar %s: %s", device.name, exc)
                 with self._lock:
@@ -281,7 +297,15 @@ class EffectEngine:
 
     def _run(self) -> None:
         period = 1.0 / self.fps
+        last_error = ""
         while not self._stop.is_set():
             start = time.monotonic()
-            self.tick()
+            try:
+                self.tick()
+                last_error = ""
+            except Exception as exc:  # um quadro com erro não pode parar a luz de todos até reabrir o app
+                if repr(exc) != last_error:  # 30 quadros/s: anota uma vez
+                    last_error = repr(exc)
+                    log.exception("falha no motor de efeitos")
+                self._stop.wait(1.0)
             self._stop.wait(max(0.0, period - (time.monotonic() - start)))

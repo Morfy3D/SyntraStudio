@@ -52,6 +52,9 @@ class Device(ABC):
         self.usb_ids: tuple[int, int] | None = None  # (vid, pid) quando conhecido
         self.location: str = ""                       # caminho HID quando conhecido
 
+    # ganhos de vermelho, verde e azul (``Config.calibration``); o motor corrige as cores antes de enviar
+    calibration: list[float] | None = None
+
     @property
     def id(self) -> str:
         return f"{self.kind}:{self.serial or self.name}"
