@@ -198,6 +198,7 @@ class DevicePhotos(QObject):
     def __init__(self, prefs) -> None:
         super().__init__()
         self.prefs = prefs
+        log.info("placa-mãe: %s", board_name() or "não informada")  # para ligar a foto pelo modelo
         self.pids: dict[str, int] = {}  # id do aparelho -> código Razer que tem foto
         self.online = False  # o app liga ao abrir; os testes ficam sem rede
         self._devices: dict[str, tuple[str, str]] = {}  # id -> (nome, local), para procurar de novo
