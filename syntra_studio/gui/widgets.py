@@ -1629,7 +1629,10 @@ class TitleBar(QWidget, ThemedWidget):
         lay.setContentsMargins(28, 0, 8, 0)
         lay.setSpacing(4)
         lay.addWidget(Brand())
-        lay.addStretch()
+        lay.addSpacing(24)
+        self.notices = QHBoxLayout()  # avisos (Razer Synapse aberto, driver faltando...) ficam aqui no cabeçalho
+        self.notices.setSpacing(8)
+        lay.addLayout(self.notices, 1)
         self.profile_btn = ProfileButton()
         self.theme_btn = QPushButton()
         self.bell = BellButton()

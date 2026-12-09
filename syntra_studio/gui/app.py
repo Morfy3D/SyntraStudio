@@ -25,7 +25,7 @@ from PySide6.QtGui import (QBrush, QColor, QDesktopServices, QFont, QIcon, QKeyS
                            QPainter, QPen, QPixmap, QShortcut)
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (
-    QApplication, QButtonGroup, QFrame, QScrollArea, QHBoxLayout, QMainWindow, QMenu, QMessageBox, QPushButton, QStackedWidget,
+    QApplication, QButtonGroup, QFrame, QScrollArea, QHBoxLayout, QMainWindow, QMenu, QMessageBox, QPushButton, QSizePolicy, QStackedWidget,
     QSystemTrayIcon, QVBoxLayout, QWidget,
 )
 
@@ -209,14 +209,20 @@ class ConflictBar(QFrame):
         super().__init__()
         self.win = win
         self.setObjectName("conflict")
+        self.setFixedHeight(48)  # mora no cabeçalho: baixa e sem quebra de linha
         self.lay = QHBoxLayout(self)
-        self.lay.setContentsMargins(24, 10, 24, 10)
+        self.lay.setContentsMargins(16, 0, 8, 0)
         self.lay.setSpacing(10)
-        self.text = label("", None, wrap=True)
+        self.text = label("", None)
+        self.text.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)  # em janela estreita o texto é cortado
         self.lay.addWidget(self.text, 1)
         self.buttons: list[QPushButton] = []
         self.found: list = []
         self.hide()
+
+    def _add(self, b: QPushButton) -> None:
+        b.setFixedHeight(34)
+        self.lay.addWidget(b)
 
     def need_restart(self, text: str) -> None:
         """Aviso com botão para reabrir o app (ex.: o OpenRGB precisa soltar os aparelhos Corsair)."""
@@ -226,7 +232,7 @@ class ConflictBar(QFrame):
         self.text.setText(f"⚠ {text}")
         b = button("Reiniciar o Syntra", "primary")
         b.clicked.connect(self.win.restart_app)
-        self.lay.addWidget(b)
+        self._add(b)
         self.buttons.append(b)
         self.show()
 
@@ -239,11 +245,11 @@ class ConflictBar(QFrame):
         self.text.setText(f"⚠ {text}")
         b = button(label, "primary")
         b.clicked.connect(callback)
-        self.lay.addWidget(b)
+        self._add(b)
         self.buttons.append(b)
         later = button("Agora não", "quiet")
         later.clicked.connect(self.hide)
-        self.lay.addWidget(later)
+        self._add(later)
         self.buttons.append(later)
         self.show()
 
@@ -260,10 +266,11 @@ class ConflictBar(QFrame):
         names = ", ".join(n for n, _ in found)
         self.text.setText(f"⚠ {names} está aberto e pode estar controlando a luz dos seus dispositivos "
                           "no lugar do Syntra Studio.")
+        self.text.setToolTip(self.text.text())
         for name, exes in found:
             b = button(f"Fechar {name}", "primary")
             b.clicked.connect(lambda _=False, n=name, e=exes: self._close(n, e))
-            self.lay.addWidget(b)
+            self._add(b)
             self.buttons.append(b)
         self.show()
 
@@ -369,16 +376,11 @@ class MainWindow(QMainWindow):
         right = QVBoxLayout()
         right.setContentsMargins(0, 0, 0, 0)
         right.setSpacing(0)
-        bars = QVBoxLayout()
-        bars.setContentsMargins(28, 0, 28, 0)
-        bars.setSpacing(8)
         self.conflict_bar = ConflictBar(self)
-        bars.addWidget(self.conflict_bar)
         self.restart_bar = ConflictBar(self)
-        bars.addWidget(self.restart_bar)
         self.driver_bar = ConflictBar(self)  # aviso geral: driver PawnIO faltando
-        bars.addWidget(self.driver_bar)
-        right.addLayout(bars)
+        for bar in (self.conflict_bar, self.restart_bar, self.driver_bar):
+            self.titlebar.notices.addWidget(bar)  # os avisos sobem para o cabeçalho
         self.device_header = self._build_device_header()
         right.addWidget(self.device_header)
         self.strip = self._build_strip()

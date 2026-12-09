@@ -171,3 +171,16 @@ def test_gamepad_page_builds_for_each_family(tmp_path, monkeypatch):
         assert hasattr(page, "off_btn") == (conn != "USB")
     win._quitting = True
     win.close()
+
+
+def test_ble_power_scripts():
+    from syntra_studio import ble_power as bp
+
+    rx = bp.name_regex(["Xbox", "GameSir-G7 Pro"])
+    assert rx.startswith("(?i)(") and "Xbox" in rx
+    assert r"BTHLE\DEV_*" in bp.find_script(rx)
+    ids = [r"BTHLE\DEV_686CE66EAD34\8&B333B1A&0&686CE66EAD34"]
+    assert "Disable-PnpDevice" in bp.disable_script(ids) and "'BTHLE" in bp.disable_script(ids)
+    en = bp.enable_script(ids, 25, r"C:\x\m.json")
+    assert en.startswith("Start-Sleep -Seconds 25") and "Remove-Item" in en
+    assert "''" in bp._quote("a'b")

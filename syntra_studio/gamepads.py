@@ -337,6 +337,16 @@ class GamepadService:
         if slot is not None and gw.xinput_power_off(slot):
             log.info("controle Xbox desligado pelo XInput (slot %d)", slot)
             return True, f"{pad.name} desligado."
+        # Bluetooth LE (Xbox One/Series direto no Bluetooth do PC): o Windows não lista nem desconecta esse tipo
+        from . import ble_power
+
+        words = [w for w in {"xbox": ["Xbox"]}.get(pad.family, []) + [pad.name.replace("Controle ", "").strip()] if w]
+        ok, msg = ble_power.power_cycle(words)
+        if ok:
+            return True, (f"{pad.name} desconectado: ele fica sem o PC por {ble_power.HOLD_SECONDS} s e desliga sozinho. "
+                          "Para ligar de novo, aperte o botão dele.")
+        if msg:
+            return False, msg
         return False, "O Windows não deixou desligar este controle. Segure o botão de ligar nele por alguns segundos."
 
     def pads(self) -> list[Pad]:
@@ -355,6 +365,9 @@ class GamepadService:
                 from .vpad import restore_hidden
 
                 restore_hidden()  # o app pode ter caído com um controle escondido
+                from . import ble_power
+
+                ble_power.restore()  # ... ou com um controle Bluetooth LE desativado pelo "Desligar"
             except Exception:  # noqa: BLE001
                 log.exception("HidHide")
 
