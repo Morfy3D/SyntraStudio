@@ -920,6 +920,7 @@ def test_device_photo_official_custom_and_drawing(qapp, window, tmp_path, monkey
     win = window
     monkeypatch.setattr(win.photos, "_download", lambda url, target: (asked.append(url), shot(target)))
     dev = win.devices[0].id
+    win.photos.library.pop(dev, None)  # o G502 já tem foto na biblioteca: aqui vale um aparelho sem foto
     assert win.photos.image(dev) is None  # aparelho sem código Razer: fica o desenho
     win.photos.register(dev, "Teclado", usb)
     assert _wait(qapp, lambda: win.photos.image(dev) is not None)
@@ -1187,3 +1188,30 @@ def test_photo_rule_with_board_model():
     assert match_photo({"a.png"}, links, "ASRock", board="ASRock B450M Pro4") == "a.png"
     assert match_photo({"a.png"}, links, "ASRock", board="ASRock B550M Pro4") == ""
     assert match_photo({"a.png"}, links, "MSI", board="ASRock B450M Pro4") == ""
+
+
+def test_ram_sticks_become_one_device(tmp_path):
+    from dataclasses import replace
+
+    from syntra_studio.color import RGB
+    from syntra_studio.devices import openrgb as o
+    from syntra_studio.devices.openrgb_fake import FakeBackend, sample_controllers
+
+    base = sample_controllers()
+    ram = base[2]
+    second = replace(ram, index=3, location="I2C: 0x59", zones=[o.ORGBZone("RAM", o.ZONE_LINEAR, 10, 10, 10)])
+    backend = FakeBackend(controllers_data=[*base, second])
+    m = manager(tmp_path, backend)
+    rams = [d for d in m.devices if d.kind == "ram"]
+    assert len(rams) == 1 and len(m.devices) == 3
+    group = rams[0]
+    assert [z.name for z in group.zones] == ["Pente 1", "Pente 2"]
+    s = m.settings(group)
+    s.mode, s.colors = "sw:static", ["#112233", "#000000"]
+    s.zones = {"1": {"mode": "sw:static", "colors": ["#ff0000", "#000000"]}}
+    backend.received.clear()
+    m.apply(group)
+    m.engine.tick()
+    sent = [r for r in backend.received if r.cmd == "leds"]
+    assert [r.index for r in sent][-2:] == [2, 3]
+    assert sent[-2].args[0][0] == RGB(0x11, 0x22, 0x33) and sent[-1].args[0][0] == RGB(255, 0, 0)

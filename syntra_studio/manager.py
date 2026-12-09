@@ -178,7 +178,21 @@ class Manager:
             # diagnóstico: saídas e quantos LEDs cada uma tem (0 LEDs = a cor não vai a lugar nenhum)
             log.info("%s: %s", dev.name, ", ".join(f"{z.name}={z.led_count}" for z in dev.zones) or "sem zonas")
             result.append(dev)
-        return result
+        return self._group_ram(result)
+
+    @staticmethod
+    def _group_ram(devices: list[Device]) -> list[Device]:
+        """Os pentes de memória viram um dispositivo só (cada pente é uma saída com efeito próprio)."""
+        sticks = [d for d in devices if isinstance(d, openrgb.OpenRGBDevice) and d.ctrl.type == 1]
+        if len(sticks) < 2:
+            return devices
+        from .devices.ram_group import RamGroup
+
+        group = RamGroup(sticks)
+        log.info("memórias: %s juntas em um dispositivo", [s.name for s in sticks])
+        first = next(i for i, d in enumerate(devices) if d is sticks[0])
+        rest = [d for d in devices if all(d is not s for s in sticks)]
+        return rest[:first] + [group] + rest[first:]
 
     # -- aplicação ---------------------------------------------------------
     def settings(self, device: Device) -> DeviceSettings:
