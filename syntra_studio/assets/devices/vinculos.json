@@ -31,5 +31,9 @@
   ],
   "logitech-g502.png": [
     "contem:G502"
+  ],
+  "asus-rog-strix-b550-f.png": [
+    "contem:Strix B550-F",
+    "contem:ASUS+placa:B550-F"
   ]
 }
