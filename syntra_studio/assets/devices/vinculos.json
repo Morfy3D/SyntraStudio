@@ -58,5 +58,15 @@
   ],
   "superframe-isengard.png": [
     "contem:Isengard"
+  ],
+  "gamesir-g7.png": [
+    "contem:G7",
+    "contem:GameSir"
+  ],
+  "dualsense-ps5.png": [
+    "nome:DualSense"
+  ],
+  "xbox-series-controller.png": [
+    "contem:Xbox Series"
   ]
 }
