@@ -251,6 +251,8 @@ class LhmBackend:
         self.metrics: list[Metric] = []
         self._controls = {}
         self.rpm_sensors: list[RpmSensor] = []
+        self.slow_gpu = False   # ninguém olhando: a placa de vídeo é lida volta sim, volta não
+        self._skip_gpu = False
 
     @staticmethod
     def _items(coll) -> list:
@@ -267,7 +269,9 @@ class LhmBackend:
         stack = self._items(self.computer.Hardware)
         while stack:
             hw = stack.pop(0)
-            hw.Update()
+            # ler a placa de vídeo é quase todo o custo; sem atualizar, ela mantém a última leitura
+            if not (self.slow_gpu and self._skip_gpu and str(hw.HardwareType).startswith("Gpu")):
+                hw.Update()
             yield hw
             stack[0:0] = self._items(hw.SubHardware)
 
@@ -301,6 +305,7 @@ class LhmBackend:
                                    float(s.Control.MinSoftwareValue), float(s.Control.MaxSoftwareValue)))
         self.rpm_sensors = rpm_sensors
         self.metrics = metrics
+        self._skip_gpu = not self._skip_gpu  # a primeira leitura sempre inclui a placa de vídeo
         return fans, temps
 
     def set_percent(self, control_id: str, value: float) -> None:
@@ -322,6 +327,7 @@ class FanService:
     def __init__(self, config, backend_factory=None, interval: float = 1.0) -> None:
         self.config = config          # objeto Config (usa config.fans)
         self.interval = interval
+        self.background = False  # janela escondida e overlay desligado (a interface é quem avisa)
         self._factory = backend_factory
         self._lock = threading.Lock()
         self._snap = Snapshot()
@@ -381,6 +387,7 @@ class FanService:
                 now = time.monotonic()
                 dt, last = now - last, now
                 try:
+                    backend.slow_gpu = self.background
                     fans, temps = backend.read()
                     rpm_sensors = list(getattr(backend, "rpm_sensors", ()) or ())
                     known_rpm_ids = {sensor.id for sensor in rpm_sensors}

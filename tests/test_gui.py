@@ -1072,3 +1072,38 @@ def test_overlay_tab_summary_of_all_and_device_page_layout(qapp, window):
     page._arrange(True)
     assert page.columns.getItemPosition(page.columns.indexOf(page.side))[:2] == (1, 0)
 
+
+
+def test_hidden_window_releases_covers_and_slows_down_out_of_focus(qapp, window, monkeypatch):
+    from syntra_studio.gui import app as gui
+
+    trimmed = []
+    monkeypatch.setattr(gui, "trim_working_set", lambda: trimmed.append(True))
+    window.games_page.art._images["x"] = object()
+    window.release_memory()  # com a janela na tela não faz nada
+    assert window.games_page.art._images and not trimmed
+
+    monkeypatch.setattr(window, "isActiveWindow", lambda: False)
+    window._tick()
+    assert window._preview.interval() == gui.PREVIEW_BACKGROUND_MS
+
+    window.hide()
+    assert window._release_timer.isActive()
+    window.release_memory()
+    assert not window.games_page.art._images and trimmed
+    window.show()
+    assert not window._release_timer.isActive()
+
+
+def test_gpu_is_read_less_often_only_while_hidden_without_overlay(qapp, window):
+    window._watch_state()
+    assert window.fans.background is False
+    window.hide()
+    window.overlay.cfg["enabled"] = False
+    window._watch_state()
+    assert window.fans.background is True
+    window.overlay.cfg["enabled"] = True
+    window._watch_state()
+    assert window.fans.background is False
+    window.overlay.cfg["enabled"] = False
+    window.show()

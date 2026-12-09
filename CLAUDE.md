@@ -77,6 +77,11 @@ Feche o Razer Synapse e o software da Nollie antes de testar (disputam o USB).
 
 - **Testes**: `tests/conftest.py` destrói cada `MainWindow` ao fim do teste. Só fechar deixa as janelas vivas, cada nova reestiliza todas e a suíte passa de 4 horas.
 
+- **Troca de tema** (08/12/2026): `apply_theme` faz `app.setStyleSheet("")` antes de aplicar a folha nova. Trocar direto faz o Qt reestilizar cada componente uma vez por nível acima dele (2 s de janela congelada). Não tirar.
+- **Consumo**: fora de foco a prévia cai para 8 quadros/s; minimizado ou na bandeja, após 5 s `release_memory` solta as capas e devolve o working set ao Windows.
+
+- **Medir consumo**: abrir o app com `--medir` anota no registro a CPU por thread (`perf.py`). Medido em 08/12/2026 na bandeja: 17,7% de um núcleo, sobretudo envio aos LEDs, depois sensores (a leitura da GPU NVIDIA é quase todo o custo). O usuário aceitou ler a GPU a cada 2 s só com a janela escondida e o overlay desligado (`FanService.background`); recusou, por ora, baixar os LEDs de 30 para 20 quadros/s.
+
 ## Ideias pendentes
 
 - "Iniciar com o Windows" como administrador (tarefa agendada) para RAM/placa-mãe via PawnIO.

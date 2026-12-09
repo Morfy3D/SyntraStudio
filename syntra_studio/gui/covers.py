@@ -105,6 +105,11 @@ class Covers(QObject):
                 self._busy.discard(key)
         self.loaded.emit(gid)
 
+    def release(self) -> None:
+        """Solta as capas carregadas; a próxima vez que forem desenhadas voltam do disco."""
+        with self._lock:
+            self._images.clear()
+
     def set_custom(self, gid: str, path: str | None) -> None:
         if path:
             self.custom[gid] = path

@@ -8,6 +8,7 @@ usada também por HWiNFO e AIDA64): o Syntra só escreve o texto lá; quem desen
 from __future__ import annotations
 
 import ctypes
+from contextlib import contextmanager
 import logging
 import sys
 from ctypes import wintypes
@@ -120,6 +121,23 @@ def configure() -> None:
         log.warning("não consegui configurar o RivaTuner: %s", exc)
 
 
+@contextmanager
+def _without_bundle_dlls():
+    """O executável empacotado aponta a busca de DLLs para a pasta dele e o programa filho herda isso
+    (além do PATH). Desfaz só durante a abertura."""
+    folder = getattr(sys, "_MEIPASS", "")
+    if sys.platform != "win32" or not folder:
+        yield
+        return
+    import ctypes
+
+    ctypes.windll.kernel32.SetDllDirectoryW(None)
+    try:
+        yield
+    finally:
+        ctypes.windll.kernel32.SetDllDirectoryW(folder)
+
+
 def launch() -> bool:
     """Abre o RivaTuner (o Syntra já é administrador, que é o que ele pede)."""
     import subprocess
@@ -136,8 +154,9 @@ def launch() -> bool:
         env = dict(os.environ)
         env["PATH"] = os.pathsep.join(d for d in env.get("PATH", "").split(os.pathsep)
                                       if d and not os.path.normcase(d).startswith(base))
-        subprocess.Popen([str(p)], cwd=str(p.parent), env=env, close_fds=True,
-                         creationflags=0x08000000 | 0x00000008)  # sem janela, desvinculado do Syntra
+        with _without_bundle_dlls():
+            subprocess.Popen([str(p)], cwd=str(p.parent), env=env, close_fds=True,
+                             creationflags=0x08000000 | 0x00000008)  # sem janela, desvinculado do Syntra
         log.info("RivaTuner aberto pelo Syntra")
         return True
     except OSError as exc:

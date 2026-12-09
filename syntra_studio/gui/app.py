@@ -11,6 +11,7 @@ import argparse
 import ctypes
 import ctypes.wintypes
 import faulthandler
+import gc
 import logging
 import logging.handlers
 import os
@@ -27,7 +28,7 @@ from PySide6.QtWidgets import (
     QSystemTrayIcon, QVBoxLayout, QWidget,
 )
 
-from .. import __version__, autostart
+from .. import __version__, autostart, perf
 from ..config import config_dir
 from ..devices.base import Device
 from ..effects import EffectState
@@ -75,6 +76,22 @@ def app_icon() -> QIcon:
         p.drawEllipse(QRectF(8 + i * 12, 14 + (i % 2) * 8, 28, 28))
     p.end()
     return QIcon(pm)
+
+
+PREVIEW_MS = 40  # animação na tela com o Syntra em foco
+PREVIEW_BACKGROUND_MS = 125  # com outra janela em foco ela segue, mais devagar
+
+
+def trim_working_set() -> None:
+    if sys.platform != "win32":
+        return
+    import ctypes
+    from ctypes import wintypes
+
+    kernel = ctypes.WinDLL("kernel32")
+    kernel.GetCurrentProcess.restype = wintypes.HANDLE
+    kernel.SetProcessWorkingSetSize.argtypes = [wintypes.HANDLE, ctypes.c_size_t, ctypes.c_size_t]
+    kernel.SetProcessWorkingSetSize(kernel.GetCurrentProcess(), ctypes.c_size_t(-1).value, ctypes.c_size_t(-1).value)
 
 
 class NavItem(QPushButton, ThemedWidget):
@@ -418,7 +435,7 @@ class MainWindow(QMainWindow):
         self.updates.available.connect(self._update_found)
         self.apply_theme()
 
-        self._preview = QTimer(self, interval=40)
+        self._preview = QTimer(self, interval=PREVIEW_MS)
         self._preview.timeout.connect(self._tick)
         self._preview.start()
         self._watch = QTimer(self, interval=1000)
@@ -427,6 +444,8 @@ class MainWindow(QMainWindow):
         self._watch.start()
         self._save_timer = QTimer(self, singleShot=True, interval=800)
         self._save_timer.timeout.connect(self._save_config)
+        self._release_timer = QTimer(self, singleShot=True, interval=5000)
+        self._release_timer.timeout.connect(self.release_memory)
         QShortcut(QKeySequence("F5"), self, activated=lambda: self.scan(rescan=True))
         self._setup_tray()
         self.go("home")
@@ -705,10 +724,40 @@ class MainWindow(QMainWindow):
 
     def changeEvent(self, ev) -> None:
         super().changeEvent(ev)
+        if ev.type() == QEvent.ActivationChange and hasattr(self, "_preview") and self.isActiveWindow():
+            self._preview.setInterval(PREVIEW_MS)  # voltou ao foco: animação cheia na hora
         if ev.type() == QEvent.WindowStateChange:
+            self._schedule_release()
             self._apply_edges()
             if hasattr(self, "titlebar"):
                 self.titlebar.update_max()
+
+    # -- memória enquanto ninguém olha ----------------------------------------
+    def _schedule_release(self) -> None:
+        timer = getattr(self, "_release_timer", None)
+        if timer is None:
+            return
+        if self.isMinimized() or not self.isVisible():
+            timer.start()
+        else:
+            timer.stop()
+
+    def hideEvent(self, ev) -> None:  # noqa: N802
+        super().hideEvent(ev)
+        self._schedule_release()
+
+    def showEvent(self, ev) -> None:  # noqa: N802
+        super().showEvent(ev)
+        self._schedule_release()
+
+    def release_memory(self) -> None:
+        """Minimizado ou na bandeja: solta as capas (voltam do disco) e devolve ao Windows a memória parada."""
+        if self.isVisible() and not self.isMinimized():
+            return
+        self.games_page.covers.release()
+        self.games_page.art.release()
+        gc.collect()
+        trim_working_set()
 
     def _edges_at(self, pos: QPoint):
         if self.isMaximized():
@@ -757,9 +806,19 @@ class MainWindow(QMainWindow):
         self.palette = p = themes.resolve(self.prefs.theme)
         glass.current = p
         app = QApplication.instance()
+        buttons = getattr(self, "_smooth_buttons", None)
+        if buttons is not None:  # o filtro veria centenas de milhares de eventos durante a troca
+            app.removeEventFilter(buttons)
+        self.setUpdatesEnabled(False)
+        # Trocar uma folha por outra faz o Qt reestilizar cada componente uma vez por nível acima dele
+        # (a janela congelava 2 s). Limpando antes, é uma vez só.
+        app.setStyleSheet("")
         app.setPalette(themes.qpalette(p))
         app.setStyleSheet(themes.stylesheet(p))
-        if getattr(self, "_smooth_buttons", None) is None:
+        self.setUpdatesEnabled(True)
+        if buttons is not None:
+            app.installEventFilter(buttons)
+        else:
             from .smooth_buttons import SmoothButtons
             self._smooth_buttons = SmoothButtons(p, app)
             app.installEventFilter(self._smooth_buttons)
@@ -1190,6 +1249,9 @@ class MainWindow(QMainWindow):
     def _tick(self) -> None:
         if not self.isVisible() or self.isMinimized():
             return
+        interval = PREVIEW_MS if self.isActiveWindow() else PREVIEW_BACKGROUND_MS
+        if self._preview.interval() != interval:
+            self._preview.setInterval(interval)
         if self.reduce_motion:
             self._slow = (getattr(self, "_slow", 0) + 1) % 12
             if self._slow:
@@ -1244,6 +1306,8 @@ class MainWindow(QMainWindow):
             self.go("all")
 
     def _watch_state(self) -> None:
+        hidden = not self.isVisible() or self.isMinimized()
+        self.fans.background = hidden and not self.overlay.enabled
         self._update_isengard_nav()
         if self.manager.errors:
             msg = self.manager.errors.pop(0)
@@ -1482,6 +1546,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--minimized", action="store_true", help="inicia escondido na bandeja")
     p.add_argument("-v", "--verbose", action="store_true")
     p.add_argument("--after-restart", action="store_true", help=argparse.SUPPRESS)
+    p.add_argument("--medir", action="store_true", help=argparse.SUPPRESS)  # anota o consumo no registro
     args = p.parse_args(argv)
     if args.after_restart:
         time.sleep(2)
@@ -1502,6 +1567,8 @@ def main(argv: list[str] | None = None) -> int:
 
     manager = Manager()
     win = MainWindow(manager)
+    if args.medir:
+        perf.watch()
     win.photos.online = True
     win.watch_power()
     manager.start()

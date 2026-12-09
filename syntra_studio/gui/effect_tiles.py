@@ -134,7 +134,7 @@ class SyncPreview(QWidget, ThemedWidget):
         self.setFixedHeight(132)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.timer = QTimer(self, interval=40)
-        self.timer.timeout.connect(self.update)
+        self.timer.timeout.connect(self._step)
 
     def set_info(self, title: str, count: int) -> None:
         if (title, count) != (self.title, self.count):
@@ -151,6 +151,15 @@ class SyncPreview(QWidget, ThemedWidget):
         if not self.count:
             return "Nenhum aparelho está seguindo este efeito"
         return "1 aparelho seguindo" if self.count == 1 else f"{self.count} aparelhos seguindo"
+
+    def _step(self) -> None:
+        win = self.window()
+        if win.isMinimized():
+            return
+        interval = 40 if win.isActiveWindow() else 125  # fora de foco, anima mais devagar
+        if self.timer.interval() != interval:
+            self.timer.setInterval(interval)
+        self.update()
 
     def showEvent(self, ev) -> None:  # noqa: N802
         if self.moving():

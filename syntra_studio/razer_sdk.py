@@ -35,6 +35,7 @@ STATIC_COLOR = 72          # Effect.Static.Color (Wave 12 + Breathing 16 + React
 CUSTOM = 76                # Effect.Custom.Color[6][22]
 CUSTOM2_COLOR, CUSTOM2_KEY = 604, 1132
 T_STATIC, T_CUSTOM, T_CUSTOM_KEY = 6, 7, 8
+SERVICE_CHECK_S = 5.0  # conferir o serviço lista todos os processos do Windows: não a cada espera
 
 
 def decode_keyboard(buf: bytes) -> list[list[RGB]] | None:
@@ -171,10 +172,13 @@ class RazerReader:
                 raise OSError(f"não consegui ler a memória do teclado (erro {ctypes.get_last_error()})")
             self.error = ""
             log.info("Razer Chroma: escutando o serviço da Razer")
+            next_check = time.monotonic() + SERVICE_CHECK_S
             while not self._stop.is_set():
                 if k.WaitForSingleObject(event, 500) != 0:  # WAIT_OBJECT_0
-                    if not service_running():
-                        return
+                    if time.monotonic() >= next_check:
+                        next_check = time.monotonic() + SERVICE_CHECK_S
+                        if not service_running():
+                            return
                     continue
                 grid = decode_keyboard(ctypes.string_at(addr, KB_SIZE))
                 k.ResetEvent(event)
