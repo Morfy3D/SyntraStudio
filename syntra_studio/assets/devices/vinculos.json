@@ -45,5 +45,10 @@
   "redragon-ucal-pro.png": [
     "usb:258A:010C",
     "contem:Ucal Pro"
+  ],
+  "gigabyte-z390-aorus-elite.png": [
+    "contem:Z390 AORUS ELITE",
+    "contem:Gigabyte+placa:Z390 AORUS ELITE",
+    "contem:Fusion+placa:Z390 AORUS ELITE"
   ]
 }
