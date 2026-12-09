@@ -1178,3 +1178,12 @@ def test_calibration_box_on_device_page(window, qapp):
     win.go(f"dev:{d.id}")
     win.device_page.findChild(CalibrationBox)._reset()
     assert d.id not in win.manager.config.calibration and d.calibration is None
+
+
+def test_photo_rule_with_board_model():
+    from syntra_studio.gui.device_photos import match_photo
+
+    links = {"a.png": ["contem:ASRock+placa:B450M Pro4"]}
+    assert match_photo({"a.png"}, links, "ASRock", board="ASRock B450M Pro4") == "a.png"
+    assert match_photo({"a.png"}, links, "ASRock", board="ASRock B550M Pro4") == ""
+    assert match_photo({"a.png"}, links, "MSI", board="ASRock B450M Pro4") == ""

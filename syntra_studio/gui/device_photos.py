@@ -53,10 +53,30 @@ ONLINE = "https://api.github.com/repos/Morfy3D/SyntraStudio/contents/syntra_stud
 ONLINE_FILES = "https://raw.githubusercontent.com/Morfy3D/SyntraStudio/"
 
 
-def match_photo(files, links, name: str, location: str = "") -> str:
+_board: str | None = None
+
+
+def board_name() -> str:
+    """Fabricante e modelo da placa-mãe, como a BIOS informa (ex.: "ASRock B450M Pro4")."""
+    global _board
+    if _board is None:
+        _board = ""
+        try:
+            import winreg
+
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"HARDWARE\DESCRIPTION\System\BIOS") as key:
+                _board = " ".join(str(winreg.QueryValueEx(key, v)[0]) for v in ("BaseBoardManufacturer", "BaseBoardProduct"))
+        except (ImportError, OSError):
+            pass
+    return _board
+
+
+def match_photo(files, links, name: str, location: str = "", board: str | None = None) -> str:
     """O arquivo da biblioteca para o aparelho: pelos vínculos ou pelo nome do arquivo.
 
-    Vínculos: "usb:VVVV:PPPP" (código USB), "nome:..." (nome igual) e "contem:..." (parte do nome).
+    Vínculos: "usb:VVVV:PPPP" (código USB), "nome:..." (nome igual), "contem:..." (parte do nome) e
+    "placa:..." (parte do modelo da placa-mãe do PC). Com "+" todas as partes precisam valer:
+    "contem:ASRock+placa:B450M Pro4".
     """
     key = name_key(name)
     if not key:
@@ -64,7 +84,13 @@ def match_photo(files, links, name: str, location: str = "") -> str:
     where = location.lower()
 
     def matches(rule) -> bool:
+        return all(one(part) for part in str(rule).split("+"))
+
+    def one(rule) -> bool:
         kind, _, value = str(rule).partition(":")
+        if kind == "placa":
+            wanted = name_key(value)
+            return bool(wanted) and wanted in name_key(board_name() if board is None else board)
         if kind == "usb":
             vid, _, pid = value.lower().partition(":")
             return f"vid_{vid}&pid_{pid}" in where
