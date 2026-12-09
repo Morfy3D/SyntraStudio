@@ -11,7 +11,7 @@ from PySide6.QtWidgets import QComboBox, QHBoxLayout, QSlider, QStackedWidget, Q
 from .. import gamepad as gp
 from .pad_view import MotionView, PadView
 from .pages import page_scroll, section
-from .widgets import ChipGroup, ColorButton, ToggleSwitch, button, label
+from .widgets import ChipGroup, ColorButton, FlowLayout, ToggleSwitch, button, label
 
 
 NAMES = {
@@ -24,6 +24,17 @@ NAMES = {
              "left": "←", "right": "→"},
     "generic": {"up": "↑", "down": "↓", "left": "←", "right": "→"},
 }
+
+
+def _flow(widgets) -> QWidget:
+    """Botões em fila que quebra de linha quando a coluna é estreita."""
+    box = QWidget()
+    box.setObjectName("clear")
+    fl = FlowLayout(6)
+    box.setLayout(fl)
+    for w in widgets:
+        fl.addWidget(w)
+    return box
 
 
 def style_of(pad) -> str:
@@ -125,16 +136,16 @@ class GamepadPage(QWidget):
             self.stack.addWidget(page_scroll(content))
         right = QWidget()
         right.setObjectName("clear")
-        right.setMinimumWidth(440)
-        right.setMaximumWidth(640)
+        right.setMinimumWidth(480)
+        right.setMaximumWidth(760)
         rl = QVBoxLayout(right)
         rl.setContentsMargins(0, 0, 0, 0)
         rl.addWidget(self.stack)
 
         body = QHBoxLayout()
         body.setSpacing(18)
-        body.addWidget(stage, 3)
-        body.addWidget(right, 2)
+        body.addWidget(stage, 5)
+        body.addWidget(right, 4)
         outer.addLayout(body, 1)
 
         wanted = getattr(win, "pad_tab", {}).get(pad_id)
@@ -220,22 +231,20 @@ class GamepadPage(QWidget):
 
     def _rumble_section(self, pad, cfg: dict) -> QWidget:
         box, rl = section("Vibração", "Teste os motores e ajuste a força da vibração que os jogos mandam.")
-        row = QHBoxLayout()
+        tests = []
         for text, lv, rv in (("Motor esquerdo (forte)", 1.0, 0.0), ("Motor direito (fraco)", 0.0, 1.0),
                              ("Os dois, fraco", .35, .35), ("Os dois, forte", 1.0, 1.0)):
             b = button(text)
             b.clicked.connect(lambda _=False, a=lv, c=rv: self.win.gamepads.rumble(self.pad_id, a, c, 0.7))
-            row.addWidget(b)
-        row.addStretch()
-        rl.addLayout(row)
+            tests.append(b)
+        rl.addWidget(_flow(tests))
         rl.addWidget(label("Padrões", "field"))
-        row = QHBoxLayout()
+        patterns = []
         for key, (text, _steps) in self.win.gamepads.PATTERNS.items():
             b = button(text)
             b.clicked.connect(lambda _=False, k=key: self.win.gamepads.rumble_pattern(self.pad_id, k))
-            row.addWidget(b)
-        row.addStretch()
-        rl.addLayout(row)
+            patterns.append(b)
+        rl.addWidget(_flow(patterns))
         rl.addWidget(label("Força da vibração dos jogos", "h2"))
         for key, text in (("rumble_l", "Motor esquerdo (forte)"), ("rumble_r", "Motor direito (fraco)")):
             r = QHBoxLayout()
@@ -302,18 +311,20 @@ class GamepadPage(QWidget):
         chips = ChipGroup(list(gp.TRIGGER_PRESETS.items()), t.get("preset", "game"))
         col.addWidget(chips)
         sliders = {}
-        row = QHBoxLayout()
         for key, text, lo, hi, val in (("strength", "Força", 1, 8, t.get("strength", 5)),
                                        ("start", "Começa em", 0, 9, t.get("start", 3)),
                                        ("freq", "Frequência", 5, 80, t.get("freq", 30))):
-            row.addWidget(label(text, "field"))
+            row = QHBoxLayout()
+            name = label(text, "field")
+            name.setFixedWidth(100)
+            row.addWidget(name)
             s = QSlider(Qt.Horizontal)
             s.setRange(lo, hi)
             s.setValue(int(val))
             s.setMinimumWidth(120)
             row.addWidget(s, 1)
             sliders[key] = s
-        col.addLayout(row)
+            col.addLayout(row)
 
         def sync(_=None) -> None:
             preset = chips.value() or "game"

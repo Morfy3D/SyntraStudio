@@ -221,7 +221,7 @@ class ConflictBar(QFrame):
         self.hide()
 
     def _add(self, b: QPushButton) -> None:
-        b.setFixedHeight(34)
+        b.setFixedHeight(36)
         self.lay.addWidget(b)
 
     def need_restart(self, text: str) -> None:
