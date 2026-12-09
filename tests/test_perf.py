@@ -51,3 +51,66 @@ def test_autostart_task_is_admin_unlimited_and_delayed():
     ET.fromstring(xml.replace('encoding="UTF-16"', ""))  # é um XML válido
     for part in ("HighestAvailable", "PT0S", "PT10S", "--minimized", "<DisallowStartIfOnBatteries>false"):
         assert part in xml
+
+
+def test_power_off_pad_rules(monkeypatch):
+    """USB não desliga; Bluetooth casa pelo nome do aparelho; sem par, cai para o XInput."""
+    from syntra_studio import gamepad_win as gw
+    from syntra_studio.gamepads import GamepadService, Pad
+
+    svc = GamepadService.__new__(GamepadService)
+    svc._pads = {"a": Pad("a", "Controle DualSense", "ps5", "USB"), "b": Pad("b", "Controle DualSense", "ps5", "Bluetooth"),
+                 "x": Pad("x", "Controle Xbox", "xbox", "XInput")}
+    svc._xslots = {1: "x"}
+    svc.pad = lambda pid: svc._pads.get(pid)
+    assert svc.power_off("a")[0] is False and "cabo" in svc.power_off("a")[1]
+    off = []
+    monkeypatch.setattr(gw, "bluetooth_gamepads", lambda: [(0xAA, "Xbox Wireless Controller"), (0xBB, "Wireless Controller")])
+    monkeypatch.setattr(gw, "bluetooth_disconnect", lambda a: off.append(a) or True)
+    assert svc.power_off("b")[0] is True and off == [0xBB]
+    monkeypatch.setattr(gw, "bluetooth_gamepads", lambda: [])
+    monkeypatch.setattr(gw, "xinput_power_off", lambda slot: slot == 1)
+    assert svc.power_off("x")[0] is True
+    assert svc.power_off("nao-existe")[0] is False
+
+
+def test_wheel_only_scrolls_the_page():
+    import os
+
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtCore import QPoint, QPointF, Qt
+    from PySide6.QtGui import QWheelEvent
+    from PySide6.QtWidgets import QApplication, QComboBox, QScrollArea, QSlider, QSpinBox, QVBoxLayout, QWidget
+
+    from syntra_studio.gui.wheel_guard import install
+
+    app = QApplication.instance() or QApplication([])
+    guard = install(app)
+    inner = QWidget()
+    lay = QVBoxLayout(inner)
+    slider, spin, combo = QSlider(Qt.Horizontal), QSpinBox(), QComboBox()
+    slider.setRange(0, 100), slider.setValue(50), spin.setRange(0, 100), spin.setValue(50)
+    combo.addItems(["a", "b", "c"])
+    for w in (slider, spin, combo):
+        lay.addWidget(w)
+    lay.addSpacing(3000)
+    area = QScrollArea()
+    area.setWidgetResizable(True)
+    area.setWidget(inner)
+    area.resize(300, 200)
+    area.show()
+    app.processEvents()
+
+    def wheel(w, dy):
+        pos = QPointF(w.width() / 2, w.height() / 2)
+        ev = QWheelEvent(pos, w.mapToGlobal(pos), QPoint(), QPoint(0, dy), Qt.NoButton, Qt.NoModifier,
+                         Qt.NoScrollPhase, False)
+        app.sendEvent(w, ev)
+        app.processEvents()
+
+    for w in (slider, spin, spin.lineEdit(), combo):
+        wheel(w, -120)
+    assert (slider.value(), spin.value(), combo.currentIndex()) == (50, 50, 0)  # nada mudou
+    assert area.verticalScrollBar().value() > 0  # mas a página rolou
+    app.removeEventFilter(guard)
+    guard.deleteLater()

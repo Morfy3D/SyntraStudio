@@ -278,6 +278,36 @@ class GamepadService:
                 out.rumble = (large, small)
                 r.send(out, force=True)
 
+    def power_off(self, pad_id: str) -> tuple[bool, str]:
+        """Desliga o controle sem fio. Devolve (deu certo, mensagem). Pode levar segundos: chamar fora da interface.
+
+        Bluetooth: corta a conexão pelo Windows (o pareamento continua, é só apertar o botão para ligar de novo).
+        Controle Xbox no adaptador sem fio: pede o desligamento pelo XInput. No cabo USB não há como desligar.
+        """
+        from . import gamepad_win as gw
+
+        pad = self.pad(pad_id)
+        if pad is None:
+            return False, "O controle já está desconectado."
+        if pad.connection == "USB":
+            return False, "Ele está no cabo USB. Tire o cabo para desligar."
+        names = {"ps5": ("dualsense", "wireless controller"), "ps4": ("wireless controller", "dualshock"),
+                 "xbox": ("xbox",)}.get(pad.family, ())
+        found = gw.bluetooth_gamepads()
+        match = [(a, n) for a, n in found if any(k in n.lower() for k in names)
+                 and (pad.family == "xbox" or "xbox" not in n.lower())]  # "Xbox Wireless Controller" não é PlayStation
+        if not match and len(found) == 1:
+            match = found
+        for addr, name in match:
+            if gw.bluetooth_disconnect(addr):
+                log.info("controle desligado pelo Bluetooth: %s", name)
+                return True, f"{pad.name} desligado."
+        slot = next((s for s, pid in self._xslots.items() if pid == pad_id), None)
+        if slot is not None and gw.xinput_power_off(slot):
+            log.info("controle Xbox desligado pelo XInput (slot %d)", slot)
+            return True, f"{pad.name} desligado."
+        return False, "O Windows não deixou desligar este controle. Segure o botão de ligar nele por alguns segundos."
+
     def pads(self) -> list[Pad]:
         with self._lock:
             return sorted(self._pads.values(), key=lambda p: (p.family != "ps5", p.family, p.name, p.id))

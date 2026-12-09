@@ -1,9 +1,10 @@
 """Página de um controle: desenho ao vivo (botões, gatilhos e analógicos em %) e ajustes do DualSense."""
 from __future__ import annotations
 
+import threading
 import time
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QComboBox, QHBoxLayout, QSlider, QVBoxLayout, QWidget
 
@@ -32,10 +33,13 @@ def style_of(pad) -> str:
 class GamepadPage(QWidget):
     """Uma página por controle conectado (recriada ao trocar de controle, como a página de dispositivo)."""
 
+    _power_done = Signal(bool, str)
+
     def __init__(self, win, pad_id: str) -> None:
         super().__init__()
         self.win = win
         self.pad_id = pad_id
+        self._power_done.connect(self._power_finished)
         self._seen = -1.0
         self.edit_game = getattr(win, "pad_edit_game", {}).get(pad_id, "")
         self.motion = None
@@ -120,6 +124,17 @@ class GamepadPage(QWidget):
             rl.addLayout(row)
             lay.addWidget(box)
 
+        if pad is not None and pad.connection != "USB":
+            box, wl = section("Energia", "Desliga o controle sem fio (o pareamento continua; para ligar de novo, aperte o "
+                                          "botão dele). Útil para ele não gastar bateria quando você sai do jogo.")
+            row = QHBoxLayout()
+            self.off_btn = button("Desligar controle")
+            self.off_btn.clicked.connect(self._power_off)
+            row.addWidget(self.off_btn)
+            row.addStretch()
+            wl.addLayout(row)
+            lay.addWidget(box)
+
         note, nl = section("Bom saber")
         text = ("Se o Steam (Steam Input) ou o DS4Windows estiverem abertos, eles também mandam no controle e podem "
                 "trocar a luz e os gatilhos. ")
@@ -145,6 +160,26 @@ class GamepadPage(QWidget):
     def _cfg(self) -> dict:
         """Ajustes mostrados: os do padrão ou, editando um perfil de jogo, o perfil por cima do padrão."""
         return gp.effective_cfg(self._root(), self.edit_game)
+
+    def _power_off(self) -> None:
+        """Desliga o controle numa thread (listar o Bluetooth pode levar alguns segundos)."""
+        self.off_btn.setEnabled(False)
+        self.off_btn.setText("Desligando…")
+        gamepads, pad_id = self.win.gamepads, self.pad_id
+
+        def job() -> None:
+            try:
+                ok, msg = gamepads.power_off(pad_id)
+            except Exception as exc:  # noqa: BLE001
+                ok, msg = False, f"Não foi possível desligar: {exc}"
+            self._power_done.emit(ok, msg)
+
+        threading.Thread(target=job, name="desligar-controle", daemon=True).start()
+
+    def _power_finished(self, ok: bool, msg: str) -> None:
+        self.off_btn.setEnabled(True)
+        self.off_btn.setText("Desligar controle")
+        self.win.toast(msg, "info" if ok else "error")
 
     def _set(self, save: bool = True, **values) -> None:
         cfg = dict(self._root())

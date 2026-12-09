@@ -349,3 +349,110 @@ def key_event(vk: int, down: bool) -> None:
     scan = user32.MapVirtualKeyW(vk, 0)
     ext = 0x0001 if vk in (0x25, 0x26, 0x27, 0x28) else 0  # setas: tecla estendida
     user32.keybd_event(vk, scan, ext | (0 if down else 0x0002), 0)
+
+
+# ------------------------------------------------------------------ desligar o controle
+class _BtSearch(ctypes.Structure):
+    _fields_ = [("dwSize", wintypes.DWORD), ("fReturnAuthenticated", wintypes.BOOL),
+                ("fReturnRemembered", wintypes.BOOL), ("fReturnUnknown", wintypes.BOOL),
+                ("fReturnConnected", wintypes.BOOL), ("fIssueInquiry", wintypes.BOOL),
+                ("cTimeoutMultiplier", ctypes.c_ubyte), ("hRadio", wintypes.HANDLE)]
+
+
+class _SystemTime(ctypes.Structure):
+    _fields_ = [(n, wintypes.WORD) for n in ("y", "m", "dow", "d", "h", "mi", "s", "ms")]
+
+
+class _BtDevice(ctypes.Structure):
+    _fields_ = [("dwSize", wintypes.DWORD), ("Address", ctypes.c_ulonglong), ("ulClassofDevice", wintypes.ULONG),
+                ("fConnected", wintypes.BOOL), ("fRemembered", wintypes.BOOL), ("fAuthenticated", wintypes.BOOL),
+                ("stLastSeen", _SystemTime), ("stLastUsed", _SystemTime), ("szName", ctypes.c_wchar * 248)]
+
+
+class _BtRadioParams(ctypes.Structure):
+    _fields_ = [("dwSize", wintypes.DWORD)]
+
+
+IOCTL_BTH_DISCONNECT_DEVICE = 0x41000C
+
+
+def is_gamepad_class(cod: int) -> bool:
+    """Classe do aparelho Bluetooth: periférico (0x05) do tipo joystick (1) ou gamepad (2)."""
+    return ((cod >> 8) & 0x1F) == 0x05 and ((cod >> 2) & 0x0F) in (1, 2)
+
+
+def bluetooth_gamepads() -> list[tuple[int, str]]:
+    """Controles Bluetooth ligados agora: [(endereço, nome)]. Vazio fora do Windows ou sem Bluetooth."""
+    if sys.platform != "win32":
+        return []
+    try:
+        bt = ctypes.WinDLL("bthprops.cpl")
+    except OSError:
+        return []
+    bt.BluetoothFindFirstDevice.restype = wintypes.HANDLE
+    bt.BluetoothFindFirstDevice.argtypes = [ctypes.POINTER(_BtSearch), ctypes.POINTER(_BtDevice)]
+    bt.BluetoothFindNextDevice.argtypes = [wintypes.HANDLE, ctypes.POINTER(_BtDevice)]
+    bt.BluetoothFindDeviceClose.argtypes = [wintypes.HANDLE]
+    params = _BtSearch(dwSize=ctypes.sizeof(_BtSearch), fReturnAuthenticated=True, fReturnRemembered=True,
+                       fReturnConnected=True)
+    info = _BtDevice(dwSize=ctypes.sizeof(_BtDevice))
+    out: list[tuple[int, str]] = []
+    handle = bt.BluetoothFindFirstDevice(ctypes.byref(params), ctypes.byref(info))
+    if not handle:
+        return out
+    try:
+        while True:
+            if info.fConnected and is_gamepad_class(info.ulClassofDevice):
+                out.append((int(info.Address), info.szName))
+            if not bt.BluetoothFindNextDevice(handle, ctypes.byref(info)):
+                break
+    finally:
+        bt.BluetoothFindDeviceClose(handle)
+    return out
+
+
+def bluetooth_disconnect(address: int) -> bool:
+    """Desliga a conexão Bluetooth do aparelho (o controle desliga; o pareamento continua)."""
+    if sys.platform != "win32":
+        return False
+    bt = ctypes.WinDLL("bthprops.cpl")
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    bt.BluetoothFindFirstRadio.restype = wintypes.HANDLE
+    bt.BluetoothFindFirstRadio.argtypes = [ctypes.POINTER(_BtRadioParams), ctypes.POINTER(wintypes.HANDLE)]
+    bt.BluetoothFindNextRadio.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.HANDLE)]
+    bt.BluetoothFindRadioClose.argtypes = [wintypes.HANDLE]
+    k.DeviceIoControl.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD, ctypes.c_void_p,
+                                  wintypes.DWORD, ctypes.POINTER(wintypes.DWORD), ctypes.c_void_p]
+    k.CloseHandle.argtypes = [wintypes.HANDLE]
+    params = _BtRadioParams(dwSize=ctypes.sizeof(_BtRadioParams))
+    radio = wintypes.HANDLE()
+    find = bt.BluetoothFindFirstRadio(ctypes.byref(params), ctypes.byref(radio))
+    if not find:
+        return False
+    done = False
+    try:
+        while True:
+            addr = ctypes.c_ulonglong(address)
+            ret = wintypes.DWORD()
+            if k.DeviceIoControl(radio, IOCTL_BTH_DISCONNECT_DEVICE, ctypes.byref(addr), 8, None, 0,
+                                 ctypes.byref(ret), None):
+                done = True
+            k.CloseHandle(radio)
+            if done or not bt.BluetoothFindNextRadio(find, ctypes.byref(radio)):
+                break
+    finally:
+        bt.BluetoothFindRadioClose(find)
+    return done
+
+
+def xinput_power_off(slot: int) -> bool:
+    """Desliga um controle Xbox sem fio pelo XInput (função não documentada, ordinal 103 do xinput1_4)."""
+    if sys.platform != "win32":
+        return False
+    try:
+        fn = ctypes.WinDLL("xinput1_4")[103]
+    except (OSError, AttributeError):
+        return False
+    fn.argtypes = [wintypes.DWORD]
+    fn.restype = wintypes.DWORD
+    return fn(slot) == 0

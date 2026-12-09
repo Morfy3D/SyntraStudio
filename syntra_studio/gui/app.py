@@ -1576,6 +1576,9 @@ def main(argv: list[str] | None = None) -> int:
     app.setApplicationName("Syntra Studio")
     app.setApplicationDisplayName("Syntra Studio")
     app.setStyle("Fusion")
+    from .wheel_guard import install as install_wheel_guard
+
+    install_wheel_guard(app)  # a roda do mouse só rola a página
     app.setQuitOnLastWindowClosed(False)
     app.setWindowIcon(app_icon())
 
