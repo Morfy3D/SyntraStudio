@@ -34,12 +34,14 @@ class GamepadPage(QWidget):
     """Uma página por controle conectado (recriada ao trocar de controle, como a página de dispositivo)."""
 
     _power_done = Signal(bool, str)
+    _trigger_done = Signal(str)
 
     def __init__(self, win, pad_id: str) -> None:
         super().__init__()
         self.win = win
         self.pad_id = pad_id
         self._power_done.connect(self._power_finished)
+        self._trigger_done.connect(self._trigger_finished)
         self._seen = -1.0
         self.edit_game = getattr(win, "pad_edit_game", {}).get(pad_id, "")
         self.motion = None
@@ -113,16 +115,7 @@ class GamepadPage(QWidget):
             lay.addWidget(self._drift_section(cfg.get("drift") or {}))
 
         if pad is not None and pad.has_rumble:
-            box, rl = section("Vibração")
-            row = QHBoxLayout()
-            for text, lv, rv in (("Motor esquerdo (forte)", 1.0, 0.0), ("Motor direito (fraco)", 0.0, 1.0),
-                                 ("Os dois, fraco", .35, .35), ("Os dois, forte", 1.0, 1.0)):
-                b = button(text)
-                b.clicked.connect(lambda _=False, a=lv, c=rv: self.win.gamepads.rumble(self.pad_id, a, c, 0.7))
-                row.addWidget(b)
-            row.addStretch()
-            rl.addLayout(row)
-            lay.addWidget(box)
+            lay.addWidget(self._rumble_section(pad, cfg))
 
         if pad is not None and pad.connection != "USB":
             box, wl = section("Energia", "Desliga o controle sem fio (o pareamento continua; para ligar de novo, aperte o "
@@ -160,6 +153,70 @@ class GamepadPage(QWidget):
     def _cfg(self) -> dict:
         """Ajustes mostrados: os do padrão ou, editando um perfil de jogo, o perfil por cima do padrão."""
         return gp.effective_cfg(self._root(), self.edit_game)
+
+    def _rumble_section(self, pad, cfg: dict) -> QWidget:
+        box, rl = section("Vibração", "Teste os motores e ajuste a força da vibração que os jogos mandam.")
+        row = QHBoxLayout()
+        for text, lv, rv in (("Motor esquerdo (forte)", 1.0, 0.0), ("Motor direito (fraco)", 0.0, 1.0),
+                             ("Os dois, fraco", .35, .35), ("Os dois, forte", 1.0, 1.0)):
+            b = button(text)
+            b.clicked.connect(lambda _=False, a=lv, c=rv: self.win.gamepads.rumble(self.pad_id, a, c, 0.7))
+            row.addWidget(b)
+        row.addStretch()
+        rl.addLayout(row)
+        rl.addWidget(label("Padrões", "field"))
+        row = QHBoxLayout()
+        for key, (text, _steps) in self.win.gamepads.PATTERNS.items():
+            b = button(text)
+            b.clicked.connect(lambda _=False, k=key: self.win.gamepads.rumble_pattern(self.pad_id, k))
+            row.addWidget(b)
+        row.addStretch()
+        rl.addLayout(row)
+        rl.addWidget(label("Força da vibração dos jogos", "h2"))
+        for key, text in (("rumble_l", "Motor esquerdo (forte)"), ("rumble_r", "Motor direito (fraco)")):
+            r = QHBoxLayout()
+            r.addWidget(label(text, "field"))
+            sl = QSlider(Qt.Horizontal)
+            sl.setRange(0, 100)
+            sl.setValue(int(cfg.get(key, 100)))
+            val = label(f"{sl.value()}%", "value")
+            sl.valueChanged.connect(lambda v, val=val: val.setText(f"{v}%"))
+            sl.sliderReleased.connect(lambda sl=sl, key=key: self._set(**{key: sl.value()}))
+            sl.valueChanged.connect(lambda v, sl=sl, key=key: None if sl.isSliderDown() else self._set(**{key: v}))
+            r.addWidget(sl, 1)
+            r.addWidget(val)
+            rl.addLayout(r)
+        rl.addWidget(label("Vale para a vibração que o jogo manda ao controle virtual (precisa da correção de drift "
+                           "ligada). 0% deixa o jogo sem vibrar.", "muted", wrap=True))
+        if pad.family == "xbox":
+            rl.addWidget(label("Gatilhos (Xbox One / Series)", "h2"))
+            row = QHBoxLayout()
+            for text, lv, rv in (("Gatilho esquerdo", 1.0, 0.0), ("Gatilho direito", 0.0, 1.0), ("Os dois", 1.0, 1.0)):
+                b = button(text)
+                b.clicked.connect(lambda _=False, a=lv, c=rv: self._trigger_test(a, c))
+                row.addWidget(b)
+            row.addStretch()
+            rl.addLayout(row)
+            self.trigger_status = label("", "muted", wrap=True)
+            rl.addWidget(self.trigger_status)
+        return box
+
+    def _trigger_test(self, left: float, right: float) -> None:
+        self.trigger_status.setText("Testando…")
+        gamepads, pad_id = self.win.gamepads, self.pad_id
+
+        def job() -> None:
+            self._trigger_done.emit(gamepads.trigger_rumble(pad_id, left, right))
+
+        threading.Thread(target=job, name="vibrar-gatilhos", daemon=True).start()
+
+    def _trigger_finished(self, res: str) -> None:
+        self.trigger_status.setText({
+            "ok": "Enviado. Se os gatilhos não vibraram, o seu controle não tem motores neles (só o Xbox One e o "
+                  "Series têm) ou o Windows não liberou a vibração com o Syntra em segundo plano.",
+            "sem-controle": "O Windows não listou este controle na API de vibração dos gatilhos "
+                            "(Windows.Gaming.Input). Tente ligá-lo por Bluetooth ou pelo cabo original.",
+        }.get(res, "Não foi possível falar com o Windows para vibrar os gatilhos."))
 
     def _power_off(self) -> None:
         """Desliga o controle numa thread (listar o Bluetooth pode levar alguns segundos)."""
@@ -225,7 +282,7 @@ class GamepadPage(QWidget):
         def sync(_=None) -> None:
             preset = chips.value() or "game"
             for k, s in sliders.items():
-                s.setEnabled(preset not in ("game", "off") and (k != "freq" or preset == "vibrate"))
+                s.setEnabled(preset not in ("game", "off") and (k != "freq" or preset in ("vibrate", "gallop", "machine")))
             self._set(**{f"t{side}": {"preset": preset, **{k: s.value() for k, s in sliders.items()}}})
 
         chips.changed.connect(sync)
@@ -234,7 +291,7 @@ class GamepadPage(QWidget):
             s.valueChanged.connect(lambda _v, s=s: None if s.isSliderDown() else sync())
         preset = t.get("preset", "game")
         for k, s in sliders.items():
-            s.setEnabled(preset not in ("game", "off") and (k != "freq" or preset == "vibrate"))
+            s.setEnabled(preset not in ("game", "off") and (k != "freq" or preset in ("vibrate", "gallop", "machine")))
         return w
 
     # -- perfis por jogo ---------------------------------------------------------------------

@@ -201,7 +201,11 @@ TRIGGER_PRESETS = {
     "resist": "Resistência",
     "weapon": "Gatilho de arma",
     "vibrate": "Vibração",
+    "bow": "Arco",
+    "gallop": "Galope",
+    "machine": "Máquina",
 }
+TRIGGER_OFF = bytes([0x05]) + bytes(10)  # "sem resistência": também serve para limpar um efeito que ficou no gatilho
 
 
 def trigger_effect(preset: str, strength: int = 5, start: int = 3, frequency: int = 30) -> bytes | None:
@@ -236,6 +240,24 @@ def trigger_effect(preset: str, strength: int = 5, start: int = 3, frequency: in
         out[1:3] = active.to_bytes(2, "little")
         out[3:7] = amps.to_bytes(4, "little")
         out[9] = max(1, min(255, int(frequency)))
+    elif preset in ("bow", "gallop", "machine"):
+        first = min(start, 8)
+        zones = (1 << first) | (1 << min(9, first + 3))
+        out[1:3] = zones.to_bytes(2, "little")
+        if preset == "bow":  # a corda estica e "solta" no fim: força e estalo
+            out[0] = 0x22
+            out[3:7] = (((strength - 1) & 7) | (((strength - 1) & 7) << 3)).to_bytes(4, "little")
+        elif preset == "gallop":  # dois "cascos" por ciclo
+            foot = 2
+            out[0] = 0x23
+            out[3] = ((max(foot + 1, min(7, strength)) & 7) << 3) | foot
+            out[4] = max(1, min(255, int(frequency)))
+        else:  # máquina: duas amplitudes que se alternam (metralhadora)
+            amp = (strength - 1) & 7
+            out[0] = 0x27
+            out[3] = ((max(0, amp - 3) & 7) << 3) | amp
+            out[4] = max(1, min(255, int(frequency)))
+            out[5] = 3
     else:
         return None
     return bytes(out)

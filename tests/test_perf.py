@@ -114,3 +114,67 @@ def test_wheel_only_scrolls_the_page():
     assert area.verticalScrollBar().value() > 0  # mas a página rolou
     app.removeEventFilter(guard)
     guard.deleteLater()
+
+
+def test_trigger_game_mode_clears_previous_effect():
+    """Voltar para "O jogo controla" manda um "sem resistência" antes de largar o gatilho (o efeito ficava gravado)."""
+    from syntra_studio import gamepad as gp
+    from syntra_studio.gamepads import GamepadService
+
+    svc = GamepadService.__new__(GamepadService)
+    svc._trig_reset = {}
+    svc._mic = {}
+    svc._sync = {}
+    svc._spk_test_until = 0.0
+    cfg = {"tl": {"preset": "vibrate"}}
+    svc.cfg_for = lambda pid: cfg
+    svc.mic_muted = lambda pid: False
+    assert svc.output_for("p").left_trigger[0] == 0x26
+    cfg["tl"] = {"preset": "game"}
+    assert svc.output_for("p").left_trigger == gp.TRIGGER_OFF
+    for _ in range(3):
+        svc.output_for("p")
+    assert svc.output_for("p").left_trigger is None  # depois disso o jogo manda
+
+
+def test_new_trigger_effects_layout():
+    from syntra_studio import gamepad as gp
+
+    bow = gp.trigger_effect("bow", 5, 3)
+    assert bow[0] == 0x22 and len(bow) == 11
+    assert gp.trigger_effect("gallop", 5, 3, 40)[0] == 0x23
+    m = gp.trigger_effect("machine", 6, 2, 30)
+    assert m[0] == 0x27 and m[4] == 30
+    assert set(gp.TRIGGER_PRESETS) >= {"game", "off", "resist", "weapon", "vibrate", "bow", "gallop", "machine"}
+
+
+def test_trigger_helper_command_line():
+    from syntra_studio.xbox_triggers import command_line
+
+    assert command_line(0, 0, 0, 1.5, -1) == "0 0.000 0.000 1.000 0.000\n"
+
+
+def test_gamepad_page_builds_for_each_family(tmp_path, monkeypatch):
+    import os
+
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    from PySide6.QtWidgets import QApplication
+
+    from syntra_studio.config import Config
+    from syntra_studio.devices.openrgb_fake import FakeBackend
+    from syntra_studio.gamepads import Pad
+    from syntra_studio.gui import app as gui
+    from syntra_studio.gui.gamepad_page import GamepadPage
+    from syntra_studio.manager import Manager
+
+    QApplication.instance() or QApplication([])
+    win = gui.MainWindow(Manager(Config(), config_path=tmp_path / "config.json", openrgb_backend=FakeBackend()))
+    win.tray = None
+    for pid, family, conn in (("hid:ps", "ps5", "Bluetooth"), ("xinput:0", "xbox", "XInput"), ("hid:g", "generic", "USB")):
+        win.gamepads._pads[pid] = Pad(pid, "Controle", family, conn)
+        page = GamepadPage(win, pid)
+        assert (family == "xbox") == hasattr(page, "trigger_status")
+        assert hasattr(page, "off_btn") == (conn != "USB")
+    win._quitting = True
+    win.close()

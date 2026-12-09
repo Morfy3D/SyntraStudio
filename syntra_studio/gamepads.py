@@ -173,6 +173,7 @@ class GamepadService:
         self._pads: dict[str, Pad] = {}
         self._readers: dict[str, _HidReader] = {}
         self._xslots: dict[int, str] = {}
+        self._trig_reset: dict[tuple[str, str], int] = {}  # envios que ainda faltam para limpar um efeito de gatilho
         self._sync: dict[str, tuple[int, int, int]] = {}
         self._lights: dict[str, object] = {}
         self._lock = threading.RLock()
@@ -202,6 +203,8 @@ class GamepadService:
 
     def stop(self) -> None:
         self._stop.set()
+        if getattr(self, "_triggers", None) is not None:
+            self._triggers.close()
         if self.audio is not None:
             self.audio.stop()
         for pad_id in list(self._keys_down):
@@ -268,6 +271,9 @@ class GamepadService:
         pad = self._pads.get(pad_id)
         if pad is None:
             return
+        cfg = self.cfg_for(pad_id)  # intensidade de cada motor (padrão 100%)
+        large = int(large * max(0, min(100, int(cfg.get("rumble_l", 100)))) / 100)
+        small = int(small * max(0, min(100, int(cfg.get("rumble_r", 100)))) / 100)
         self._vib[pad_id] = (large / 255, small / 255, time.monotonic() + (0.5 if large or small else 0))
         if pad.family == "xbox" and self.xinput is not None:
             self.xinput.vibrate(int(pad_id.split(":")[1]), large / 255, small / 255)
@@ -277,6 +283,47 @@ class GamepadService:
                 out = self.output_for(pad_id)
                 out.rumble = (large, small)
                 r.send(out, force=True)
+
+    # -- testes de vibração ---------------------------------------------------------------------
+    PATTERNS = {
+        "pulse": ("Pulsos", [(1.0, 1.0, .18), (0, 0, .18)] * 4),
+        "wave": ("Onda", [(i / 10, (10 - i) / 10, .09) for i in range(1, 11)] + [((10 - i) / 10, i / 10, .09) for i in range(1, 11)]),
+        "heart": ("Batimento", [(1.0, .6, .12), (0, 0, .1), (1.0, .6, .12), (0, 0, .7)] * 2),
+        "ramp": ("Crescente", [(i / 12, i / 12, .12) for i in range(1, 13)]),
+        "alt": ("Esquerda e direita", [(1.0, 0, .25), (0, 1.0, .25)] * 3),
+    }
+
+    def rumble_pattern(self, pad_id: str, key: str) -> bool:
+        """Toca um padrão de vibração de teste (sem a intensidade dos ajustes: é para sentir o controle)."""
+        if key not in self.PATTERNS or self._pads.get(pad_id) is None:
+            return False
+        self._pattern_token = token = getattr(self, "_pattern_token", 0) + 1
+
+        def run() -> None:
+            for left, right, seconds in self.PATTERNS[key][1]:
+                if self._pattern_token != token or self._pads.get(pad_id) is None:
+                    break
+                self.rumble(pad_id, left, right, seconds + .05)
+                time.sleep(seconds)
+            if self._pattern_token == token:
+                self.rumble(pad_id, 0, 0, 0.01)
+
+        threading.Thread(target=run, name="vibracao-teste", daemon=True).start()
+        return True
+
+    def trigger_rumble(self, pad_id: str, left: float, right: float, seconds: float = 0.7) -> str:
+        """Vibra os motores dos gatilhos do Xbox One/Series. Devolve "ok", "sem-controle" ou "erro"."""
+        pad = self._pads.get(pad_id)
+        if pad is None or pad.family != "xbox":
+            return "erro"
+        if getattr(self, "_triggers", None) is None:
+            from .xbox_triggers import TriggerRumble
+
+            self._triggers = TriggerRumble()
+        res = self._triggers.send(0, 0, 0, left, right)  # o primeiro controle Xbox que o Windows lista
+        if res == "ok" and (left or right):
+            threading.Timer(seconds, lambda: self._triggers.send(0, 0, 0, 0, 0)).start()
+        return res
 
     def power_off(self, pad_id: str) -> tuple[bool, str]:
         """Desliga o controle sem fio. Devolve (deu certo, mensagem). Pode levar segundos: chamar fora da interface.
@@ -610,6 +657,14 @@ class GamepadService:
             t = cfg.get(f"t{side}") or {}
             eff = gp.trigger_effect(t.get("preset", "game"), t.get("strength", 5), t.get("start", 3),
                                     t.get("freq", 30))
+            key = (pad_id, side)
+            if eff is not None:
+                self._trig_reset[key] = 4
+            elif self._trig_reset.get(key, 0) > 0:
+                # "O jogo controla": o efeito que o Syntra mandou fica gravado no gatilho. Limpa algumas vezes
+                # (o relatório pode se perder) e só depois deixa o jogo mandar.
+                eff = gp.TRIGGER_OFF
+                self._trig_reset[key] -= 1
             if eff is not None:
                 setattr(out, "left_trigger" if side == "l" else "right_trigger", eff)
         return out
