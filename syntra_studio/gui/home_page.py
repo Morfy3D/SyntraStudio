@@ -518,7 +518,7 @@ class HomePage(QWidget):
         out += [(f"pad:{p.id}", win.prefs.device_name(p.id, p.name), "game", p.id)
                 for p in win.gamepads.pads()]
         if win.isengard.status().detected:
-            out.append(("isengard", "SuperFrame Isengard", "pump", ""))
+            out.append(("isengard", "SuperFrame Isengard", "pump", "isengard"))
         if win.round5.status().detected:
             out.append(("round5", "ROUND5 Zephyro", "pump", "round5"))
         return out
