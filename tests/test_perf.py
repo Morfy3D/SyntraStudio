@@ -40,3 +40,14 @@ def test_stall_watch_logs_where_the_main_thread_is_stuck(caplog):
     w.stop()
     texts = [r.getMessage() for r in caplog.records]
     assert any("interface parada" in t for t in texts) and any("interface voltou" in t for t in texts)
+
+
+def test_autostart_task_is_admin_unlimited_and_delayed():
+    import xml.etree.ElementTree as ET
+
+    from syntra_studio import autostart
+
+    xml = autostart.task_xml()
+    ET.fromstring(xml.replace('encoding="UTF-16"', ""))  # é um XML válido
+    for part in ("HighestAvailable", "PT0S", "PT10S", "--minimized", "<DisallowStartIfOnBatteries>false"):
+        assert part in xml

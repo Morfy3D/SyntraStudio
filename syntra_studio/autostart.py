@@ -10,9 +10,13 @@ Dois jeitos:
 from __future__ import annotations
 
 import ctypes
+import os
 import subprocess
 import sys
+import tempfile
 import time
+from pathlib import Path
+from xml.sax.saxutils import escape
 
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 VALUE_NAME = "SyntraStudio"
@@ -92,15 +96,67 @@ def _wait_task(present: bool, timeout: float = 20.0) -> bool:
     return False
 
 
+def task_xml() -> str:
+    """Definição da tarefa: abre sozinha ao entrar no Windows, como administrador, sem limite de tempo.
+
+    O comando simples do schtasks deixava a tarefa com o padrão do Windows: parava o app depois de 72 h
+    ligado e não abria com o notebook na bateria. Aqui entra com 10 s de espera, para o Windows terminar
+    de carregar a bandeja e os drivers antes do app começar.
+    """
+    domain, name = os.environ.get("USERDOMAIN", ""), os.environ.get("USERNAME", "")
+    user = escape(f"{domain}" + chr(92) + f"{name}" if domain else name)
+    return f"""<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo><Description>Abre o Syntra Studio ao entrar no Windows (como administrador).</Description></RegistrationInfo>
+  <Triggers>
+    <LogonTrigger><Enabled>true</Enabled><UserId>{user}</UserId><Delay>PT10S</Delay></LogonTrigger>
+  </Triggers>
+  <Principals>
+    <Principal id="Author"><UserId>{user}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>HighestAvailable</RunLevel></Principal>
+  </Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <AllowHardTerminate>true</AllowHardTerminate>
+    <StartWhenAvailable>true</StartWhenAvailable>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <Enabled>true</Enabled>
+  </Settings>
+  <Actions Context="Author">
+    <Exec><Command>{escape(sys.executable)}</Command><Arguments>--minimized</Arguments></Exec>
+  </Actions>
+</Task>
+"""
+
+
+def task_is_current() -> bool:
+    """A tarefa existente já tem as configurações acima (sem limite de 72 h, com espera no logon)?"""
+    r = subprocess.run(["schtasks.exe", "/Query", "/TN", TASK_NAME, "/XML"], capture_output=True,
+                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    if r.returncode != 0:
+        return False
+    utf16 = r.stdout[:2] in (bytes([0xFF, 0xFE]), bytes([0xFE, 0xFF]))
+    text = r.stdout.decode("utf-16" if utf16 else "utf-8", "ignore")
+    return "PT0S" in text and "PT10S" in text and "HighestAvailable" in text
+
+
 def set_admin_task(enabled: bool) -> None:
     from .elevation import is_admin
 
     elevated = not is_admin()
     if enabled:
-        _schtasks(["/Create", "/F", "/TN", TASK_NAME, "/TR", _command(), "/SC", "ONLOGON", "/RL", "HIGHEST"], elevated)
-    else:
-        _schtasks(["/Delete", "/F", "/TN", TASK_NAME], elevated)
-    if not _wait_task(enabled):
+        xml = Path(tempfile.gettempdir()) / "syntra-studio-task.xml"
+        xml.write_text(task_xml(), encoding="utf-16")
+        try:
+            _schtasks(["/Create", "/F", "/TN", TASK_NAME, "/XML", str(xml)], elevated)
+            if not _wait_task(True):
+                raise OSError("o Windows não confirmou a tarefa de inicialização")
+        finally:
+            xml.unlink(missing_ok=True)
+        return
+    _schtasks(["/Delete", "/F", "/TN", TASK_NAME], elevated)
+    if not _wait_task(False):
         raise OSError("o Windows não confirmou a tarefa de inicialização")
 
 
@@ -119,12 +175,19 @@ def always_admin() -> bool:
 
 
 def migrate() -> None:
-    """Troca a chave Run (instalador ou versões antigas) pela tarefa elevada. Sem pergunta: o app já é admin."""
+    """Troca a chave Run (instalador ou versões antigas) pela tarefa elevada e atualiza tarefa antiga.
+
+    Sem pergunta: o app já é administrador.
+    """
     from .elevation import is_admin
 
-    if always_admin() and is_admin() and is_enabled():
+    if not (always_admin() and is_admin()):
+        return
+    if is_enabled():
         set_admin_task(True)
         set_enabled(False)
+    elif admin_task_exists() and not task_is_current():
+        set_admin_task(True)  # tarefa criada por versão antiga: sem limite de 72 h e com espera no logon
 
 
 def set_mode(new: str) -> None:
