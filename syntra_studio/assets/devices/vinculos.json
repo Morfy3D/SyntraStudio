@@ -2,5 +2,7 @@
   "gainward-rtx-3080-phoenix.png": ["contem:RTX 3080 Phoenix"],
   "msi-mpg-b550-gaming-plus.png": ["usb:1462:7C56", "contem:B550 Gaming Plus"],
   "nollie.png": ["usb:16D2:1F01", "nome:Nollie 8CH", "nome:Nollie 12CH"],
-  "corsair-dominator.png": ["contem:Dominator"]
+  "corsair-dominator.png": ["contem:Dominator"],
+  "redragon-cobra.png": ["contem:Redragon Cobra", "contem:M711"],
+  "logitech-g512.webp": ["contem:G512"]
 }
