@@ -50,5 +50,10 @@
     "contem:Z390 AORUS ELITE",
     "contem:Gigabyte+placa:Z390 AORUS ELITE",
     "contem:Fusion+placa:Z390 AORUS ELITE"
+  ],
+  "corsair-commander-core-xt.png": [
+    "contem:Commander Core XT",
+    "contem:Commander Core",
+    "contem:CORE XT"
   ]
 }
