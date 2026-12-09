@@ -148,12 +148,6 @@ def test_new_trigger_effects_layout():
     assert set(gp.TRIGGER_PRESETS) >= {"game", "off", "resist", "weapon", "vibrate", "bow", "gallop", "machine"}
 
 
-def test_trigger_helper_command_line():
-    from syntra_studio.xbox_triggers import command_line
-
-    assert command_line(0, 0, 0, 1.5, -1) == "0 0.000 0.000 1.000 0.000\n"
-
-
 def test_gamepad_page_builds_for_each_family(tmp_path, monkeypatch):
     import os
 
@@ -174,7 +168,6 @@ def test_gamepad_page_builds_for_each_family(tmp_path, monkeypatch):
     for pid, family, conn in (("hid:ps", "ps5", "Bluetooth"), ("xinput:0", "xbox", "XInput"), ("hid:g", "generic", "USB")):
         win.gamepads._pads[pid] = Pad(pid, "Controle", family, conn)
         page = GamepadPage(win, pid)
-        assert (family == "xbox") == hasattr(page, "trigger_status")
         assert hasattr(page, "off_btn") == (conn != "USB")
     win._quitting = True
     win.close()

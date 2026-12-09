@@ -203,8 +203,6 @@ class GamepadService:
 
     def stop(self) -> None:
         self._stop.set()
-        if getattr(self, "_triggers", None) is not None:
-            self._triggers.close()
         if self.audio is not None:
             self.audio.stop()
         for pad_id in list(self._keys_down):
@@ -310,20 +308,6 @@ class GamepadService:
 
         threading.Thread(target=run, name="vibracao-teste", daemon=True).start()
         return True
-
-    def trigger_rumble(self, pad_id: str, left: float, right: float, seconds: float = 0.7) -> str:
-        """Vibra os motores dos gatilhos do Xbox One/Series. Devolve "ok", "sem-controle" ou "erro"."""
-        pad = self._pads.get(pad_id)
-        if pad is None or pad.family != "xbox":
-            return "erro"
-        if getattr(self, "_triggers", None) is None:
-            from .xbox_triggers import TriggerRumble
-
-            self._triggers = TriggerRumble()
-        res = self._triggers.send(0, 0, 0, left, right)  # o primeiro controle Xbox que o Windows lista
-        if res == "ok" and (left or right):
-            threading.Timer(seconds, lambda: self._triggers.send(0, 0, 0, 0, 0)).start()
-        return res
 
     def power_off(self, pad_id: str) -> tuple[bool, str]:
         """Desliga o controle sem fio. Devolve (deu certo, mensagem). Pode levar segundos: chamar fora da interface.

@@ -6,11 +6,11 @@ import time
 
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QColor
-from PySide6.QtWidgets import QComboBox, QHBoxLayout, QSlider, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QComboBox, QHBoxLayout, QSlider, QStackedWidget, QVBoxLayout, QWidget
 
 from .. import gamepad as gp
 from .pad_view import MotionView, PadView
-from .pages import page_base, section
+from .pages import page_scroll, section
 from .widgets import ChipGroup, ColorButton, ToggleSwitch, button, label
 
 
@@ -34,100 +34,170 @@ class GamepadPage(QWidget):
     """Uma página por controle conectado (recriada ao trocar de controle, como a página de dispositivo)."""
 
     _power_done = Signal(bool, str)
-    _trigger_done = Signal(str)
 
     def __init__(self, win, pad_id: str) -> None:
         super().__init__()
         self.win = win
         self.pad_id = pad_id
         self._power_done.connect(self._power_finished)
-        self._trigger_done.connect(self._trigger_finished)
         self._seen = -1.0
         self.edit_game = getattr(win, "pad_edit_game", {}).get(pad_id, "")
         self.motion = None
         pad = win.gamepads.pad(pad_id)
         self.title = label(pad.name if pad else "Controle", "h1")
         self.sub = label("", "muted")
-        page, lay = page_base(self.title, self.sub)
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(0, 0, 0, 0)
-        outer.addWidget(page)
-
-        live, ll = section("Ao vivo", "Aperte qualquer botão: ele acende no desenho. Gatilhos e analógicos mostram quanto "
-                                     "estão apertados/inclinados.")
-        self.view = PadView()
-        ll.addWidget(self.view)
-        self.pressed = label("Nenhum botão apertado", "muted")
-        ll.addWidget(self.pressed)
-        if pad is not None and pad.family in ("ps5", "ps4"):
-            ll.addWidget(label("Movimento (giroscópio e acelerômetro)", "h2"))
-            self.motion = MotionView()
-            ll.addWidget(self.motion)
-        lay.addWidget(live)
-
-        if pad is not None and pad.family == "ps5":
-            lay.addWidget(self._profiles_section())
+        outer.setContentsMargins(28, 12, 22, 14)
+        outer.setSpacing(12)
+        head = QVBoxLayout()
+        head.setSpacing(0)
+        head.addWidget(self.title)
+        head.addWidget(self.sub)
+        outer.addLayout(head)
         cfg = self._cfg()
-        if pad is not None and pad.has_light:
-            box, bl = section("Luz", "A barra de luz pode seguir os efeitos do Syntra (\"Todos os dispositivos\") "
-                                     "ou ficar numa cor fixa.")
-            self.light = ChipGroup([("sync", "Seguir efeitos do Syntra"), ("color", "Cor fixa"), ("off", "Apagada")],
-                                   cfg.get("light", "sync"))
-            self.light.changed.connect(lambda v: self._set(light=v))
-            bl.addWidget(self.light)
-            row = QHBoxLayout()
-            row.addWidget(label("Cor fixa", "field"))
-            self.color = ColorButton(cfg.get("color", "#5FE1FF"), "Cor da barra de luz",
-                                     lambda: self.win.prefs.recent_colors, lambda: self.win.palette)
-            self.color.committed.connect(lambda c: self._set(color=c, light="color"))
-            self.color.changing.connect(lambda c: self._set(color=c, light="color", save=False))
-            row.addWidget(self.color)
-            row.addStretch()
-            bl.addLayout(row)
-            bl.addWidget(label("LEDs de jogador", "field"))
-            players = cfg.get("players")
-            self.players = ChipGroup([("keep", "Não mexer"), ("0", "Apagados"), ("1", "1"), ("2", "2"), ("3", "3"),
-                                      ("4", "4")], "keep" if players is None else str(players))
-            self.players.changed.connect(lambda v: self._set(players=None if v == "keep" else int(v)))
-            bl.addWidget(self.players)
-            bl.addWidget(label("LED do microfone", "field"))
-            mute = cfg.get("mute")
-            self.mute = ChipGroup([("keep", "Não mexer"), ("0", "Apagado"), ("1", "Aceso"), ("2", "Piscando")],
-                                  "keep" if mute is None else str(mute))
-            self.mute.changed.connect(lambda v: self._set(mute=None if v == "keep" else int(v)))
-            bl.addWidget(self.mute)
-            lay.addWidget(box)
 
+        # -- as abas: cada uma é uma lista de blocos que aparece do lado direito --------------------
+        tabs: list[tuple[str, str, list[QWidget]]] = []
+        if pad is not None and pad.has_light:
+            tabs.append(("luz", "Luz", [self._light_section(cfg)]))
         if pad is not None and pad.has_triggers:
             box, tl = section("Gatilhos adaptativos",
                               "\"O jogo controla\" deixa o jogo mandar nos gatilhos. Os outros ficam valendo em tudo, "
                               "inclusive fora dos jogos, até você trocar.")
             for side, name in (("l", "L2"), ("r", "R2")):
                 tl.addWidget(self._trigger_row(side, name, cfg.get(f"t{side}") or {}))
-            lay.addWidget(box)
-
-        if pad is not None and pad.family == "ps5":
-            lay.addWidget(self._haptic_section(cfg))
-            lay.addWidget(self._audio_section(cfg))
-        if pad is not None and pad.edge:
-            lay.addWidget(self._edge_section(cfg))
-        if pad is not None:
-            lay.addWidget(self._drift_section(cfg.get("drift") or {}))
-
+            tabs.append(("gatilhos", "Gatilhos", [box]))
+        vib: list[QWidget] = []
         if pad is not None and pad.has_rumble:
-            lay.addWidget(self._rumble_section(pad, cfg))
-
+            vib.append(self._rumble_section(pad, cfg))
+        if pad is not None and pad.family == "ps5":
+            vib += [self._haptic_section(cfg), self._audio_section(cfg)]
+        if vib:
+            tabs.append(("vibracao", "Vibração e som" if pad.family == "ps5" else "Vibração", vib))
+        if pad is not None and pad.family in ("ps5", "ps4"):
+            box, ml = section("Movimento", "Giroscópio e acelerômetro: incline e gire o controle para ver os eixos.")
+            self.motion = MotionView()
+            ml.addWidget(self.motion)
+            tabs.append(("movimento", "Movimento", [box]))
+        if pad is not None and pad.edge:
+            tabs.append(("extras", "Botões extras", [self._edge_section(cfg)]))
+        if pad is not None:
+            tabs.append(("drift", "Correção de drift", [self._drift_section(cfg.get("drift") or {})]))
+        if pad is not None and pad.family == "ps5":
+            tabs.append(("perfis", "Perfis por jogo", [self._profiles_section()]))
         if pad is not None and pad.connection != "USB":
-            box, wl = section("Energia", "Desliga o controle sem fio (o pareamento continua; para ligar de novo, aperte o "
-                                          "botão dele). Útil para ele não gastar bateria quando você sai do jogo.")
-            row = QHBoxLayout()
-            self.off_btn = button("Desligar controle")
-            self.off_btn.clicked.connect(self._power_off)
-            row.addWidget(self.off_btn)
-            row.addStretch()
-            wl.addLayout(row)
-            lay.addWidget(box)
+            tabs.append(("energia", "Energia", [self._power_section()]))
+        tabs.append(("dicas", "Dicas", [self._tips_section(pad)]))
 
+        self.tab_bar = ChipGroup([(k, t) for k, t, _w in tabs], None)
+        outer.addWidget(self.tab_bar)
+
+        # -- esquerda: o controle, sempre à vista -----------------------------------------------
+        stage, sl = section("Ao vivo", "Aperte qualquer botão: ele acende no desenho. Gatilhos e analógicos mostram "
+                                       "quanto estão apertados/inclinados.")
+        self.view = PadView()
+        self.view.setMinimumHeight(430)
+        sl.addWidget(self.view, 1)
+        self.pressed = label("Nenhum botão apertado", "muted")
+        self.pressed.setAlignment(Qt.AlignHCenter)
+        sl.addWidget(self.pressed)
+        self.editing = label("", "muted", wrap=True)
+        self.editing.setVisible(bool(self.edit_game))
+        if self.edit_game:
+            from ..games import GAMES_BY_ID
+
+            self.editing.setText(f"Editando o perfil de {GAMES_BY_ID[self.edit_game].name if self.edit_game in GAMES_BY_ID else self.edit_game}: "
+                                 "Luz, Gatilhos e Vibração HD valem só para este jogo.")
+        sl.addWidget(self.editing)
+
+        # -- direita: as opções da aba escolhida --------------------------------------------------
+        self.stack = QStackedWidget()
+        self.stack.setObjectName("clear")
+        self._tab_keys = [k for k, _t, _w in tabs]
+        for _k, _t, widgets in tabs:
+            content = QWidget()
+            col = QVBoxLayout(content)
+            col.setContentsMargins(0, 0, 6, 0)
+            col.setSpacing(14)
+            for w in widgets:
+                col.addWidget(w)
+            col.addStretch()
+            self.stack.addWidget(page_scroll(content))
+        right = QWidget()
+        right.setObjectName("clear")
+        right.setMinimumWidth(440)
+        right.setMaximumWidth(640)
+        rl = QVBoxLayout(right)
+        rl.setContentsMargins(0, 0, 0, 0)
+        rl.addWidget(self.stack)
+
+        body = QHBoxLayout()
+        body.setSpacing(18)
+        body.addWidget(stage, 3)
+        body.addWidget(right, 2)
+        outer.addLayout(body, 1)
+
+        wanted = getattr(win, "pad_tab", {}).get(pad_id)
+        first = wanted if wanted in self._tab_keys else (self._tab_keys[0] if self._tab_keys else "")
+        self.tab_bar.changed.connect(self._show_tab)
+        self.tab_bar.set_value(first)
+        self._show_tab(first)
+
+        self.view.set_theme(win.palette)
+        if self.motion is not None:
+            self.motion.set_theme(win.palette)
+        self.refresh()
+
+    # -- abas ------------------------------------------------------------------------------------
+    def _show_tab(self, key: str) -> None:
+        if key in self._tab_keys:
+            self.stack.setCurrentIndex(self._tab_keys.index(key))
+            if not hasattr(self.win, "pad_tab"):
+                self.win.pad_tab = {}
+            self.win.pad_tab[self.pad_id] = key
+
+    def _light_section(self, cfg: dict) -> QWidget:
+        box, bl = section("Luz", "A barra de luz pode seguir os efeitos do Syntra (\"Todos os dispositivos\") "
+                                 "ou ficar numa cor fixa.")
+        self.light = ChipGroup([("sync", "Seguir efeitos do Syntra"), ("color", "Cor fixa"), ("off", "Apagada")],
+                               cfg.get("light", "sync"))
+        self.light.changed.connect(lambda v: self._set(light=v))
+        bl.addWidget(self.light)
+        row = QHBoxLayout()
+        row.addWidget(label("Cor fixa", "field"))
+        self.color = ColorButton(cfg.get("color", "#5FE1FF"), "Cor da barra de luz",
+                                 lambda: self.win.prefs.recent_colors, lambda: self.win.palette)
+        self.color.committed.connect(lambda c: self._set(color=c, light="color"))
+        self.color.changing.connect(lambda c: self._set(color=c, light="color", save=False))
+        row.addWidget(self.color)
+        row.addStretch()
+        bl.addLayout(row)
+        bl.addWidget(label("LEDs de jogador", "field"))
+        players = cfg.get("players")
+        self.players = ChipGroup([("keep", "Não mexer"), ("0", "Apagados"), ("1", "1"), ("2", "2"), ("3", "3"),
+                                  ("4", "4")], "keep" if players is None else str(players))
+        self.players.changed.connect(lambda v: self._set(players=None if v == "keep" else int(v)))
+        bl.addWidget(self.players)
+        bl.addWidget(label("LED do microfone", "field"))
+        mute = cfg.get("mute")
+        self.mute = ChipGroup([("keep", "Não mexer"), ("0", "Apagado"), ("1", "Aceso"), ("2", "Piscando")],
+                              "keep" if mute is None else str(mute))
+        self.mute.changed.connect(lambda v: self._set(mute=None if v == "keep" else int(v)))
+        bl.addWidget(self.mute)
+        return box
+
+    def _power_section(self) -> QWidget:
+        box, wl = section("Energia", "Desliga o controle sem fio (o pareamento continua; para ligar de novo, aperte o "
+                                      "botão dele). Útil para ele não gastar bateria quando você sai do jogo.")
+        row = QHBoxLayout()
+        self.off_btn = button("Desligar controle")
+        self.off_btn.clicked.connect(self._power_off)
+        row.addWidget(self.off_btn)
+        row.addStretch()
+        wl.addLayout(row)
+        return box
+
+    def _tips_section(self, pad) -> QWidget:
         note, nl = section("Bom saber")
         text = ("Se o Steam (Steam Input) ou o DS4Windows estiverem abertos, eles também mandam no controle e podem "
                 "trocar a luz e os gatilhos. ")
@@ -138,13 +208,7 @@ class GamepadPage(QWidget):
             text = ("Este controle não está no modo Xbox: os botões aparecem numerados, na ordem que ele informa. "
                     "Se ele tiver modo Xbox/XInput (geralmente segurando um botão ao ligar), o desenho fica completo.")
         nl.addWidget(label(text, "muted", wrap=True))
-        lay.addWidget(note)
-        lay.addStretch()
-
-        self.view.set_theme(win.palette)
-        if self.motion is not None:
-            self.motion.set_theme(win.palette)
-        self.refresh()
+        return note
 
     # -- ajustes -----------------------------------------------------------------------------
     def _root(self) -> dict:
@@ -188,35 +252,7 @@ class GamepadPage(QWidget):
             rl.addLayout(r)
         rl.addWidget(label("Vale para a vibração que o jogo manda ao controle virtual (precisa da correção de drift "
                            "ligada). 0% deixa o jogo sem vibrar.", "muted", wrap=True))
-        if pad.family == "xbox":
-            rl.addWidget(label("Gatilhos (Xbox One / Series)", "h2"))
-            row = QHBoxLayout()
-            for text, lv, rv in (("Gatilho esquerdo", 1.0, 0.0), ("Gatilho direito", 0.0, 1.0), ("Os dois", 1.0, 1.0)):
-                b = button(text)
-                b.clicked.connect(lambda _=False, a=lv, c=rv: self._trigger_test(a, c))
-                row.addWidget(b)
-            row.addStretch()
-            rl.addLayout(row)
-            self.trigger_status = label("", "muted", wrap=True)
-            rl.addWidget(self.trigger_status)
         return box
-
-    def _trigger_test(self, left: float, right: float) -> None:
-        self.trigger_status.setText("Testando…")
-        gamepads, pad_id = self.win.gamepads, self.pad_id
-
-        def job() -> None:
-            self._trigger_done.emit(gamepads.trigger_rumble(pad_id, left, right))
-
-        threading.Thread(target=job, name="vibrar-gatilhos", daemon=True).start()
-
-    def _trigger_finished(self, res: str) -> None:
-        self.trigger_status.setText({
-            "ok": "Enviado. Se os gatilhos não vibraram, o seu controle não tem motores neles (só o Xbox One e o "
-                  "Series têm) ou o Windows não liberou a vibração com o Syntra em segundo plano.",
-            "sem-controle": "O Windows não listou este controle na API de vibração dos gatilhos "
-                            "(Windows.Gaming.Input). Tente ligá-lo por Bluetooth ou pelo cabo original.",
-        }.get(res, "Não foi possível falar com o Windows para vibrar os gatilhos."))
 
     def _power_off(self) -> None:
         """Desliga o controle numa thread (listar o Bluetooth pode levar alguns segundos)."""
