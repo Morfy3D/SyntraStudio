@@ -75,6 +75,8 @@ Feche o Razer Synapse e o software da Nollie antes de testar (disputam o USB).
 
 - **Suspensão** (08/12/2026): `MainWindow.power_event` (WM_POWERBROADCAST + `RegisterSuspendResumeNotification`) chama `Manager.suspend` (pausa o motor e manda preto; pula Ucal e aparelhos liberados) e `resume`. Motivo: a RAM ficava acesa com o PC suspenso.
 
+- **Testes**: `tests/conftest.py` destrói cada `MainWindow` ao fim do teste. Só fechar deixa as janelas vivas, cada nova reestiliza todas e a suíte passa de 4 horas.
+
 ## Ideias pendentes
 
 - "Iniciar com o Windows" como administrador (tarefa agendada) para RAM/placa-mãe via PawnIO.
