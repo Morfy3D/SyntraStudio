@@ -1,4 +1,7 @@
 import time
+from pathlib import Path
+
+from syntra_studio import fans as fans_mod
 
 from syntra_studio.config import Config
 from syntra_studio.fans import (FanChannel, FanService, RpmSensor, Temp, _enable_sensor_groups,
@@ -192,3 +195,80 @@ def test_service_survives_a_failed_read():
         assert svc.snapshot().available and fake.calls > 2  # duas falhas e o controle continuou
     finally:
         svc.stop()
+
+
+# ------------------------------------------------ sensores em processo separado
+class _FakeLhm:
+    def __init__(self):
+        self.slow_gpu = False
+        self.calls = []
+        self.rpm_sensors = [fans_mod.RpmSensor("/fan/1", "Fan 1", "Placa", 900.0)]
+        self.metrics = [fans_mod.Metric("CPU Total", "CPU", "Cpu", "Load", 12.5)]
+
+    def read(self):
+        return ([fans_mod.FanChannel("/control/1", "Fan 1", "Placa", 900.0, 40.0, 0.0, 100.0)],
+                [fans_mod.Temp("/t/1", "CPU", "CPU", 51.0)])
+
+    def set_percent(self, cid, value):
+        self.calls.append(("set", cid, value))
+
+    def set_default(self, cid):
+        self.calls.append(("default", cid))
+
+    def close(self):
+        self.calls.append(("close",))
+
+
+def test_worker_protocol_roundtrip_and_restores_fans_on_eof():
+    import io
+    import json
+
+    from syntra_studio import fans_worker
+
+    fake = _FakeLhm()
+    lines = [{"op": "read", "slow_gpu": True}, {"op": "set", "id": "/control/1", "value": 80}, {"op": "bogus"}]
+    out = io.StringIO()
+    fans_worker.serve(fake, io.StringIO("".join(json.dumps(x) + "\n" for x in lines)), out)  # a entrada fecha no fim
+    replies = [json.loads(x) for x in out.getvalue().splitlines()]
+    assert fake.slow_gpu is True
+    assert replies[0]["fans"][0]["id"] == "/control/1" and replies[0]["metrics"][0]["value"] == 12.5
+    assert replies[1] == {"ok": True} and "error" in replies[2]
+    assert fake.calls == [("set", "/control/1", 80.0), ("default", "/control/1"), ("close",)]
+
+
+def test_remote_backend_talks_to_a_real_subprocess(tmp_path):
+    import sys
+
+    script = tmp_path / "fake_worker.py"
+    script.write_text(
+        "import sys, json\n"
+        f"sys.path.insert(0, {str(Path(__file__).resolve().parents[1])!r})\n"
+        "from syntra_studio import fans_worker\n"
+        "from tests.test_fans import _FakeLhm\n"
+        "print(json.dumps({'ready': True}), flush=True)\n"
+        "fans_worker.serve(_FakeLhm(), sys.stdin, sys.stdout)\n", encoding="utf-8")
+    be = fans_mod.RemoteLhmBackend([sys.executable, str(script)])
+    try:
+        be.slow_gpu = False
+        fans, temps = be.read()
+        assert fans[0].name == "Fan 1" and temps[0].value == 51.0
+        assert be.rpm_sensors[0].rpm == 900.0 and be.metrics[0].kind == "Load"
+        be.set_percent("/control/1", 70)
+        be._proc.kill()          # o processo cai: a próxima leitura sobe outro
+        be._proc.wait()
+        assert be.read()[0][0].id == "/control/1"
+    finally:
+        be.close()
+
+
+def test_remote_backend_reports_start_failure(tmp_path):
+    import sys
+
+    script = tmp_path / "broken.py"
+    script.write_text("import json; print(json.dumps({'error': 'sem biblioteca'}), flush=True)\n", encoding="utf-8")
+    try:
+        fans_mod.RemoteLhmBackend([sys.executable, str(script)])
+    except RuntimeError as exc:
+        assert "sem biblioteca" in str(exc)
+    else:
+        raise AssertionError("devia falhar")

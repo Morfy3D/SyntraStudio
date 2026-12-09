@@ -13,8 +13,10 @@ Segurança (o controle é desligado por padrão, cada fan começa em "auto"):
 
 from __future__ import annotations
 
+import json
 import logging
 import os
+import subprocess
 import sys
 import threading
 import time
@@ -337,6 +339,111 @@ class LhmBackend:
         self.computer.Close()
 
 
+class RemoteLhmBackend:
+    """Mesma interface do ``LhmBackend``, mas a biblioteca roda em outro processo (``fans_worker``).
+
+    Assim uma leitura lenta do driver (segundos) não congela a interface do Syntra. Só é usado na thread do
+    serviço de fans (uma chamada por vez).
+    """
+
+    START_TIMEOUT = 120.0
+    READ_TIMEOUT = 90.0
+
+    def __init__(self, command: list[str] | None = None) -> None:
+        self.rpm_sensors: list[RpmSensor] = []
+        self.metrics: list[Metric] = []
+        self.slow_gpu = False
+        self._command = command or self.default_command()
+        self._proc: subprocess.Popen | None = None
+        self._lock = threading.Lock()
+        self._start()
+
+    @staticmethod
+    def default_command() -> list[str]:
+        if getattr(sys, "frozen", False):
+            return [sys.executable, "--lhm-worker"]
+        return [sys.executable, "-m", "syntra_studio.fans_worker"]
+
+    def _start(self) -> None:
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)
+        self._proc = subprocess.Popen(self._command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                      stderr=subprocess.DEVNULL, text=True, encoding="utf-8", bufsize=1,
+                                      creationflags=flags)
+        hello = self._reply(self.START_TIMEOUT)
+        if not hello.get("ready"):
+            self._kill()
+            raise RuntimeError(hello.get("error") or "o processo dos sensores não iniciou")
+
+    def _reply(self, timeout: float) -> dict:
+        proc = self._proc
+        box: list = []
+
+        def read() -> None:
+            try:
+                box.append(proc.stdout.readline())
+            except (OSError, ValueError):
+                box.append("")
+
+        t = threading.Thread(target=read, name="syntra-fans-leitura", daemon=True)
+        t.start()
+        t.join(timeout)
+        if t.is_alive():
+            self._kill()
+            raise TimeoutError(f"o processo dos sensores não respondeu em {timeout:.0f} s")
+        line = box[0] if box else ""
+        if not line:
+            self._kill()
+            raise RuntimeError("o processo dos sensores terminou")
+        return json.loads(line)
+
+    def _kill(self) -> None:
+        proc, self._proc = self._proc, None
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.kill()
+            except OSError:
+                pass
+
+    def _call(self, msg: dict, timeout: float | None = None) -> dict:
+        with self._lock:
+            if self._proc is None or self._proc.poll() is not None:
+                self._start()  # caiu: sobe de novo
+            try:
+                self._proc.stdin.write(json.dumps(msg, separators=(",", ":")) + "\n")
+                self._proc.stdin.flush()
+            except (OSError, ValueError):
+                self._kill()
+                raise RuntimeError("o processo dos sensores terminou")
+            res = self._reply(timeout or self.READ_TIMEOUT)
+        if "error" in res:
+            raise RuntimeError(res["error"])
+        return res
+
+    def read(self) -> tuple[list[FanChannel], list[Temp]]:
+        res = self._call({"op": "read", "slow_gpu": self.slow_gpu})
+        self.rpm_sensors = [RpmSensor(**x) for x in res.get("rpm", [])]
+        self.metrics = [Metric(**x) for x in res.get("metrics", [])]
+        return [FanChannel(**x) for x in res["fans"]], [Temp(**x) for x in res["temps"]]
+
+    def set_percent(self, control_id: str, value: float) -> None:
+        self._call({"op": "set", "id": control_id, "value": float(value)}, 15.0)
+
+    def set_default(self, control_id: str) -> None:
+        self._call({"op": "default", "id": control_id}, 15.0)
+
+    def close(self) -> None:
+        proc = self._proc
+        if proc is None:
+            return
+        try:
+            proc.stdin.write('{"op":"close"}\n')
+            proc.stdin.flush()
+            proc.wait(timeout=10)  # devolve as fans para a placa antes de sair
+        except Exception:
+            self._kill()
+        self._proc = None
+
+
 # ================================================================ serviço
 class FanService:
     """Laço de 1 s numa thread própria: lê sensores, aplica curvas, devolve ao sair."""
@@ -383,7 +490,13 @@ class FanService:
         lib = find_library()
         if lib is None:
             raise RuntimeError("biblioteca de sensores não encontrada")
-        return LhmBackend(lib)
+        if os.environ.get("SYNTRA_LHM_INPROC"):
+            return LhmBackend(lib)  # no mesmo processo (só para depuração)
+        try:
+            return RemoteLhmBackend()
+        except Exception as exc:  # o processo à parte não subiu: volta ao jeito antigo em vez de ficar sem sensores
+            log.warning("sensores em processo separado falharam (%s); lendo no próprio processo", exc)
+            return LhmBackend(lib)
 
     def _run(self) -> None:
         from . import elevation
