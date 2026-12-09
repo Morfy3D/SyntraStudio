@@ -606,6 +606,7 @@ class MainWindow(QMainWindow):
             it.hide()
             it.deleteLater()
         for pad in self.gamepads.pads():
+            self.photos.register(pad.id, pad.name, "")  # a foto não pode esperar o Início ser aberto
             it = self._nav(f"pad:{pad.id}", self.prefs.device_name(pad.id, pad.name), "game")
             it.set_theme(self.palette)
             it.setToolTip(f"{pad.name} · {pad.connection}")
