@@ -16,47 +16,75 @@ from syntra_studio.ucal_macros import (
 )
 
 
-def test_encode_step_key_mouse_release_and_20_bit_delay():
-    assert encode_step(MacroStep("key", 4, False, 0)) == bytes([0, 0, 0, 4])
-    assert encode_step(MacroStep("key", 0xE1, True, 0x12345)) == bytes([0x91, 0x23, 0x45, 0xE1])
-    assert encode_step(MacroStep("mouse", 1, True, 25)) == bytes([0xA0, 0, 25, 1])
+# Vetores derivados à mão do serializador do OemDrv.exe (desmontado em 0x48e5a0-0x48e66f):
+# byte0 = (0x80 se PRESSIONAR) | tipo<<4 | atraso[19:16]; byte1/2 = atraso; byte3 = código.
+# Tipo 0 tecla, 1 modificador (E0-E7), 2 mouse. Atraso limitado a 0xFFFFF. Nome: até 30 caracteres UTF-16LE.
+def test_encode_step_down_is_0x80_and_up_is_clear():
+    assert encode_step(MacroStep("key", 4, False, 10)) == bytes.fromhex("80000a04")   # pressionar A
+    assert encode_step(MacroStep("key", 4, True, 20)) == bytes.fromhex("00001404")    # soltar A
 
 
-def test_macro_catalog_offsets_utf8_and_event_layout():
+def test_encode_step_modifier_mouse_and_20_bit_delay():
+    assert encode_step(MacroStep("key", 0xE1, False, 0xFFFFF)) == bytes.fromhex("9fffffe1")
+    assert encode_step(MacroStep("key", 0xE7, True, 0)) == bytes.fromhex("100000e7")
+    assert encode_step(MacroStep("mouse", 1, False, 25)) == bytes.fromhex("a0001901")
+    assert encode_step(MacroStep("mouse", 16, True, 0)) == bytes.fromhex("20000010")
+
+
+def test_abnt2_extra_keys_are_plain_keys_not_modifiers():
+    # 0x64 (\ ABNT2) e 0x87 (/ ?) não são modificadores: tipo 0.
+    assert encode_step(MacroStep("key", 0x64, False, 0))[0] == 0x80
+    assert encode_step(MacroStep("key", 0x87, False, 0))[0] == 0x80
+
+
+def test_delay_above_20_bits_is_rejected():
+    with pytest.raises(ValueError):
+        MacroStep("key", 4, False, 0x100000).validate()
+
+
+def test_single_macro_catalog_golden_bytes_utf16_name():
+    blob = build_macro_blob([MacroDefinition("TESTE", "once", [
+        MacroStep("key", 4, False, 10), MacroStep("key", 4, True, 20)])])
+    body = bytes.fromhex("0a54004500530054004500" + "80000a04" + "00001404")
+    assert blob == bytes.fromhex("04001300") + body
+    assert len(body) == 19
+
+
+def test_macro_catalog_offsets_and_two_macros():
     macros = [
-        MacroDefinition("Abrir", "once", [
-            MacroStep("key", 4, False, 10, "A down"),
-            MacroStep("key", 4, True, 20, "A up"),
-        ]),
-        MacroDefinition("Dois", "while_held", [
-            MacroStep("mouse", 1, False, 0, "Left down"),
-            MacroStep("mouse", 1, True, 0, "Left up"),
-        ]),
+        MacroDefinition("Abrir", "once", [MacroStep("key", 4, False, 10), MacroStep("key", 4, True, 20)]),
+        MacroDefinition("Dois", "once", [MacroStep("mouse", 1, False, 0), MacroStep("mouse", 1, True, 0)]),
     ]
     blob = build_macro_blob(macros)
-    first_offset = 8
-    first_len = 1 + len("Abrir".encode("utf-8")) + 2 * 4
-    second_offset = first_offset + first_len
-    second_len = 1 + len("Dois".encode("utf-8")) + 2 * 4
-    assert blob[0:2] == first_offset.to_bytes(2, "little")
-    assert blob[2:4] == first_len.to_bytes(2, "little")
-    assert blob[4:6] == second_offset.to_bytes(2, "little")
-    assert blob[6:8] == second_len.to_bytes(2, "little")
-    assert blob[first_offset] == 5
-    assert blob[first_offset + 1:first_offset + 6] == b"Abrir"
+    first_len = 1 + 2 * len("Abrir") + 8
+    second_len = 1 + 2 * len("Dois") + 8
+    assert blob[0:4] == (8).to_bytes(2, "little") + first_len.to_bytes(2, "little")
+    assert blob[4:8] == (8 + first_len).to_bytes(2, "little") + second_len.to_bytes(2, "little")
+    assert blob[8] == 10 and blob[9:19] == "Abrir".encode("utf-16-le")
 
 
-def test_macro_name_is_truncated_without_splitting_utf8():
-    blob = build_macro_blob([MacroDefinition("á" * 20, "once", [MacroStep("key", 4)])])
+def test_macro_name_is_truncated_to_30_chars_utf16le():
+    blob = build_macro_blob([MacroDefinition("á" * 40, "once", [MacroStep("key", 4)])])
     name_len = blob[4]
-    name = blob[5:5 + name_len]
-    assert name_len <= 24
-    assert name.decode("utf-8")
-    assert len(name) == name_len
+    assert name_len == 60
+    assert blob[5:5 + name_len].decode("utf-16-le") == "á" * 30
+
+
+def test_catalog_larger_than_one_page_is_refused():
+    steps = [MacroStep("key", 4, i % 2 == 1, 1) for i in range(130)]
+    with pytest.raises(ValueError, match="limite"):
+        build_macro_blob([MacroDefinition("Grande", "once", steps)])
+
+
+def test_unproven_repeat_modes_are_refused_for_keymap():
+    with pytest.raises(ValueError, match="não foi comprovado"):
+        macro_keycode(0, "while_held")
 
 
 def test_macro_page_splitting_and_size_guards():
-    assert paged_macro_frames(b"x" * 513) == [b"x" * 512, b"x"]
+    assert paged_macro_frames(b"x" * 512) == [b"x" * 512]
+    with pytest.raises(ValueError):
+        paged_macro_frames(b"x" * 513)
     with pytest.raises(ValueError):
         paged_macro_frames(b"")
     with pytest.raises(ValueError):
@@ -65,10 +93,9 @@ def test_macro_page_splitting_and_size_guards():
 
 def test_keymap_macro_encoding_and_repeat_roundtrip():
     keymap = bytes(126 * 4)
-    changed = set_keymap_macro(keymap, 91, 3, "while_held")
-    assert changed[91 * 4:91 * 4 + 4] == bytes([3, 4, 1, 3])
-    assert keymap_macro_bindings(changed) == {91: (3, 4)}
-    assert macro_keycode(5, "until_other_key") == bytes([3, 2, 1, 5])
+    changed = set_keymap_macro(keymap, 91, 3, "once")
+    assert changed[91 * 4:91 * 4 + 4] == bytes([3, 1, 1, 3])
+    assert keymap_macro_bindings(changed) == {91: (3, 1)}
     with pytest.raises(ValueError):
         set_keymap_macro(keymap, 126, 0, "once")
 

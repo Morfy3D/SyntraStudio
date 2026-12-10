@@ -117,7 +117,7 @@ def test_ucal_native_mode_read_modify_write_and_backup(tmp_path, monkeypatch):
     assert backup.exists()
     assert io.config[0x0A] == 1
     assert io.config[0x09] == 0
-    assert io.config[0x3A] == 9
+    assert io.config[0x3A] == 4  # KB.ini: Light=0..4
     assert io.config[0x3B] == 0x20
     assert io.colors[21:24] == bytes([10, 20, 30])
     assert io.sent == [0x0A, 0x04]
@@ -315,3 +315,35 @@ def test_ucal_effect_engine_only_previews_until_user_saves():
     d.store_frame({0: [RGB(0, 0, 255)] * d.zones[0].led_count})
     assert io.sent == [0x84, 0x04, 0x06]
     d.close()
+
+
+def test_identity_signature_matches_vendor_kb_ini_psd():
+    # Dev/kb/KB.ini do instalador oficial: Psd=3,0,0,0,1,89 (resposta 0x82 página 1, bytes 8..13).
+    assert ucal.UCAL_PRO_SIGNATURE == bytes([0x03, 0x00, 0x00, 0x00, 0x01, 0x89])
+
+
+def test_native_effect_table_matches_vendor_ledopt():
+    # LedOpt1..18 do KB.ini: coluna "color" = 0 só em 3, 15, 16 e 17; ids 1-18 todos com brilho em 0x38+2*id.
+    assert set(ucal.NATIVE_EFFECTS) == set(range(0, 19))
+    assert {i for i, (_n, off, c) in ucal.NATIVE_EFFECTS.items() if off is not None and not c} == {3, 15, 16, 17}
+    for i in range(1, 19):
+        assert ucal.NATIVE_EFFECTS[i][1] == 0x38 + 2 * i
+    assert ucal.CUSTOM_EFFECT_ID == 21  # captura do próprio teclado: config[0x0A] == 21 no modo por tecla
+
+
+def test_probe_accepts_k673_identity_and_rejects_others():
+    class IO(FakeIO):
+        def __init__(self, sig):
+            super().__init__()
+            self.sig = sig
+
+        def read_feature(self, request):
+            out = bytearray(520)
+            out[0:2] = bytes([0x06, 0x82])
+            out[8:14] = self.sig
+            return bytes(out)
+
+    ok = ucal.UcalProDevice(IO(ucal.UCAL_PRO_SIGNATURE), {})
+    assert ok.probe_macro_support() is True
+    other = ucal.UcalProDevice(IO(bytes.fromhex("0300000000ba")), {})
+    assert other.probe_macro_support() is False

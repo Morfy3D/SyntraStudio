@@ -30,27 +30,45 @@ PLANE_A, PLANE_B, PLANE_C, SLOTS = 8, 134, 260, 126
 CHANNEL_PLANES = {"r": PLANE_A, "g": PLANE_C, "b": PLANE_B}  # inferência condicional (ver docstring)
 TAIL = (386, 520)
 REPORT_GAP = 0.004  # pausa entre os 3 relatórios de uma transação
-UCAL_PRO_SIGNATURE = bytes.fromhex("0300000000ba")
+# CONFIRMADO no pacote do fabricante (Redragon K673WB-RGB-PRO Setup v2.0 20240914, Dev/kb/KB.ini):
+#   Psd=3,0,0,0,1,89  -> resposta do comando 0x82 (página 1), bytes [8:14] = 03 00 00 00 01 89.
+# A assinatura antiga (...00ba) não tem nenhuma evidência e nunca casava com o teclado real.
+UCAL_PRO_SIGNATURE = bytes.fromhex("030000000189")
+# KB.ini: LedOpt1..18 = efeitos de hardware 1-18 e 21 = personalizado por tecla; Light=0..4 e Speed=0..4.
+# Tabela de parâmetros: offset 0x38 + 2*id (brilho; velocidade no nibble alto do byte seguinte; nibble 7 = multicolor).
+# (nome, offset, tem_cor): "tem_cor" vem da coluna "color" do LedOpt; 3, 15, 16 e 17 não têm seletor de cor.
+LEVEL_MAX = 4
+CUSTOM_EFFECT_ID = 21
+
+
+def _effect_offset(effect_id: int) -> int:
+    return 0x38 + 2 * effect_id
+
+
 NATIVE_EFFECTS = {
     0: ("Desligado", None, False),
-    1: ("Fixo", 0x3A, True),
-    2: ("Respiração", 0x3C, True),
-    3: ("Arco-íris", 0x3E, False),
-    4: ("Flash", 0x40, True),
-    5: ("Chuva", 0x42, True),
-    7: ("Ondas", 0x46, True),
-    8: ("Estrelas", 0x48, True),
-    10: ("Fluxo contínuo", 0x4C, True),
-    11: ("Fluxo", 0x4E, True),
-    12: ("Sombra", 0x50, True),
-    13: ("Onda senoidal", 0x52, True),
-    15: ("Moinho", 0x54, True),
-    16: ("Cascata", 0x58, True),
-    17: ("Florescer", 0x5A, True),
+    1: ("Fixo", _effect_offset(1), True),
+    2: ("Respiração", _effect_offset(2), True),
+    3: ("Arco-íris", _effect_offset(3), False),
+    4: ("Piscante", _effect_offset(4), True),
+    5: ("Pingos de chuva", _effect_offset(5), True),
+    6: ("Roda de arco-íris", _effect_offset(6), True),
+    7: ("Ondas brilhantes", _effect_offset(7), True),
+    8: ("Estrelas cintilantes", _effect_offset(8), True),
+    9: ("Sombra oculta", _effect_offset(9), True),
+    10: ("Cobra retrô", _effect_offset(10), True),
+    11: ("Fluxo neon", _effect_offset(11), True),
+    12: ("Reação", _effect_offset(12), True),
+    13: ("Onda senoidal", _effect_offset(13), True),
+    14: ("Varredura lateral", _effect_offset(14), True),
+    15: ("Moinho girando", _effect_offset(15), False),
+    16: ("Cachoeira colorida", _effect_offset(16), False),
+    17: ("Florescer", _effect_offset(17), False),
+    18: ("Furacão", _effect_offset(18), True),
 }
-USER_COLOR_EFFECTS = {1, 2, 4, 5, 7, 8, 10, 11, 12, 13}
+USER_COLOR_EFFECTS = {i for i, (_n, off, has_color) in NATIVE_EFFECTS.items() if has_color and off is not None}
 MACRO_PAGE_SIZE = 512
-MACRO_MAX_PAGES = 8
+MACRO_MAX_PAGES = 1  # catálogo em uma página de 512 B (OemDrv via OpenAula); mais páginas não provadas
 KEYMAP_LAYERS = 3
 KEYMAP_PAYLOAD_SIZE = 504
 
@@ -295,9 +313,11 @@ class UcalProDevice(Device):
             self.signature = bytes(signature) if len(signature) == 6 else None
             self.macro_supported = self.signature == UCAL_PRO_SIGNATURE
             self.macro_status = (
-                "Ucal Pro identificado: macros habilitados."
+                "Redragon K673WB-RGB-PRO identificado (Psd 03 00 00 00 01 89 do KB.ini do fabricante)."
                 if self.macro_supported
-                else f"Modelo não validado para gravação de macros ({self.signature.hex() if self.signature else 'sem assinatura'})."
+                else ("Identidade do controlador não confere com o K673WB-RGB-PRO "
+                      f"(esperado {UCAL_PRO_SIGNATURE.hex()}, lido {self.signature.hex() if self.signature else 'nada'}); "
+                      "gravações avançadas bloqueadas.")
             )
         except Exception as exc:
             self.signature = None
@@ -385,7 +405,7 @@ class UcalProDevice(Device):
             effects.append(HardwareEffect(
                 f"native_{effect_id}", name,
                 1 if effect_id in USER_COLOR_EFFECTS else 0,
-                bool(effect_id and offset is not None), False, bool(effect_id)
+                bool(effect_id not in (0, 1) and offset is not None), False, bool(effect_id)
             ))
         return effects
 
@@ -433,7 +453,7 @@ class UcalProDevice(Device):
             if self._read_raw_block(0x86, 0x17A) != bytes(per_key):
                 raise OSError(f"O teclado não confirmou a imagem por tecla; backup salvo em {backup.name}.")
             mutable_config = bytearray(config)
-            mutable_config[0x0A] = 21
+            mutable_config[0x0A] = CUSTOM_EFFECT_ID
             mutable_config[0x09] = 1
             self._write_block(0x04, bytes(mutable_config))
             if self._read_checked_block(0x84, 0x80, 0x7E) != bytes(mutable_config):
@@ -538,9 +558,9 @@ class UcalProDevice(Device):
         mutable_config[0x0A] = effect_id
         mutable_config[0x09] = 0
         if offset is not None:
-            mutable_config[offset] = max(0, min(9, round(float(brightness) * 9)))
-            speed_level = max(0, min(4, round(float(speed))))
-            color_nibble = 0 if has_color else (7 if effect_id == 3 else 0)
+            mutable_config[offset] = max(0, min(LEVEL_MAX, round(float(brightness) * LEVEL_MAX)))
+            speed_level = max(0, min(LEVEL_MAX, round(float(speed))))
+            color_nibble = 0 if has_color else 7  # 7 = multicolor (capturado nos efeitos sem seletor de cor)
             mutable_config[offset + 1] = (speed_level << 4) | color_nibble
 
         backup_path = self._backup_native_state(config, old_color_table, per_key)
@@ -609,7 +629,7 @@ def detect(mapping: dict[str, int] | None = None) -> UcalProDevice | None:
     from . import hidwin
 
     try:
-        info = hidwin.find(VID, PID, INTERFACE, LENGTH)
+        info = hidwin.find(VID, PID, INTERFACE, LENGTH, usage_page=0xFF00, usage=0x0001)
     except Exception as exc:
         log.warning("Ucal Pro: falha ao listar HID: %s", exc)
         return None

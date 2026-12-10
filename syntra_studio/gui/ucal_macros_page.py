@@ -50,9 +50,7 @@ MOUSE_CHOICES = [("Esquerdo", 1), ("Direito", 2), ("Meio", 4), ("Voltar", 8), ("
 LAYERS = [("Base", 0), ("Fn", 1), ("Fn2", 2)]
 REPEATS = [
     ("Uma vez", "once"),
-    ("Enquanto a tecla estiver pressionada", "while_held"),
-    ("Até pressionar outra tecla", "until_other_key"),
-]
+]  # "até soltar" / "até outra tecla" ficam fora até os códigos serem comprovados (ver PROVEN_REPEATS)
 
 
 class UcalMacroPanel:

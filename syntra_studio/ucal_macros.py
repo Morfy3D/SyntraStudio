@@ -12,15 +12,20 @@ from .config import config_dir
 
 MAX_MACROS = 16
 PAGE_SIZE = 512
-MAX_BLOB_BYTES = PAGE_SIZE * 8
+# OemDrv.exe (via OpenAula): o catálogo inteiro cabe em UMA página de 512 B. Páginas extras não foram provadas.
+MAX_BLOB_BYTES = PAGE_SIZE
 EVENT_SIZE = 4
 DIRECTORY_ENTRY_SIZE = 4
-MAX_NAME_BYTES = 24
-MAX_DELAY_MS = 0x7FFFF
+MAX_NAME_CHARS = 30      # OpenAula/OemDrv: name[:30] em UTF-16LE
+MAX_DELAY_MS = 0xFFFFF   # atraso de 20 bits no evento
 KEYMAP_LAYERS = 3
 KEYMAP_SLOTS = 126
 KEYCODE_SIZE = 4
 REPEAT_VALUES = {"once": 1, "while_held": 4, "until_other_key": 2}
+# O software do fabricante oferece "N vezes", "até soltar a tecla" e "até pressionar qualquer tecla"
+# (Text/*/text.xml, tc_macro_msg17-19), mas os códigos desses modos no keymap NÃO foram provados
+# (1 = uma vez vem do OpenAula/captura; 2 e 4 são palpites). Até haver captura, só "once" é gravado.
+PROVEN_REPEATS = {"once"}
 
 
 @dataclass
@@ -56,28 +61,27 @@ class MacroDefinition:
 
 
 def _encode_name(name: str) -> bytes:
-    raw = name.encode("utf-8")
-    if len(raw) > MAX_NAME_BYTES:
-        raw = raw[:MAX_NAME_BYTES]
-        while raw:
-            try:
-                raw.decode("utf-8")
-                break
-            except UnicodeDecodeError:
-                raw = raw[:-1]
+    """Nome em UTF-16LE com prefixo do tamanho em BYTES (formato do OemDrv.exe, via OpenAula)."""
+    chars = name.strip()
+    # Só caracteres do plano básico: um par substituto contaria dois "caracteres" no firmware.
+    chars = "".join(c for c in chars if ord(c) <= 0xFFFF)[:MAX_NAME_CHARS]
+    raw = chars.encode("utf-16-le")
     if not raw:
         raise ValueError("O nome do macro ficou vazio após limitar o tamanho.")
     return bytes([len(raw)]) + raw
 
 
 def encode_step(step: MacroStep) -> bytes:
+    """Evento de 4 bytes: [0x80 se PRESSIONAR | tipo<<4 | atraso[19:16]] [atraso>>8] [atraso] [código].
+
+    Tipo 0 = tecla, 1 = modificador (E0-E7), 2 = botão do mouse. Em MacroStep, release=True significa SOLTAR.
+    """
     step.validate()
-    code_class = 2 if step.kind == "mouse" else (
-        1 if int(step.code) > 69 and not 70 <= int(step.code) <= 99 else 0
-    )
+    code = int(step.code)
+    code_class = 2 if step.kind == "mouse" else (1 if 0xE0 <= code <= 0xE7 else 0)
     delay = int(step.delay_ms)
-    flags = (0x80 if step.release else 0) | (code_class << 4) | ((delay >> 16) & 0x07)
-    return bytes([flags, (delay >> 8) & 0xFF, delay & 0xFF, int(step.code)])
+    flags = (0 if step.release else 0x80) | (code_class << 4) | ((delay >> 16) & 0x0F)
+    return bytes([flags, (delay >> 8) & 0xFF, delay & 0xFF, code])
 
 
 def encode_macro_body(macro: MacroDefinition) -> bytes:
@@ -128,6 +132,8 @@ def macro_keycode(index: int, repeat: str) -> bytes:
         repeat_code = REPEAT_VALUES[repeat]
     except KeyError as exc:
         raise ValueError("Modo de repetição inválido.") from exc
+    if repeat not in PROVEN_REPEATS:
+        raise ValueError("Este modo de repetição ainda não foi comprovado no K673; use \"Uma vez\".")
     # [type=3, repeat, usage2=1, index]. usage2=1 is required by firmware.
     return bytes([3, repeat_code, 1, int(index)])
 

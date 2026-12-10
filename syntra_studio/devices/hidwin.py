@@ -117,7 +117,8 @@ def caps(handle) -> HIDP_CAPS | None:
         hid.HidD_FreePreparsedData(pp)
 
 
-def find(vid: int, pid: int, interface: str, feature_len: int) -> HidInfo | None:
+def find(vid: int, pid: int, interface: str, feature_len: int,
+         usage_page: int | None = None, usage: int | None = None) -> HidInfo | None:
     """Coleção HID do aparelho na interface pedida cujo Feature Report tem o tamanho esperado."""
     if sys.platform != "win32":
         return None
@@ -137,6 +138,10 @@ def find(vid: int, pid: int, interface: str, feature_len: int) -> HidInfo | None
             continue
         log.info("HID %s: usage page 0x%04X usage 0x%04X feature %d bytes", path, c.UsagePage, c.Usage,
                  c.FeatureReportByteLength)
+        if usage_page is not None and c.UsagePage != usage_page:
+            continue
+        if usage is not None and c.Usage != usage:
+            continue
         if c.FeatureReportByteLength == feature_len:
             return HidInfo(path, c.UsagePage, c.Usage, c.FeatureReportByteLength)
     return None
