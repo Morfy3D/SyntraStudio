@@ -2111,7 +2111,7 @@ def _rapoo_panel(window, pid="1200"):
     return found[0], window.periph_page.panel
 
 
-def test_rapoo_view_hotspots_select_the_button_and_the_bottom_side_has_only_diy(qapp, window):
+def test_rapoo_view_shows_front_and_back_side_by_side_and_hotspots_select_the_button(qapp, window):
     from PySide6.QtCore import QPoint, Qt
     from PySide6.QtTest import QTest
 
@@ -2119,17 +2119,17 @@ def test_rapoo_view_hotspots_select_the_button_and_the_bottom_side_has_only_diy(
 
     _p, panel = _rapoo_panel(window)
     view = panel.view
-    view.resize(380, 640)
-    for key in rv.TOP_ORDER:                      # cada área acerta a si mesma e nenhuma outra
+    view.resize(700, 640)
+    front, back = view._rects()
+    assert front.right() < back.left() and abs(front.width() - back.width()) < 0.01   # lado a lado, mesmo tamanho
+    for key in rv.TOP_ORDER + rv.BOTTOM_ORDER:   # cada área acerta a si mesma e nenhuma outra
         assert view.hit(view.anchor(key)) == key, key
+    assert front.contains(view.anchor(rv.LEFT)) and back.contains(view.anchor(rv.DIY))
     assert view.hit(QPoint(2, 2)) is None
     QTest.mouseClick(view, Qt.LeftButton, Qt.NoModifier, view.anchor(rv.SIDE_FWD).toPoint())
     assert panel.sel_key == rv.SIDE_FWD and view.sel == rv.SIDE_FWD and "Avançar" in panel.sel_title.text()
-    panel._side("bottom")                         # embaixo só existe o botão DIY
-    assert view.side == "bottom" and panel.sel_key == 13 and view.hit(view.anchor(13)) == 13
-    assert view.hit(QPoint(40, 300)) is None
-    panel._select(0)                              # escolher um botão de cima volta à vista de cima
-    assert view.side == "top" and panel.side.buttons["top"].isChecked()
+    QTest.mouseClick(view, Qt.LeftButton, Qt.NoModifier, view.anchor(rv.DIY).toPoint())   # nas costas, sem trocar de vista
+    assert panel.sel_key == 13 and "DIY" in panel.sel_title.text()
 
 
 def test_rapoo_test_mode_lights_buttons_but_never_selects_or_writes(qapp, window):
@@ -2141,7 +2141,7 @@ def test_rapoo_test_mode_lights_buttons_but_never_selects_or_writes(qapp, window
 
     _p, panel = _rapoo_panel(window)
     view = panel.view
-    view.resize(380, 640)
+    view.resize(700, 640)
     before = panel.draft.to_dict()
     panel.test.setChecked(True)
     assert view.testing and not panel.test_note.isHidden()

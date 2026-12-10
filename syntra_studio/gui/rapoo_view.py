@@ -1,7 +1,7 @@
 """Desenho animado do Rapoo VT9 PRO: a foto do mouse com os botões como áreas clicáveis (QPainter, sem efeitos do Qt).
 
 As áreas ficam em coordenadas normalizadas (0..1 da foto); o mesmo caminho serve para acertar o clique e para acender.
-A vista de baixo (botão DIY) é um **esquema ilustrativo**: o software da Rapoo não traz foto nem posição dela.
+Frente (foto) e costas ficam lado a lado. As costas (botão DIY) são um **esquema ilustrativo**: o software da Rapoo não traz foto nem posição dela.
 Posição dos botões laterais (qual é Avançar e qual é Voltar) é presumida pela foto.
 
 Animação só quando há o que animar: transição de brilho ao passar o mouse/selecionar, pulso do botão selecionado e do indicador
@@ -72,7 +72,7 @@ class MouseView(QWidget, ThemedWidget):
 
     def __init__(self) -> None:
         super().__init__()
-        self.setMinimumSize(330, 500)
+        self.setMinimumSize(540, 460)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.StrongFocus)
@@ -81,7 +81,6 @@ class MouseView(QWidget, ThemedWidget):
         self._scaled: tuple[tuple, QPixmap] | None = None
         self._shapes_n = top_shapes()
         self._px: dict[tuple, dict[int, QPainterPath]] = {}
-        self.side = "top"
         self.sel: int | None = None
         self.hover: int | None = None
         self.functions: dict[int, str] = {}
@@ -111,14 +110,6 @@ class MouseView(QWidget, ThemedWidget):
         self.polling = hz
         self.update()
 
-    def set_side(self, side: str) -> None:
-        self.side = "bottom" if side == "bottom" else "top"
-        self.hover = None
-        if self.sel is not None and self.sel not in self.order():
-            self.sel = None
-        self.update()
-        self._ensure_timer()
-
     def set_testing(self, on: bool) -> None:
         self.testing = on
         self.pressed.clear()
@@ -132,8 +123,6 @@ class MouseView(QWidget, ThemedWidget):
     def select(self, key: int | None, emit: bool = False) -> None:
         if key is not None and key not in NAMES:
             return
-        if key is not None and key not in self.order():
-            self.set_side("bottom" if key in BOTTOM_ORDER else "top")
         self.sel = key
         if emit and key is not None:
             self.selected.emit(key)
@@ -141,29 +130,38 @@ class MouseView(QWidget, ThemedWidget):
         self._ensure_timer()
 
     def order(self) -> tuple[int, ...]:
-        return BOTTOM_ORDER if self.side == "bottom" else TOP_ORDER
+        return TOP_ORDER + BOTTOM_ORDER
 
     # -- geometria ------------------------------------------------------------------------------------------------
-    def _img_rect(self) -> QRectF:
-        top, bottom = 70.0, 60.0
+    def _rects(self) -> tuple[QRectF, QRectF]:
+        """Frente (foto) e costas (esquema) lado a lado, no mesmo tamanho."""
+        top, bottom, gap = 70.0, 80.0, 14.0
         area = QRectF(8, top, self.width() - 16, max(60.0, self.height() - top - bottom))
-        h = min(area.height(), area.width() / ASPECT)
+        slot_w = (area.width() - gap) / 2
+        h = min(area.height(), slot_w / ASPECT)
         w = h * ASPECT
-        return QRectF(area.center().x() - w / 2, area.top() + (area.height() - h) / 2, w, h)
+        y = area.top() + (area.height() - h) / 2
+        return (QRectF(area.left() + (slot_w - w) / 2, y, w, h),
+                QRectF(area.left() + slot_w + gap + (slot_w - w) / 2, y, w, h))
+
+    def _img_rect(self) -> QRectF:
+        return self._rects()[0]
 
     def _shapes(self) -> dict[int, QPainterPath]:
-        r = self._img_rect()
-        key = (self.side, round(r.x(), 1), round(r.y(), 1), round(r.width(), 1))
+        front, back = self._rects()
+        key = (round(front.x(), 1), round(front.y(), 1), round(front.width(), 1), round(back.x(), 1))
         cached = self._px.get(key)
         if cached is None:
             self._px.clear()
+            cached = {}
             tr = QTransform()
-            tr.translate(r.x(), r.y())
-            tr.scale(r.width(), r.height())
-            if self.side == "bottom":
-                cached = {DIY: tr.map(_rrect(0.37, 0.27, 0.26, 0.075, 0.4))}
-            else:
-                cached = {k: tr.map(p) for k, p in self._shapes_n.items()}
+            tr.translate(front.x(), front.y())
+            tr.scale(front.width(), front.height())
+            cached.update({k: tr.map(p) for k, p in self._shapes_n.items()})
+            tb = QTransform()
+            tb.translate(back.x(), back.y())
+            tb.scale(back.width(), back.height())
+            cached[DIY] = tb.map(_rrect(0.37, 0.27, 0.26, 0.075, 0.4))
             self._px[key] = cached
         return cached
 
@@ -312,23 +310,27 @@ class MouseView(QWidget, ThemedWidget):
         p = self.palette_
         g = QPainter(self)
         g.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform | QPainter.TextAntialiasing)
-        r = self._img_rect()
+        r, back = self._rects()
         pulse = (math.sin(self._phase) + 1) / 2
-        glow = QRadialGradient(r.center(), r.width() * 1.05)
-        glow.setColorAt(0, alpha(p.accent, 0.20 + (0.06 * pulse if not p.flat else 0)))
-        glow.setColorAt(0.55, alpha(p.fill2, 0.10))
-        glow.setColorAt(1, QColor(0, 0, 0, 0))
-        g.fillRect(self.rect(), glow)
-        if self.side == "top":
-            if not self._photo.isNull():
-                pm = self._photo_for(r)
-                g.drawPixmap(QPointF(r.x(), r.y()), pm)
-            else:
-                g.setPen(QPen(alpha(p.line, 1), 2))
-                g.setBrush(alpha(p.raised, 1))
-                g.drawRoundedRect(r, r.width() * 0.3, r.width() * 0.3)
+        for rr in (r, back):
+            glow = QRadialGradient(rr.center(), rr.width() * 1.05)
+            glow.setColorAt(0, alpha(p.accent, 0.20 + (0.06 * pulse if not p.flat else 0)))
+            glow.setColorAt(0.55, alpha(p.fill2, 0.10))
+            glow.setColorAt(1, QColor(0, 0, 0, 0))
+            g.fillRect(self.rect(), glow)
+        if not self._photo.isNull():
+            g.drawPixmap(QPointF(r.x(), r.y()), self._photo_for(r))
         else:
-            self._paint_bottom(g, r, p)
+            g.setPen(QPen(alpha(p.line, 1), 2))
+            g.setBrush(alpha(p.raised, 1))
+            g.drawRoundedRect(r, r.width() * 0.3, r.width() * 0.3)
+        self._paint_bottom(g, back, p)
+        cap = QFont(self.font())
+        cap.setPointSizeF(8.5)
+        g.setFont(cap)
+        g.setPen(alpha(p.muted, 1))
+        g.drawText(QRectF(r.x(), r.bottom() + 4, r.width(), 16), Qt.AlignHCenter, "FRENTE")
+        g.drawText(QRectF(back.x(), back.bottom() + 4, back.width(), 16), Qt.AlignHCenter, "COSTAS (esquema)")
         self._paint_hotspots(g, p, pulse)
         self._paint_hud(g, p, pulse)
         self._paint_bar(g, p)
@@ -362,7 +364,7 @@ class MouseView(QWidget, ThemedWidget):
         g.drawText(QRectF(r.x(), r.y() + r.height() * 0.70, r.width(), 20), Qt.AlignHCenter, "sensor")
         g.setPen(alpha(p.faint, 1))
         g.drawText(QRectF(r.x(), r.y() + r.height() * 0.76, r.width(), 36), Qt.AlignHCenter | Qt.TextWordWrap,
-                   "esquema ilustrativo\n(sem foto do fabricante)")
+                   "ilustrativo\n(sem foto do fabricante)")
 
     def _paint_hotspots(self, g: QPainter, p, pulse: float) -> None:
         shapes = self._shapes()

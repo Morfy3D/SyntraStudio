@@ -77,14 +77,11 @@ class RapooPanel(QWidget):
         col.addWidget(self.tabs, 0, Qt.AlignLeft)
 
         # -- esquerda: o mouse, sempre à vista -------------------------------------------------------------------
-        stage, sl = section("Seu mouse", "Clique num botão do desenho para escolher a função dele. No modo de teste, aperte os "
+        stage, sl = section("Seu mouse", "Frente e costas do mouse: clique num botão do desenho para escolher a função dele. No modo de teste, aperte os "
                                           "botões do mouse de verdade e veja acender.")
         self.view = MouseView()
         self.view.selected.connect(self._select)
         sl.addWidget(self.view, 1)
-        self.side = ChipGroup([("top", "Vista de cima"), ("bottom", "Vista de baixo (botão DIY)")], "top")
-        self.side.changed.connect(self._side)
-        sl.addWidget(self.side)
         self.test = ToggleSwitch("Testar botões", False)
         self.test.toggled.connect(self._testing)
         sl.addWidget(self.test)
@@ -155,7 +152,7 @@ class RapooPanel(QWidget):
     def resizeEvent(self, ev) -> None:  # noqa: N802
         """Em janela estreita o desenho fica em cima e as opções embaixo (senão as duas colunas não cabem)."""
         super().resizeEvent(ev)
-        want = QBoxLayout.TopToBottom if self.width() < 860 else QBoxLayout.LeftToRight
+        want = QBoxLayout.TopToBottom if self.width() < 1000 else QBoxLayout.LeftToRight
         if self.body.direction() != want:
             self.body.setDirection(want)
 
@@ -249,12 +246,6 @@ class RapooPanel(QWidget):
         self._changed()
 
     # -- desenho (lado esquerdo) -------------------------------------------------------------------------------
-    def _side(self, key: str) -> None:
-        self.view.set_side(key)
-        self.side.set_value(key)
-        if key == "bottom":
-            self._select(rm.DIY_BUTTON)
-
     def _testing(self, on: bool) -> None:
         self.view.set_testing(on)
         self.test_note.setVisible(on)
@@ -407,7 +398,6 @@ class RapooPanel(QWidget):
             return
         self.sel_key = key
         self.view.select(key)
-        self.side.set_value(self.view.side)
         self._show_selected()
 
     def _show_selected(self) -> None:
