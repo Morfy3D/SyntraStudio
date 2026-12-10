@@ -93,7 +93,15 @@ FUNCTIONS = (
     (41, "Trocar macro"), (37, "Roda para cima"), (38, "Roda para baixo"),
 )
 MACRO_FUNC = -1   # o botão dispara um macro do rascunho
-REPEAT_MODES = (("once", "Uma vez"), ("until_release", "Até soltar o botão"), ("times", "Número de vezes"))
+COMBO_FUNC = -2   # o botão digita uma combinação de teclas ("Combination button setting" do software)
+OFF_FUNC = -3     # "Disable button/key": o botão não faz nada
+SPECIAL_FUNCS = (MACRO_FUNC, COMBO_FUNC, OFF_FUNC)
+# modos de repetição, com os textos do software oficial: ciclos N vezes, clicar para ligar/desligar, repetir enquanto segura
+REPEAT_MODES = (("once", "Uma vez"), ("times", "Repetir N vezes"), ("until_release", "Enquanto segurar o botão"),
+                ("toggle", "Clique liga, outro clique desliga"))
+MAX_PROFILES = 10
+MAX_EVENTS = 200
+MAX_MACROS = 20
 
 
 def _clamp(v, lo, hi, default):
@@ -109,8 +117,11 @@ def snap_dpi(v) -> int:
 
 
 def _func(v, default: int) -> int:
-    n = _clamp(v, -1, 999, default)
-    return n if n == MACRO_FUNC or any(n == f for f, _ in FUNCTIONS) else default
+    try:
+        n = int(v)
+    except (TypeError, ValueError):
+        return default
+    return n if n in SPECIAL_FUNCS or any(n == f for f, _ in FUNCTIONS) else default
 
 
 @dataclass
@@ -127,17 +138,37 @@ class Stage:
 
 
 @dataclass
+class Event:
+    """Um passo do macro: apertar ou soltar uma tecla/botão, depois de ``delay`` ms."""
+    key: str = "A"
+    down: bool = True
+    delay: int = 20
+
+    @classmethod
+    def from_dict(cls, d) -> "Event":
+        d = d if isinstance(d, dict) else {}
+        return cls(str(d.get("key") or "A")[:24], bool(d.get("down", True)), _clamp(d.get("delay"), 0, 60000, 20))
+
+
+@dataclass
 class Macro:
     name: str = "Macro"
     repeat: str = "once"
     times: int = 1
+    events: list[Event] = field(default_factory=list)
+    ignore_event_delay: bool = False   # "Ignore delay between events"
+    ignore_cycle_delay: bool = False   # "Ignore delay between times"
+    first_delay: int = 0               # "First delay" (ms)
 
     @classmethod
     def from_dict(cls, d) -> "Macro":
         d = d if isinstance(d, dict) else {}
         rep = str(d.get("repeat"))
+        raw = d.get("events") if isinstance(d.get("events"), list) else []
         return cls(str(d.get("name") or "Macro")[:40], rep if any(rep == k for k, _ in REPEAT_MODES) else "once",
-                   _clamp(d.get("times"), 1, 999, 1))
+                   _clamp(d.get("times"), 1, 999, 1), [Event.from_dict(e) for e in raw[:MAX_EVENTS]],
+                   bool(d.get("ignore_event_delay", False)), bool(d.get("ignore_cycle_delay", False)),
+                   _clamp(d.get("first_delay"), 0, 60000, 0))
 
 
 @dataclass
@@ -159,6 +190,8 @@ class Draft:
     buttons: dict[int, int] = field(default_factory=lambda: {k: f for k, _, f in BUTTONS})
     macro_of: dict[int, int] = field(default_factory=dict)   # botão -> índice em ``macros`` (quando a função é macro)
     macros: list[Macro] = field(default_factory=list)
+    combo_of: dict[int, str] = field(default_factory=dict)   # botão -> combinação ("Ctrl+C") quando a função é COMBO_FUNC
+    ota_8k: bool = False       # "OTA type 8000Hz" (só receptor 4K; hipótese, ver docs)
 
     @classmethod
     def defaults(cls, variant: Variant) -> "Draft":
@@ -177,18 +210,24 @@ class Draft:
         if not stages[active].enabled:
             active = next(i for i, s in enumerate(stages) if s.enabled)
         poll = _clamp(d.get("polling"), 0, 100000, base.polling)
-        macros = [Macro.from_dict(m) for m in (d.get("macros") if isinstance(d.get("macros"), list) else [])[:20]]
+        macros = [Macro.from_dict(m) for m in (d.get("macros") if isinstance(d.get("macros"), list) else [])[:MAX_MACROS]]
         raw_btn = d.get("buttons") if isinstance(d.get("buttons"), dict) else {}
         raw_mac = d.get("macro_of") if isinstance(d.get("macro_of"), dict) else {}
-        buttons, macro_of = {}, {}
+        raw_combo = d.get("combo_of") if isinstance(d.get("combo_of"), dict) else {}
+        buttons, macro_of, combo_of = {}, {}, {}
         for key, _, default in BUTTONS:
             func = _func(raw_btn.get(str(key), raw_btn.get(key)), default)
             slot = _clamp(raw_mac.get(str(key), raw_mac.get(key)), -1, 999, -1)
             if func == MACRO_FUNC and not 0 <= slot < len(macros):   # macro apagado não deixa o botão apontando para o nada
                 func, slot = default, -1
+            combo = str(raw_combo.get(str(key), raw_combo.get(key)) or "")[:40].strip()
+            if func == COMBO_FUNC and not combo:   # combinação vazia não faz nada: volta à função de fábrica
+                func = default
             buttons[key] = func
             if func == MACRO_FUNC:
                 macro_of[key] = slot
+            if func == COMBO_FUNC:
+                combo_of[key] = combo
         return cls(
             dpi=stages, dpi_active=active, dpi_xy=bool(d.get("dpi_xy", False)),
             polling=poll if poll in variant.polling else base.polling,
@@ -199,17 +238,73 @@ class Draft:
             down_delay=_clamp(d.get("down_delay"), *DELAY_RANGE, 3), up_delay=_clamp(d.get("up_delay"), *DELAY_RANGE, 3),
             straight_line=bool(d.get("straight_line", False)), corrugation=bool(d.get("corrugation", False)),
             motion_sync=bool(d.get("motion_sync", True)), sensor_angle=_clamp(d.get("sensor_angle"), *ANGLE_RANGE, 0),
-            buttons=buttons, macro_of=macro_of, macros=macros)
+            buttons=buttons, macro_of=macro_of, macros=macros, combo_of=combo_of,
+            ota_8k=bool(d.get("ota_8k", False)) and variant.key == "4k")
 
     def to_dict(self) -> dict:
         from dataclasses import asdict
         d = asdict(self)
         d["buttons"] = {str(k): v for k, v in self.buttons.items()}
         d["macro_of"] = {str(k): v for k, v in self.macro_of.items()}
+        d["combo_of"] = {str(k): v for k, v in self.combo_of.items()}
         return d
 
     def enabled_dpi(self) -> list[int]:
         return [i for i, s in enumerate(self.dpi) if s.enabled]
+
+
+@dataclass
+class Library:
+    """Vários perfis ("configuration files" do software oficial) e o que está ativo. Só rascunhos locais."""
+    profiles: list[Draft]
+    names: list[str]
+    active: int = 0
+
+    @classmethod
+    def new(cls, variant: Variant) -> "Library":
+        return cls([Draft.defaults(variant)], ["Padrão"], 0)
+
+    @classmethod
+    def from_dict(cls, d, variant: Variant | None = None) -> "Library":
+        """Aceita o formato novo (``profiles``) e o antigo (um rascunho solto, que vira o perfil "Padrão")."""
+        variant = variant or VARIANTS["classic"]
+        d = d if isinstance(d, dict) else {}
+        raw = d.get("profiles")
+        if not isinstance(raw, list):
+            return cls([Draft.from_dict(d, variant)], ["Padrão"], 0)
+        profiles, names = [], []
+        for i, item in enumerate(raw[:MAX_PROFILES]):
+            item = item if isinstance(item, dict) else {}
+            profiles.append(Draft.from_dict(item.get("draft"), variant))
+            names.append(str(item.get("name") or f"Perfil {i + 1}")[:30])
+        if not profiles:
+            return cls.new(variant)
+        return cls(profiles, names, _clamp(d.get("active"), 0, len(profiles) - 1, 0))
+
+    def to_dict(self) -> dict:
+        return {"profiles": [{"name": n, "draft": p.to_dict()} for n, p in zip(self.names, self.profiles)], "active": self.active}
+
+    @property
+    def draft(self) -> Draft:
+        return self.profiles[self.active]
+
+    def add(self, variant: Variant, name: str | None = None, copy: bool = False) -> bool:
+        if len(self.profiles) >= MAX_PROFILES:
+            return False
+        base = Draft.from_dict(self.draft.to_dict(), variant) if copy else Draft.defaults(variant)
+        self.profiles.append(base)
+        self.names.append((name or f"Perfil {len(self.profiles)}")[:30])
+        self.active = len(self.profiles) - 1
+        return True
+
+    def delete(self, i: int) -> bool:
+        if len(self.profiles) <= 1 or not 0 <= i < len(self.profiles):   # sempre fica um perfil
+            return False
+        del self.profiles[i], self.names[i]
+        if self.active > i:
+            self.active -= 1
+        self.active = min(self.active, len(self.profiles) - 1)
+        return True
 
 
 FILE_TAG = "syntra-rapoo-profile"

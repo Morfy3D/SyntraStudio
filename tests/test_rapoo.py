@@ -115,3 +115,46 @@ def test_model_never_touches_hardware():
     src = open(rm.__file__, encoding="utf-8").read()
     for word in ("hidwin", "k619_hid", "mouse_hid", "PySide6", "SetFeature"):
         assert word not in src.replace("SetFeature/GetFeature/SetOutputReport", "")
+
+
+def test_library_reads_the_old_single_draft_and_keeps_one_profile():
+    from syntra_studio import rapoo_model as rm
+
+    v = rm.VARIANTS["classic"]
+    lib = rm.Library.from_dict({"dpi_active": 2, "polling": 500}, v)   # formato antigo: um rascunho solto
+    assert lib.names == ["Padrão"] and lib.draft.dpi_active == 2 and lib.draft.polling == 500
+    assert rm.Library.from_dict(None, v).names == ["Padrão"] and rm.Library.from_dict({"profiles": []}, v).names == ["Padrão"]
+    assert rm.Library.from_dict({"profiles": "x"}, v).active == 0
+    for _ in range(20):
+        lib.add(v)
+    assert len(lib.profiles) == rm.MAX_PROFILES and lib.active == rm.MAX_PROFILES - 1 and not lib.add(v)
+    again = rm.Library.from_dict(lib.to_dict(), v)
+    assert again.to_dict() == lib.to_dict()
+    lib.active = 3
+    assert lib.delete(1) and lib.active == 2          # apagar um antes do ativo desloca o índice
+    lib.active = 2
+    assert lib.delete(2) and lib.active == 2          # apagar o ativo escolhe o vizinho
+    while len(lib.profiles) > 1:
+        lib.delete(0)
+    assert not lib.delete(0) and len(lib.profiles) == 1
+    assert rm.Library.from_dict({"profiles": [{"draft": {}}], "active": 99}, v).active == 0
+
+
+def test_new_actions_events_and_ota_flag_are_validated():
+    from syntra_studio import rapoo_model as rm
+
+    v4, vc = rm.VARIANTS["4k"], rm.VARIANTS["classic"]
+    raw = {"ota_8k": True, "buttons": {"0": rm.COMBO_FUNC, "1": rm.OFF_FUNC, "2": rm.COMBO_FUNC, "7": -9},
+           "combo_of": {"0": "Ctrl+C", "2": "  "},
+           "macros": [{"name": "m", "repeat": "toggle", "first_delay": 99999999, "ignore_event_delay": 1,
+                       "events": [{"key": "A", "down": False, "delay": -5}] + [{}] * 500}]}
+    d = rm.Draft.from_dict(raw, v4)
+    assert d.ota_8k and d.buttons[0] == rm.COMBO_FUNC and d.combo_of == {0: "Ctrl+C"}
+    assert d.buttons[1] == rm.OFF_FUNC
+    assert d.buttons[2] == 10 and 2 not in d.combo_of          # combinação vazia volta à função de fábrica
+    assert d.buttons[7] == 12                                   # função desconhecida volta à de fábrica
+    m = d.macros[0]
+    assert m.repeat == "toggle" and len(m.events) == rm.MAX_EVENTS and m.events[0].delay == 0 and not m.events[0].down
+    assert m.first_delay == 60000 and m.ignore_event_delay
+    assert not rm.Draft.from_dict(raw, vc).ota_8k               # OTA 8K só existe no receptor 4K
+    assert rm.Draft.from_dict(d.to_dict(), v4).to_dict() == d.to_dict()
