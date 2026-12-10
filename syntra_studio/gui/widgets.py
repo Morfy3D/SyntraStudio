@@ -673,11 +673,10 @@ class Stepper(QWidget):
 
     valueChanged = Signal(int)
 
-    def __init__(self, lo: int, hi: int, value: int, suffix: str = "", name: str = "", step: int = 1,
-                 width: int = 48) -> None:
+    def __init__(self, lo: int, hi: int, value: int, suffix: str = "", name: str = "") -> None:
         super().__init__()
         self.setObjectName("clear")
-        self.lo, self.hi, self.step = lo, hi, max(1, int(step))
+        self.lo, self.hi = lo, hi
         lay = QHBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(4)
@@ -688,7 +687,7 @@ class Stepper(QWidget):
             b.setAutoRepeat(True)
             b.setStyleSheet("padding: 0; font-size: 16px;")
         self.edit = QLineEdit()
-        self.edit.setFixedWidth(width)
+        self.edit.setFixedWidth(48)
         self.edit.setAlignment(Qt.AlignCenter)
         self.edit.setAccessibleName(name)
         from PySide6.QtGui import QIntValidator
@@ -698,8 +697,8 @@ class Stepper(QWidget):
         lay.addWidget(self.plus)
         if suffix:
             lay.addWidget(label(suffix, "value"))
-        self.minus.clicked.connect(lambda: self.setValue(self.value() - self.step))
-        self.plus.clicked.connect(lambda: self.setValue(self.value() + self.step))
+        self.minus.clicked.connect(lambda: self.setValue(self.value() - 1))
+        self.plus.clicked.connect(lambda: self.setValue(self.value() + 1))
         self.edit.editingFinished.connect(lambda: self.setValue(self.value()))
         self._v = None
         self.setValue(value)
@@ -1308,11 +1307,14 @@ class ColorButton(QPushButton):
     changing = Signal(str)
     committed = Signal(str)
 
-    def __init__(self, color: str, name: str, recent_provider: Callable[[], list[str]], palette_provider) -> None:
+    def __init__(self, color: str, name: str, recent_provider: Callable[[], list[str]], palette_provider,
+                 keep_color_when_disabled: bool = False) -> None:
         super().__init__()
         self.name = name
         self.recent = recent_provider
         self.pal = palette_provider
+        # leitura (ex.: paleta gravada no teclado): com o editor travado a amostra continua colorida, não cinza
+        self._keep_color = keep_color_when_disabled
         self.setCursor(Qt.PointingHandCursor)
         self.setFocusPolicy(Qt.TabFocus)
         self.setFixedHeight(34)
@@ -1334,7 +1336,10 @@ class ColorButton(QPushButton):
         g.setBrush(QColor(self.color) if not mixed else QColor(p.faint))
         g.drawRoundedRect(QRectF(0.5, 0.5, 17, 17), 5, 5)
         g.end()
-        self.setIcon(QIcon(pm))
+        icon = QIcon(pm)
+        if self._keep_color:
+            icon.addPixmap(pm, QIcon.Disabled)  # sem isto o Qt desenha o ícone desativado em cinza
+        self.setIcon(icon)
         self.setIconSize(QSize(18, 18))
 
     def _open(self) -> None:

@@ -10,7 +10,7 @@ from syntra_studio.color import RGB  # noqa: E402
 from syntra_studio.config import DeviceSettings  # noqa: E402
 from syntra_studio.devices import ucal  # noqa: E402
 from syntra_studio.effects import EffectState  # noqa: E402
-from syntra_studio.gui.editor import mode_info, preview_frame  # noqa: E402
+from syntra_studio.gui.editor import mode_info, preview_frame, preview_time  # noqa: E402
 from syntra_studio.gui.ucal_preview import DEFAULT_PALETTE, active_color, native_preview  # noqa: E402
 
 PALETTE = [RGB(10, 20, 30), RGB(40, 50, 60), RGB(70, 80, 90), RGB(100, 110, 120),
@@ -114,3 +114,17 @@ def test_led_count_counts_the_space_key(device):
     from syntra_studio.gui.pages import led_count
 
     assert led_count(device) == 82
+
+
+def test_window_clock_animates_native_effects_of_the_ucal_and_keeps_images_still(device):
+    """O Ucal é "static_only" (recebe uma foto parada), mas o efeito nativo roda no firmware: a prévia anima."""
+    native = DeviceSettings(mode="hw:native_6", palette=[c.to_hex() for c in PALETTE], color_slot=7)
+    assert preview_time(native, device, 3.5) == 3.5
+    assert preview_time(DeviceSettings(mode="hw:native_1"), device, 3.5) == 3.5
+    assert preview_time(DeviceSettings(mode="sw:static"), device, 3.5) == 0.0     # imagem gravada: sempre o mesmo quadro
+    assert preview_time(DeviceSettings(mode="hw:global"), device, 3.5) == 0.0
+    other = type("Other", (), {"static_only": False, "kind": "openrgb"})()
+    assert preview_time(native, other, 3.5) == 3.5                                 # demais aparelhos não mudam
+    frames = {tuple(preview_frame(native, device, preview_time(native, device, t / 2), EffectState())[0])
+              for t in range(8)}
+    assert len(frames) > 1

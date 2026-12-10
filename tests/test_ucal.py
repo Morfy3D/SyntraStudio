@@ -493,3 +493,27 @@ def test_restore_after_calibration_with_table_without_marker(tmp_path, monkeypat
     device.restore_last_stored()
     assert bytes(io.colors[:504]) == saved
     assert io.config[0x0A] == 5
+
+
+@pytest.mark.parametrize("effect_id", [i for i, (_n, off, _c) in ucal.NATIVE_EFFECTS.items() if off is not None])
+def test_every_native_effect_is_stored_with_a_color_table_that_has_no_marker(tmp_path, monkeypatch, effect_id):
+    """O erro do usuário aparecia "em alguns tipos de animações": os efeitos com cor leem a tabela 0x8A, que no K673
+    real não devolve 5A A5. Todos os efeitos com configuração própria precisam gravar nesse cenário."""
+    monkeypatch.setattr(ucal, "config_dir", lambda: tmp_path)
+    io = _native_io(marker=False)
+    device = ucal.UcalProDevice(io, {})
+    device.signature, device.macro_supported = ucal.UCAL_PRO_SIGNATURE, True
+    _name, offset, has_color = ucal.NATIVE_EFFECTS[effect_id]
+    palette = [RGB(10 + i, 20 + i, 30 + i) for i in range(7)] if has_color else None  # a interface só manda paleta se o efeito tem cor
+    device.store_native_effect(effect_id, None, brightness=1.0, speed=2.0, palette=palette,
+                               color_slot=2 if has_color else None)
+    assert io.config[0x0A] == effect_id
+    assert io.config[offset] == 4
+    assert io.config[offset + 1] == (2 << 4) | (2 if has_color else 7)
+    if has_color:
+        base = effect_id * 21
+        assert bytes(io.colors[base:base + 21]) == b"".join(bytes([c.r, c.g, c.b]) for c in palette)
+        assert bytes(io.colors[504:512]) == bytes([0, 0, 0x5A, 0xA5, 0, 0, 0, 0])
+        assert io.sent == [0x0A, 0x04]
+    else:
+        assert io.sent == [0x04]  # sem cor: a tabela nem é lida nem gravada

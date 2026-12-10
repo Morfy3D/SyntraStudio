@@ -36,7 +36,7 @@ from ..effects import EffectState
 from ..manager import Manager
 from . import glass
 from . import theme as themes
-from .editor import norm_mode, preview_frame
+from .editor import norm_mode, preview_frame, preview_time
 from ..fans import FanService
 from ..games import GameService
 from ..isengard import IsengardService
@@ -1279,8 +1279,10 @@ class MainWindow(QMainWindow):
         for d in self.devices:
             st = self._states.setdefault(d.id, EffectState())
             # aparelho que grava a luz na memória mostra a mesma "foto" parada que recebe
-            tt = 0.0 if getattr(d, "static_only", False) else t
-            self.frames[d.id] = preview_frame(self.manager.settings(d), d, tt, st, self.manager.canvas)
+            # (exceto o efeito nativo do Ucal, que roda no firmware e anima na prévia)
+            settings = self.manager.settings(d)
+            tt = preview_time(settings, d, t)
+            self.frames[d.id] = preview_frame(settings, d, tt, st, self.manager.canvas)
         all_cols = []
         for d in self.included_devices():
             fr = self.frames.get(d.id, {})

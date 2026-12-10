@@ -89,6 +89,21 @@ def _ucal_native_preview(settings, device: Device, info: dict, t: float) -> dict
                               float(settings.speed), brightness)}
 
 
+def preview_time(settings, device: Device, t: float) -> float:
+    """Instante da prévia na tela.
+
+    Aparelho que grava a luz na memória mostra a mesma "foto" parada que recebe (t = 0). O efeito nativo do Ucal
+    Pro, porém, roda no firmware do teclado: a prévia dele anima, senão a barra e o mapa de teclas ficariam
+    congelados num único quadro."""
+    if not getattr(device, "static_only", False):
+        return t
+    if getattr(device, "kind", "") == "ucal":
+        info = mode_info(device, settings.mode)
+        if info["hw"] and str(info["effect"]).startswith("native_"):
+            return t
+    return 0.0
+
+
 def preview_frame(settings, device: Device, t: float, state: EffectState, canvas=None) -> dict[int, list[RGB]]:
     """Cores para as faixas de luz, igual ao que o motor envia (modos do dispositivo: aproximação)."""
     info = mode_info(device, settings.mode)
@@ -255,7 +270,7 @@ class LightingEditor(QWidget):
             grid.setHorizontalSpacing(8)
             grid.setVerticalSpacing(8)
             for i in range(slots):
-                b = ColorButton("#ffffff", f"Cor {i + 1} do teclado", recent, pal)
+                b = ColorButton("#ffffff", f"Cor {i + 1} do teclado", recent, pal, keep_color_when_disabled=True)
                 b.changing.connect(lambda c, i=i: self._set_palette(i, c, final=False))
                 b.committed.connect(lambda c, i=i: self._set_palette(i, c, final=True))
                 self.pal_buttons.append(b)

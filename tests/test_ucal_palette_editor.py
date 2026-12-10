@@ -49,3 +49,18 @@ def test_palette_is_shown_for_native_color_effect_and_edits_reach_settings(qapp)
 def test_palette_is_hidden_for_effects_without_color(qapp):
     editor = _editor(DeviceSettings(mode="hw:native_3"))  # Arco-íris: sem seletor de cor
     assert not editor.palette_box.isVisibleTo(editor)
+
+
+def test_palette_swatches_keep_their_real_color_while_the_editor_is_locked(qapp):
+    """Com "Personalizar iluminação" desligado o editor fica travado, mas as cores do efeito têm que aparecer."""
+    from PySide6.QtCore import QSize
+    from PySide6.QtGui import QIcon
+
+    colors = ["#ff0000", "#00ff00", "#0000ff", "#ffff00", "#ff00ff", "#00ffff", "#ffffff"]
+    editor = _editor(DeviceSettings(mode="hw:native_2", palette=colors, color_slot=7))
+    editor.setEnabled(False)
+    for button, hex_color in zip(editor.pal_buttons, colors):
+        assert not button.isEnabled()
+        image = button.icon().pixmap(QSize(18, 18), QIcon.Disabled).toImage()
+        pixel = image.pixelColor(image.width() // 2, image.height() // 2)
+        assert pixel.name() == hex_color
