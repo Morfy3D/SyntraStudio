@@ -42,6 +42,17 @@ def _spin(lo: int, hi: int, suffix: str = "") -> QSpinBox:
     return sp
 
 
+def _flow(*widgets: QWidget) -> QWidget:
+    """Botões em linha que quebra quando falta largura (a coluna das opções pode ser estreita)."""
+    box = QWidget()
+    box.setObjectName("clear")
+    fl = FlowLayout(8)
+    box.setLayout(fl)
+    for w in widgets:
+        fl.addWidget(w)
+    return box
+
+
 class RapooPanel(QWidget):
     def __init__(self, win, dev_id: str, ids: str = "") -> None:
         super().__init__()
@@ -361,15 +372,11 @@ class RapooPanel(QWidget):
         self.combo_btn = KeyCapture()
         self.combo_btn.captured.connect(self._combo_captured)
         bl.addWidget(self.combo_btn, 0, Qt.AlignLeft)
-        quick = QHBoxLayout()
         self.sel_off = button("Desativar botão", "quiet")
         self.sel_off.clicked.connect(lambda: self._set_func(self.sel_key, rm.OFF_FUNC))
         self.sel_factory = button("Função de fábrica", "quiet")
         self.sel_factory.clicked.connect(self._factory)
-        quick.addWidget(self.sel_off)
-        quick.addWidget(self.sel_factory)
-        quick.addStretch(1)
-        bl.addLayout(quick)
+        bl.addWidget(_flow(self.sel_off, self.sel_factory))
         self.button_rows: dict[int, dict] = {}
         for key, name, _default in rm.BUTTONS:
             line = QHBoxLayout()
@@ -582,13 +589,12 @@ class RapooPanel(QWidget):
         self.macro_list.setFixedHeight(104)
         self.macro_list.currentRowChanged.connect(self._macro_selected)
         bl.addWidget(self.macro_list)
-        row = QHBoxLayout()
+        btns = []
         for text, fn in (("Novo macro", self._macro_new), ("Renomear", self._macro_rename), ("Excluir", self._macro_delete)):
             b = button(text, "quiet")
             b.clicked.connect(fn)
-            row.addWidget(b)
-        row.addStretch(1)
-        bl.addLayout(row)
+            btns.append(b)
+        bl.addWidget(_flow(*btns))
         bl.addWidget(label("Repetição", "field"))
         self.repeat = ChipGroup(list(rm.REPEAT_MODES))
         self.repeat.changed.connect(self._macro_repeat)
@@ -619,18 +625,13 @@ class RapooPanel(QWidget):
         bl.addWidget(self.event_list)
         self.event_count = label("", "small")
         bl.addWidget(self.event_count)
-        row = QHBoxLayout()
         self.recorder = RecordButton()
         self.recorder.recorded.connect(self._record)
-        row.addWidget(self.recorder)
         rm_ev = button("Remover evento", "quiet")
         rm_ev.clicked.connect(self._event_remove)
         clear = button("Limpar eventos", "quiet")
         clear.clicked.connect(self._events_clear)
-        row.addWidget(rm_ev)
-        row.addWidget(clear)
-        row.addStretch(1)
-        bl.addLayout(row)
+        bl.addWidget(_flow(self.recorder, rm_ev, clear))
         bl.addWidget(label("A gravação capta só as teclas apertadas aqui dentro do Syntra (com o foco no botão de gravar), não as de "
                            "outros programas.", "small", wrap=True))
         bl.addWidget(label("Atenção: jogos com antitrapaça podem tratar macros como trapaça. O software oficial recomenda ligar o "
@@ -780,22 +781,16 @@ class RapooPanel(QWidget):
         self.profile_list.setFixedHeight(130)
         self.profile_list.currentRowChanged.connect(self._profile_selected)
         bl.addWidget(self.profile_list)
-        row = QHBoxLayout()
-        for text, fn in (("Novo", self._profile_new), ("Duplicar", self._profile_copy), ("Renomear", self._profile_rename),
-                         ("Excluir", self._profile_delete)):
-            b = button(text, "quiet")
-            b.clicked.connect(fn)
-            row.addWidget(b)
-        row.addStretch(1)
-        bl.addLayout(row)
-        row = QHBoxLayout()
-        for text, fn in (("Importar perfil…", self._import), ("Exportar perfil…", self._export),
-                         ("Restaurar padrão do software", self._restore)):
-            b = button(text, "quiet")
-            b.clicked.connect(fn)
-            row.addWidget(b)
-        row.addStretch(1)
-        bl.addLayout(row)
+        for group in ((("Novo", self._profile_new), ("Duplicar", self._profile_copy), ("Renomear", self._profile_rename),
+                       ("Excluir", self._profile_delete)),
+                      (("Importar perfil…", self._import), ("Exportar perfil…", self._export),
+                       ("Restaurar padrão do software", self._restore))):
+            btns = []
+            for text, fn in group:
+                b = button(text, "quiet")
+                b.clicked.connect(fn)
+                btns.append(b)
+            bl.addWidget(_flow(*btns))
         bl.addWidget(label("Quando o envio ao mouse existir, o perfil ativo é o que vai para a memória dele. Hoje nenhum perfil é "
                            "enviado.", "small", wrap=True))
         return box
@@ -863,17 +858,14 @@ class RapooPanel(QWidget):
             line.addWidget(value)
             bl.addLayout(line)
             self.device_rows[key] = value
-        flow = QWidget()
-        flow.setObjectName("clear")
-        fl = FlowLayout(8)
-        flow.setLayout(fl)
+        btns = []
         for key, text in (("pair", "Parear receptor"), ("wake", "Acordar o mouse"), ("factory", "Restaurar de fábrica")):
             b = button(text, "quiet")
             b.setEnabled(False)
             b.setToolTip(NOT_READ)
-            fl.addWidget(b)
+            btns.append(b)
             self.device_rows[key] = b
-        bl.addWidget(flow)
+        bl.addWidget(_flow(*btns))
         bl.addWidget(label(NOT_READ + " Pareamento e restauração de fábrica ficam de fora de propósito: mexem no firmware/memória "
                            "do mouse.", "small", wrap=True))
         return box
