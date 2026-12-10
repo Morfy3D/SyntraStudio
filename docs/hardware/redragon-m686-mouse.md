@@ -24,10 +24,18 @@
 - Função de envio `0x440ef0` ("SendCommand"): monta um **Feature Report de 17 bytes**: byte 0 = ID `0x08`; bytes 1–15 = 15
   bytes do comando; byte 16 = **checksum = (0x55 − soma(bytes 0..15)) & 0xFF** (a soma inclui o ID 0x08; função `0x440060`).
   Envia por `SetFeature` da Lowerdev (`HidD_SetFeature`) com até 3 tentativas e pausa de 100 ms.
-- Resposta: `0x43f800(cmd, saída)` **não chama GetFeature**: espera até 50×20 ms uma fila (`std::list` global em `0x5df814`/`0x5df818`,
-  com trava em `0x5df81c`), copia 16 bytes do primeiro nó e confere se o primeiro byte é o `cmd`. Quem **preenche a fila** (outra thread
-  do `OemDrv.exe`, provavelmente lendo `GetInputReport`/`ReadFile`) e **qual coleção HID** ela lê **ainda não foram identificados**.
-  Sem isso não dá para escrever uma sondagem de leitura.
+- **Transporte (confirmado no disassembly)**: o `OemDrv.exe` chama `OpenHidDevice` da Lowerdev duas vezes, com o trecho `vid_XXXX&pid_XXXX`
+  (VID/PID do `Cfg.ini`) para casar o caminho do dispositivo:
+  - envio: coleção de **página de uso `0xFF02`, uso 2**, acesso de leitura e escrita, aberta com `FILE_FLAG_OVERLAPPED`; os comandos
+    saem por `HidD_SetFeature` com o ID `0x08` (17 bytes);
+  - resposta: coleção de **página de uso `0xFF01`**, aberta só para leitura; uma thread faz `ReadFile` de **17 bytes** (buffer com ID `0x09`)
+    em laço e empurra os 16 bytes de dados numa fila. `0x43f800(cmd, saída)` espera até 50×20 ms um item da fila cujo primeiro byte seja
+    o `cmd` (não usa `GetFeature`).
+  - evento espontâneo: dado[0] = `0x0A` (o software repassa à janela como mensagem `0x7EB`; dado[5]/[6]/[7] trazem bits e valores de
+    botão/DPI/estado; significado **não** confirmado).
+- Leitura de memória: resposta com `dado[0]=0x08`, `dado[1]=status` (0 = ok), `dado[2..4]` = eco de endereço alto/baixo e tamanho,
+  `dado[5..]` = os bytes lidos (derivado de onde o software copia os dados; não testado no mouse).
+- Versão do firmware (`GetVersionNumber`): o nibble alto escolhe o sensor (0 → PMW3325, 1 → 3335, 2 → 3330).
 - Comandos vistos (primeiro byte do comando):
   - `0x02` "SendCMD(nCmdID, bData)" / log "TellDrvStatus": byte 4 = 1, byte 5 = valor (o software avisa 0/1 ao mouse; chamadas
     com 1 e 0). Também existe `SendCMD` com cmd `0x09`, valor 0 (uma chamada; sentido não identificado).
@@ -47,8 +55,10 @@
 ### Não decifrado
 - O mapa de memória da configuração (qual endereço é luz/DPI/polling/botões) e o formato dos dados dentro dele.
 - Se `TellDrvStatus` (cmd 2) precisa ser enviado antes da leitura, e como o mouse sem fio (tri-mode) responde estando desligado.
-- Por isso o Syntra **não envia nada** ao mouse. Um primeiro passo seguro seria só **leitura** (cmd `0x08`) da memória, mas isso
-  manda bytes ao aparelho e precisa da concordância do usuário.
+- O Syntra tem `mouse_proto.py` (só comandos de leitura, sem construtor de escrita), `mouse_hid.py` e, na página do mouse, o painel
+  "Diagnóstico do mouse": **Listar interfaces HID** (não envia nada) e **Ler memória do mouse** (só comando `0x08`, com confirmação,
+  nunca automático). Nada disso foi testado no mouse real. A gravação (cmd `0x07`) **não existe** no Syntra até o mapa de memória ser
+  confirmado pela leitura e o usuário concordar.
 
 ## M720 (software "M720-RGB", outro mouse)
 

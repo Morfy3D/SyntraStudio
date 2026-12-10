@@ -1385,3 +1385,42 @@ def test_mouse_panel_dpi_keeps_one_stage_and_macros_link_to_buttons(qapp, window
     panel.macro_list.setCurrentRow(1)
     panel._macro_delete()                                       # apagar o macro solta o botão
     assert panel.prof.buttons[3].action == mm.DEFAULT_BUTTONS[3] and len(panel.prof.macros) == 1
+
+
+def test_mouse_diagnostic_is_read_only_and_asks_before_reading(qapp, window, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+    from syntra_studio import inventory, mouse_hid
+    from tests.test_inventory import RAW
+
+    win = window
+    found = inventory.parse(RAW).peripherals
+    win._periph_done(found)
+    win.go(f"periph:{next(p for p in found if p.kind == 'mouse').key}")
+    panel = win.periph_page.panel
+    calls = {"read": 0}
+    cols = [mouse_hid.Collection("x#vid_25a7&pid_fa34", 0x25A7, 0xFA34, 0xFF02, 2, 0, 0, 17),
+            mouse_hid.Collection("y#vid_25a7&pid_fa34", 0x25A7, 0xFA34, 0xFF01, 0, 17, 0, 0)]
+    monkeypatch.setattr(mouse_hid, "list_collections", lambda vids=mouse_hid.MOUSE_VIDS: cols)
+
+    def fake_read(**_k):
+        calls["read"] += 1
+        return mouse_hid.Dump(blocks={0: bytes(range(10))}), "ok"
+    monkeypatch.setattr(mouse_hid, "read_memory", fake_read)
+
+    def wait():
+        for _ in range(200):
+            qapp.processEvents()
+            if not panel._diag_busy:
+                return
+            import time; time.sleep(0.01)
+    panel.diag_list.click()
+    wait()
+    assert "FF02" in panel.diag_out.toPlainText().upper() and "Envio: achada" in panel.diag_out.toPlainText()
+    assert calls["read"] == 0                                   # listar não lê nem envia nada
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.No)
+    panel.diag_read.click()
+    assert calls["read"] == 0                                   # sem confirmação, nada é enviado
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.Yes)
+    panel.diag_read.click()
+    wait()
+    assert calls["read"] == 1 and "00 01 02 03" in panel.diag_out.toPlainText()

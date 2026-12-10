@@ -7,18 +7,24 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import QTimer, Qt
-from PySide6.QtGui import QColor
-from PySide6.QtWidgets import (QColorDialog, QComboBox, QFileDialog, QGridLayout, QHBoxLayout, QInputDialog, QListWidget,
-                               QSlider, QSpinBox, QVBoxLayout, QWidget)
+import threading
 
-from .. import mouse_model as mm
+from PySide6.QtCore import QObject, QTimer, Qt, Signal
+from PySide6.QtGui import QColor, QGuiApplication
+from PySide6.QtWidgets import (QColorDialog, QComboBox, QFileDialog, QGridLayout, QHBoxLayout, QInputDialog, QListWidget,
+                               QMessageBox, QPlainTextEdit, QSlider, QSpinBox, QVBoxLayout, QWidget)
+
+from .. import mouse_hid, mouse_model as mm
 from .effect_tiles import SWATCHES, EffectTiles, HueStrip, Swatch
 from .pages import section
 from .widgets import ChipGroup, LightBar, ToggleSwitch, button, label
 
 NOTE = ("<b>Rascunho:</b> o Syntra Studio ainda não envia nada ao mouse (o protocolo do M686 está em estudo). "
         "O que você escolher aqui fica guardado e será gravado no mouse quando o envio estiver confirmado.")
+
+
+class _DiagBridge(QObject):
+    done = Signal(str)
 
 
 def _slider(lo: int, hi: int, val: int, step: int = 1) -> QSlider:
@@ -38,6 +44,9 @@ class MousePanel(QWidget):
         self.win, self.dev_id = win, dev_id
         self.draft = mm.MouseDraft.from_dict(win.prefs.devices.get(dev_id, {}).get("mouse"))
         self._busy = True
+        self._diag = _DiagBridge()
+        self._diag.done.connect(self._diag_done)
+        self._diag_busy = False
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
         self._timer.setInterval(400)
@@ -46,7 +55,7 @@ class MousePanel(QWidget):
         col.setContentsMargins(0, 0, 0, 0)
         col.setSpacing(16)
         for build in (self._build_profile, self._build_light, self._build_dpi, self._build_buttons, self._build_polling,
-                      self._build_macros):
+                      self._build_macros, self._build_diag):
             col.addWidget(build())
         self._busy = False
         self._load()
@@ -510,3 +519,80 @@ class MousePanel(QWidget):
         if (m := self._cur_macro()) and not self._busy:
             m.auto_delay = on
             self._changed()
+
+    # -- diagnóstico (somente leitura) -------------------------------------------------------------------------
+    def _build_diag(self) -> QWidget:
+        box, bl = section("Diagnóstico do mouse", "Só leitura: serve para conferir o que o Windows e o mouse mostram. "
+                          "Nada é gravado no mouse.", icon="pulse")
+        row = QHBoxLayout()
+        self.diag_list = button("Listar interfaces HID", "quiet", tip="Só lê o que o Windows enumera; não envia nada.")
+        self.diag_read = button("Ler memória do mouse", "quiet",
+                                tip="Envia ao mouse só comandos de LEITURA (como o software do fabricante faz ao abrir).")
+        self.diag_copy = button("Copiar resultado", "quiet")
+        self.diag_list.clicked.connect(self._diag_list)
+        self.diag_read.clicked.connect(self._diag_read)
+        self.diag_copy.clicked.connect(lambda: QGuiApplication.clipboard().setText(self.diag_out.toPlainText()))
+        for b in (self.diag_list, self.diag_read, self.diag_copy):
+            row.addWidget(b)
+        row.addStretch(1)
+        bl.addLayout(row)
+        self.diag_out = QPlainTextEdit()
+        self.diag_out.setReadOnly(True)
+        self.diag_out.setMinimumHeight(140)
+        self.diag_out.setPlaceholderText("O resultado aparece aqui. Cole no chat para eu conferir.")
+        bl.addWidget(self.diag_out)
+        return box
+
+    def _diag_start(self, text: str, work) -> None:
+        if self._diag_busy:
+            return
+        self._diag_busy = True
+        self.diag_list.setEnabled(False)
+        self.diag_read.setEnabled(False)
+        self.diag_out.setPlainText(text)
+
+        def run() -> None:
+            try:
+                result = work()
+            except Exception as e:  # noqa: BLE001 - qualquer falha vira texto na tela, nunca derruba o app
+                result = f"Falhou: {e}"
+            try:
+                self._diag.done.emit(result)
+            except RuntimeError:   # a janela foi destruída no meio
+                pass
+
+        threading.Thread(target=run, name="mouse-diag", daemon=True).start()
+
+    def _diag_done(self, text: str) -> None:
+        self._diag_busy = False
+        self.diag_list.setEnabled(True)
+        self.diag_read.setEnabled(True)
+        self.diag_out.setPlainText(text)
+
+    def _diag_list(self) -> None:
+        def work() -> str:
+            cols = mouse_hid.list_collections()
+            if not cols:
+                return "Nenhuma interface HID do mouse (VID 25A7 ou 3554) apareceu no Windows."
+            send, recv = mouse_hid.pick(cols)
+            lines = [c.line() for c in cols]
+            lines.append(f"Envio: {'achada' if send else 'não achada'}; resposta: {'achada' if recv else 'não achada'}.")
+            return "\n".join(lines)
+
+        self._diag_start("Listando…", work)
+
+    def _diag_read(self) -> None:
+        ask = QMessageBox.question(
+            self, "Ler memória do mouse",
+            "O Syntra vai enviar ao mouse só comandos de LEITURA da memória (nada é gravado) e mostrar o que ele responder.\n\n"
+            "Feche o software do fabricante antes, e deixe o mouse ligado (cabo ou receptor).\n\nContinuar?")
+        if ask != QMessageBox.Yes:
+            return
+
+        def work() -> str:
+            dump, msg = mouse_hid.read_memory()
+            if dump is None:
+                return msg
+            return "Memória do mouse (somente leitura):\n" + dump.text()
+
+        self._diag_start("Lendo…", work)
