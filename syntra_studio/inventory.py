@@ -27,13 +27,13 @@ KNOWN_USB: dict[tuple[str, str], tuple[str, str, str]] = {
     ("25A7", "FA34"): ("mouse", "Redragon Vampire Elite M686", "ID do Cfg.ini do software oficial do M686 (PID2) e da lista do usuário"),
     ("3554", "FA09"): ("mouse", "Redragon Vampire Elite M686", "ID confirmado pelo usuário (funciona no mouse dele)"),
     ("0ECB", "205C"): ("headset", "JBL Quantum 610", "ID da lista USB do usuário; o driver da JBL lista 0ECB:205C como Quantum 610"),
-    ("258A", "0049"): ("keyboard", "Redragon K619 RGB", "ID do Cfg.ini do software oficial K619-RGB v1.6.6 (VID=0x258A, PID=0x0049)"),
+    ("258A", "0049"): ("keyboard", "Redragon Horus K619 RGB", "ID do Cfg.ini do software oficial K619-RGB v1.6.6 (VID=0x258A, PID=0x0049)"),
     ("046D", "C05A"): ("mouse", "Logitech M90", "ID 046D:C05A = M90/M100 na lista pública usb.ids; mouse sem software nem luz"),
 }
 # único mouse cujo protocolo o Syntra conhece (leitura/gravação, bateria): os outros só têm os ajustes do Windows
 M686_NAME = "Redragon Vampire Elite M686"
 GENERIC_KEYBOARD = "Teclado Genérico"
-K619_NAME = "Redragon K619 RGB"
+K619_NAME = "Redragon Horus K619 RGB"
 # trechos do nome que identificam o aparelho mesmo sem ID conhecido: (trecho, tipo, nome mostrado)
 NAME_RULES: tuple[tuple[str, str, str], ...] = (
     ("m686", "mouse", "Redragon Vampire Elite M686"),

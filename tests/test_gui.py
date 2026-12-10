@@ -974,7 +974,7 @@ def test_device_photo_library_links():
     assert got("JBL Quantum 610") == got("Fone", r"HID: \\?\hid#vid_0ecb&pid_205c#x") == "jbl-quantum-610.png"
     assert got("USB Optical Mouse", "vid_046d&pid_c05a") == got("Mouse", "vid_046d&pid_c077") == "logitech-m90.png"
     assert got("Redragon Vampire Elite M686") == "redragon-vampire-elite-m686.png"
-    assert got("Redragon K619 RGB") == got("Teclado", "vid_258a&pid_0049") == "redragon-k619.png"
+    assert got("Redragon Horus K619 RGB") == got("Teclado", "vid_258a&pid_0049") == "redragon-k619.png"
     assert got("Teclado Genérico") == "teclado-generico.png"
 
 
@@ -1812,7 +1812,7 @@ def test_k619_page_has_windows_keyboard_tools_and_says_the_light_is_not_controll
                    {"FriendlyName": "Dispositivo de Entrada USB", "InstanceId": "USB\\VID_258A&PID_0049\\5", "Class": "HIDClass"}]}
     found = inventory.parse(raw).peripherals
     window._periph_done(found)
-    assert [p.name for p in window.peripherals] == ["Redragon K619 RGB"]
+    assert [p.name for p in window.peripherals] == ["Redragon Horus K619 RGB"]
     window.go(f"periph:{found[0].key}")
     page = window.periph_page
     assert page.findChildren(StickyLocksBox) and page.findChildren(MacrosBox) and page.findChildren(AutoClickBox)
