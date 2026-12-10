@@ -131,3 +131,32 @@ def test_headset_disappears_when_its_audio_endpoints_are_not_active():
     # sem informação de estado (leitura antiga) o fone continua aparecendo
     raw = _dongle(None)
     assert [p.name for p in inventory.parse(raw).peripherals] == ["JBL Quantum 610"]
+
+
+def test_keyboard_with_a_mouse_interface_is_not_a_second_mouse():
+    """Teclado USB que expõe uma interface de mouse (macros/mídia) não vira card de mouse; o mouse de verdade sim."""
+    raw = {"pnp": [
+        {"FriendlyName": "Dispositivo de Entrada USB", "InstanceId": "USB\\VID_046D&PID_C05A\\5", "Class": "HIDClass", "Desc": "USB Optical Mouse"},
+        {"FriendlyName": "Mouse compatível com HID", "InstanceId": "HID\\VID_046D&PID_C05A\\6", "Class": "Mouse"},
+        {"FriendlyName": "HID-compliant consumer control device", "InstanceId": "HID\\VID_1A2C&PID_0E24&MI_01\\7", "Class": "Mouse"},
+        {"FriendlyName": "Teclado HID", "InstanceId": "HID\\VID_1A2C&PID_0E24&MI_00\\8", "Class": "Keyboard"}]}
+    mice = inventory.parse(raw).peripherals
+    assert [(p.name, p.ids) for p in mice] == [("Logitech M90", "046D:C05A")]
+    assert not mice[0].controllable
+
+
+def test_unknown_mouse_takes_the_name_windows_shows():
+    raw = {"pnp": [
+        {"FriendlyName": "Dispositivo de Entrada USB", "InstanceId": "USB\\VID_046D&PID_C077\\5", "Class": "HIDClass", "Desc": "USB Optical Mouse"},
+        {"FriendlyName": "Mouse compatível com HID", "InstanceId": "HID\\VID_046D&PID_C077\\6", "Class": "Mouse"}]}
+    [m] = inventory.parse(raw).peripherals
+    assert (m.name, m.ids, m.known) == ("USB Optical Mouse", "046D:C077", False)
+    # sem o nome do USB, usa o do item de mouse (não o "Dispositivo de Entrada USB")
+    raw["pnp"][0].pop("Desc")
+    assert inventory.parse(raw).peripherals[0].name == "Mouse compatível com HID"
+
+
+def test_only_the_m686_is_controllable():
+    mice = [p for p in inventory.parse(RAW).peripherals if p.kind == "mouse"]
+    assert {p.ids: p.controllable for p in mice}["25A7:FA35"] is True
+    assert not any(p.controllable for p in mice if p.ids != "25A7:FA35")

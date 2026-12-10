@@ -80,5 +80,10 @@
     "usb:0ECB:205C",
     "contem:Quantum 610",
     "contem:Quantum610"
+  ],
+  "logitech-m90.png": [
+    "usb:046D:C05A",
+    "usb:046D:C077",
+    "contem:Logitech M90"
   ]
 }

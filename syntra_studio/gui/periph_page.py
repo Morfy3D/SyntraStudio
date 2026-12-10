@@ -62,9 +62,14 @@ class PeriphPage(QWidget):
 
         if periph.kind == "mouse" and winmouse.supported():
             lay.addWidget(self._windows_section())
-        if periph.kind == "mouse":
+        if periph.controllable:
             self.panel = MousePanel(win, self.dev_id)
             lay.addWidget(self.panel)
+        elif periph.kind == "mouse":
+            plain, pl = section("Recursos do aparelho", "O que o Syntra controla neste mouse.")
+            pl.addWidget(label("O Syntra só controla DPI, bateria e luz do <b>Redragon Vampire Elite M686</b>. Neste mouse valem "
+                               "os ajustes do Windows acima; nada é enviado ao aparelho.", "small", wrap=True))
+            lay.addWidget(plain)
         else:
             light, ll = section("Recursos do aparelho", "O que o software do fabricante faz e o Syntra Studio ainda não.")
             todo = PLANNED.get(periph.kind, "")

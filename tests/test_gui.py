@@ -972,6 +972,7 @@ def test_device_photo_library_links():
     assert got("Corsair Dominator Platinum RGB") == "corsair-dominator.png"
     assert got("Corsair Vengeance RGB PRO") == ""
     assert got("JBL Quantum 610") == got("Fone", r"HID: \\?\hid#vid_0ecb&pid_205c#x") == "jbl-quantum-610.png"
+    assert got("USB Optical Mouse", "vid_046d&pid_c05a") == got("Mouse", "vid_046d&pid_c077") == "logitech-m90.png"
     assert got("Redragon Vampire Elite M686") == "redragon-vampire-elite-m686.png"
 
 
@@ -1559,3 +1560,29 @@ def test_mouse_dpi_read_adopts_the_mouse_then_writes_checks_and_restores(qapp, w
     panel.write_btn.click()
     wait()
     assert panel.state_pill.property("tone") == "error" and "recusou" in panel.state_pill.text()
+
+
+def test_plain_mouse_page_has_only_windows_settings(qapp, window, monkeypatch):
+    """Mouse sem protocolo conhecido (ex.: Logitech M90) não ganha as abas do M686 nem botões de gravar."""
+    from syntra_studio import inventory, winmouse
+    from syntra_studio.gui.mouse_panel import MousePanel
+    class Fake:
+        def read(self):
+            return winmouse.MouseSettings()
+
+        set_speed = set_precision = set_scroll = set_double_click = lambda self, v: True
+        reset = lambda self: True  # noqa: E731
+
+    monkeypatch.setattr(winmouse, "supported", lambda: True)
+    monkeypatch.setattr(winmouse, "WinMouse", lambda: Fake())
+    raw = {"pnp": [{"FriendlyName": "Dispositivo de Entrada USB", "InstanceId": "USB\\VID_046D&PID_C05A\\5",
+                    "Class": "HIDClass", "Desc": "USB Optical Mouse"},
+                   {"FriendlyName": "Mouse compatível com HID", "InstanceId": "HID\\VID_046D&PID_C05A\\6", "Class": "Mouse"}]}
+    found = inventory.parse(raw).peripherals
+    window._periph_done(found)
+    assert len(found) == 1
+    window.go(f"periph:{found[0].key}")
+    page = window.periph_page
+    assert page.findChildren(MousePanel) == [] and not hasattr(page, "panel")
+    assert hasattr(page, "wm")                      # os ajustes do Windows continuam
+    page.flush()

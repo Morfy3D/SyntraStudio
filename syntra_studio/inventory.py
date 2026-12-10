@@ -25,7 +25,10 @@ KNOWN_USB: dict[tuple[str, str], tuple[str, str, str]] = {
     ("25A7", "FA34"): ("mouse", "Redragon Vampire Elite M686", "ID do Cfg.ini do software oficial do M686 (PID2) e da lista do usuário"),
     ("3554", "FA09"): ("mouse", "Redragon Vampire Elite M686", "ID confirmado pelo usuário (funciona no mouse dele)"),
     ("0ECB", "205C"): ("headset", "JBL Quantum 610", "ID da lista USB do usuário; o driver da JBL lista 0ECB:205C como Quantum 610"),
+    ("046D", "C05A"): ("mouse", "Logitech M90", "ID 046D:C05A = M90/M100 na lista pública usb.ids; mouse sem software nem luz"),
 }
+# único mouse cujo protocolo o Syntra conhece (leitura/gravação, bateria): os outros só têm os ajustes do Windows
+M686_NAME = "Redragon Vampire Elite M686"
 # trechos do nome que identificam o aparelho mesmo sem ID conhecido: (trecho, tipo, nome mostrado)
 NAME_RULES: tuple[tuple[str, str, str], ...] = (
     ("m686", "mouse", "Redragon Vampire Elite M686"),
@@ -43,7 +46,14 @@ $disks = @(Get-PhysicalDisk | Select-Object FriendlyName, MediaType, BusType, Si
 $ram = @(Get-CimInstance Win32_PhysicalMemory | Select-Object Manufacturer, PartNumber, Capacity, Speed, ConfiguredClockSpeed, DeviceLocator, SerialNumber)
 $pnp = @(Get-PnpDevice -PresentOnly | Where-Object {
     $_.InstanceId -match 'VID_[0-9A-F]{4}&PID_[0-9A-F]{4}' -or $_.FriendlyName -match 'M686|Quantum'
-} | Select-Object FriendlyName, InstanceId, Class)
+} | ForEach-Object {
+    # nome que o próprio aparelho informa pelo USB ("USB Optical Mouse"): é o que o Windows mostra em Configurações
+    $d = $null
+    if ($_.InstanceId -like 'USB\VID*') {
+        $d = (Get-PnpDeviceProperty -InstanceId $_.InstanceId -KeyName 'DEVPKEY_Device_BusReportedDeviceDesc').Data
+    }
+    [pscustomobject]@{ FriendlyName = $_.FriendlyName; InstanceId = $_.InstanceId; Class = $_.Class; Desc = $d }
+})
 # estado de cada entrada de áudio (1 ativa, 2 desativada, 4 ausente, 8 desconectada): fone sem fio desligado não fica ativo
 $ep = @(Get-PnpDevice -Class AudioEndpoint | ForEach-Object {
     $g = ''
@@ -87,6 +97,11 @@ class Peripheral:
     ids: str  # "04D9:FC5D" ou ""
     note: str = ""
     known: bool = False  # nome vindo da tabela (não do nome genérico do Windows): a chave não depende do ID
+
+    @property
+    def controllable(self) -> bool:
+        """Só o M686 tem protocolo no Syntra (DPI, bateria, luz em estudo); mouse comum só tem os ajustes do Windows."""
+        return self.kind == "mouse" and self.name == M686_NAME
 
     @property
     def key(self) -> str:
@@ -212,7 +227,8 @@ def parse_peripherals(rows) -> list[Peripheral]:
     for key, group in by_id.items():
         ids = f"{key[0]}:{key[1]}"
         names = [_text(e.get("FriendlyName")) for e in group if _text(e.get("FriendlyName"))]
-        is_mouse = any(_text(e.get("Class")).lower() == "mouse" for e in group)
+        classes = {_text(e.get("Class")).lower() for e in group}
+        is_mouse = "mouse" in classes
         if key in KNOWN_USB:
             kind, name, note = KNOWN_USB[key]
             found.append(Peripheral(kind, name, ids, note, known=True))
@@ -220,8 +236,14 @@ def parse_peripherals(rows) -> list[Peripheral]:
         rule = next(((k, shown, n) for n in names for frag, k, shown in NAME_RULES if _has(n, frag)), None)
         if rule:
             found.append(Peripheral(rule[0], rule[1], ids, f"pelo nome no Windows: {rule[2]}", known=True))
+        elif is_mouse and "keyboard" in classes:
+            continue  # teclado que expõe uma interface de mouse (macros/mídia): é o teclado, não um segundo mouse
         elif is_mouse:
-            found.append(Peripheral("mouse", names[0] if names else "Mouse", ids, "ID ainda sem nome conhecido"))
+            descs = [_text(e.get("Desc")) for e in group if _text(e.get("Desc"))]
+            mouse_names = [_text(e.get("FriendlyName")) for e in group
+                           if _text(e.get("Class")).lower() == "mouse" and _text(e.get("FriendlyName"))]
+            name = (descs or mouse_names or names or ["Mouse"])[0]
+            found.append(Peripheral("mouse", name, ids, "ID ainda sem nome conhecido"))
     # entradas sem VID:PID (Bluetooth, áudio) reconhecidas só pelo nome; áudio só vale se ainda estiver ativo
     for e in others + [x for x in endpoints if x.get("State") in (None, 1)]:
         name = _text(e.get("FriendlyName"))
