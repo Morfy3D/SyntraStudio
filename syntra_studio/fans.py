@@ -222,11 +222,12 @@ def find_library() -> Path | None:
 
 
 def _enable_sensor_groups(computer) -> None:
-    """Habilita também o grupo DIMM, que fornece temperaturas lidas via SPD."""
+    """Habilita também o grupo DIMM (temperaturas via SPD) e o de armazenamento (temperatura de SSD/NVMe/HD)."""
     computer.IsMotherboardEnabled = True
     computer.IsGpuEnabled = True
     computer.IsCpuEnabled = True
     computer.IsMemoryEnabled = True
+    computer.IsStorageEnabled = True
 
 
 class LhmBackend:

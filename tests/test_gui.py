@@ -1262,3 +1262,24 @@ def test_settings_hardware_card_lists_sticks_by_kit_and_peripherals(qapp, window
     assert page.hw_copy.isVisibleTo(page) and "Kit B · DIMM_B2" in page._hw_text
     page._hw_done(RuntimeError("falhou"))
     assert "falhou" in page.hw_list.text()
+
+
+def test_mouse_and_headset_cards_appear_in_strip_and_home(qapp, window, monkeypatch):
+    from syntra_studio import inventory
+    from tests.test_inventory import RAW
+
+    win = window
+    found = inventory.parse(RAW).peripherals
+    win._periph_done(found)
+    keys = {f"periph:{p.key}" for p in found}
+    assert keys <= set(win.nav_items) and any("headset" in k for k in keys) and any("mouse" in k for k in keys)
+    assert {k for k, *_ in win.home_page._entries() if k.startswith("periph:")} == keys
+    mouse = next(p for p in found if p.ids == "04D9:FC5D")
+    win.go(f"periph:{mouse.key}")
+    assert win.current == f"periph:{mouse.key}" and win.strip.isVisibleTo(win)
+    assert "ainda não controla a luz" in " ".join(w.text() for w in win.periph_page.findChildren(type(win.dev_empty)))
+    # o aparelho sumiu da lista do Windows: a tela volta para Todos
+    win._periph_done([])
+    assert win.current == "all" and not any(k.startswith("periph:") for k in win.nav_items)
+    # peripheral não entra em Todos nem no motor
+    assert all(not getattr(d, "kind", "").startswith("periph") for d in win.devices)

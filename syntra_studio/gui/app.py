@@ -20,7 +20,7 @@ import threading
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, Qt, QTimer, QUrl
+from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRectF, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import (QBrush, QColor, QDesktopServices, QFont, QIcon, QKeySequence, QLinearGradient,
                            QPainter, QPen, QPixmap, QShortcut)
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
@@ -48,6 +48,7 @@ from .isengard_page import IsengardPage
 from .round5_page import Round5Page
 from .games_page import GamesPage
 from .pages import AllPage, DevicePage, NameDialog, ProfilesPage, SettingsPage
+from .periph_page import KIND_ICON, PeriphPage
 from .store import ProfileStore, UiPrefs
 from .ucal_sync import UcalSync
 from .update_ui import UpdateController
@@ -200,7 +201,13 @@ class WheelStrip(QScrollArea):
 
 # telas que pertencem a "Dispositivos" (aparelhos + iluminação num lugar só)
 def device_family(key: str) -> bool:
-    return key in ("all", "canvas", "isengard", "round5") or key.startswith(("dev:", "pad:"))
+    return key in ("all", "canvas", "isengard", "round5") or key.startswith(("dev:", "pad:", "periph:"))
+
+
+class _PeriphBridge(QObject):
+    """Leva o resultado da leitura do inventário (thread) de volta para a interface."""
+
+    done = Signal(object)
 
 
 class ConflictBar(QFrame):
@@ -404,6 +411,12 @@ class MainWindow(QMainWindow):
         self._pad_version = -1
         self._pad_lights: frozenset[str] = frozenset()
         self.pad_page = None
+        self.periph_page = None
+        self.peripherals: list = []  # mouse e fone que o Windows lista (``inventory``)
+        self._periph_busy = False
+        self._periph_at = 0.0
+        self._periph_bridge = _PeriphBridge(self)
+        self._periph_bridge.done.connect(self._periph_done)
         self.games = GameService(manager.config.games)
         manager.engine.game = self.games
         self.games.start()
@@ -462,6 +475,7 @@ class MainWindow(QMainWindow):
         # o Windows manda WM_DEVICECHANGE em rajadas: espera assentar antes de conferir o teclado
         self._hotplug_timer = QTimer(self, singleShot=True, interval=1500)
         self._hotplug_timer.timeout.connect(self.ucal_sync.recheck)
+        self._hotplug_timer.timeout.connect(self.refresh_peripherals)
         QShortcut(QKeySequence("F5"), self, activated=lambda: self.scan(rescan=True))
         self._setup_tray()
         self.go("home")
@@ -573,7 +587,7 @@ class MainWindow(QMainWindow):
     def _nav(self, key: str, text: str, icon: str) -> DeviceTile:
         it = DeviceTile(key, text, icon)
         kind, _, dev_id = key.partition(":")
-        if kind in ("dev", "pad"):
+        if kind in ("dev", "pad", "periph"):
             it.photo = lambda: self.photos.image(dev_id)
         elif key in ("round5", "isengard"):
             it.photo = lambda: self.photos.image(key)
@@ -609,6 +623,57 @@ class MainWindow(QMainWindow):
         self.dev_empty.setText("Procurando…" if self.scanning else "Nenhum dispositivo encontrado.")
         self.dev_empty.setVisible(not self.devices and not detected and not self.gamepads.pads())
         self._rebuild_pad_nav()
+        self._rebuild_periph_nav()
+        self._mark_nav()
+
+    def _rebuild_periph_nav(self) -> None:
+        for key in [k for k in self.nav_items if k.startswith("periph:")]:
+            it = self.nav_items.pop(key)
+            self.tile_group.removeButton(it)
+            it.hide()
+            it.deleteLater()
+        for p in self.peripherals:
+            self.photos.register(p.key, p.name, p.location)
+            it = self._nav(f"periph:{p.key}", self.prefs.device_name(p.key, p.name), KIND_ICON.get(p.kind, "generic"))
+            it.set_theme(self.palette)
+            it.setToolTip(f"{p.name}" + (f" [{p.ids}]" if p.ids else ""))
+            self.dev_list.insertWidget(self.dev_list.indexOf(self.isengard_item), it)
+        self.dev_empty.setVisible(not self.devices and not self.peripherals and not self.gamepads.pads()
+                                  and not self.isengard.status().detected)
+
+    def refresh_peripherals(self, force: bool = False) -> None:  # noqa: FBT001, FBT002
+        """Lê em segundo plano o que o Windows diz do mouse e do fone (PowerShell: leva alguns segundos)."""
+        now = time.monotonic()
+        if self._periph_busy or (not force and now - self._periph_at < 5.0):
+            return
+        self._periph_busy = True
+        self._periph_at = now
+
+        def job() -> None:
+            from .. import inventory
+
+            try:
+                result = inventory.query().peripherals
+            except Exception as exc:  # sem PowerShell, bloqueado, tempo esgotado…
+                log.info("inventário de mouse/fone falhou: %s", exc)
+                result = None
+            try:
+                self._periph_bridge.done.emit(result)
+            except RuntimeError:
+                pass  # a janela já foi destruída
+
+        threading.Thread(target=job, name="inventario", daemon=True).start()
+
+    def _periph_done(self, result) -> None:
+        self._periph_busy = False
+        if result is None or [p.key for p in result] == [p.key for p in self.peripherals]:
+            return
+        self.peripherals = list(result)
+        log.info("mouse/fone: %s", [f"{p.name} [{p.ids}]" for p in self.peripherals] or "nenhum")
+        self._rebuild_periph_nav()
+        self.home_page.rebuild()
+        if self.current.startswith("periph:") and not any(f"periph:{p.key}" == self.current for p in self.peripherals):
+            self.go("all")
         self._mark_nav()
 
     def _rebuild_pad_nav(self) -> None:
@@ -697,11 +762,24 @@ class MainWindow(QMainWindow):
                 self.theme_widget(self.pad_page)
                 self.stack.addWidget(self.pad_page)
                 self.stack.setCurrentWidget(self.pad_page)
+        if key.startswith("periph:"):
+            periph = next((p for p in self.peripherals if p.key == key[7:]), None)
+            if periph is None:
+                key = "all"
+            else:
+                if self.periph_page is not None:
+                    self.stack.removeWidget(self.periph_page)
+                    self.periph_page.hide()
+                    self.periph_page.deleteLater()
+                self.periph_page = PeriphPage(self, periph)
+                self.theme_widget(self.periph_page)
+                self.stack.addWidget(self.periph_page)
+                self.stack.setCurrentWidget(self.periph_page)
         if key == "isengard" and not self.isengard.status().detected:
             key = "all"
         if key == "round5" and not self.round5.status().detected:
             key = "all"
-        if not key.startswith(("dev:", "pad:")):
+        if not key.startswith(("dev:", "pad:", "periph:")):
             self.stack.setCurrentWidget({"home": self.home_page, "all": self.all_page, "canvas": self.canvas_page, "games": self.games_page,
                                          "fans": self.fans_page, "isengard": self.isengard_page,
                                          "round5": self.round5_page, "overlay": self.overlay_page,
@@ -1010,6 +1088,7 @@ class MainWindow(QMainWindow):
         self.profiles_page.rebuild()
         self.home_page.rebuild()
         self.ucal_sync.on_scan(self.devices)  # lê a memória do teclado (só leitura) antes de a página abrir
+        self.refresh_peripherals()
         if self.current.startswith("dev:"):
             self.go(self.current)  # recria com o objeto novo (ou volta para Todos se sumiu)
         self._update_status()

@@ -72,6 +72,16 @@ class Peripheral:
     ids: str  # "04D9:FC5D" ou ""
     note: str = ""
 
+    @property
+    def key(self) -> str:
+        """Identificador estável para a lateral/Início (ID USB quando há, senão o nome)."""
+        return f"{self.kind}-{self.ids.replace(':', '-') or re.sub(r'[^a-z0-9]+', '-', self.name.lower()).strip('-')}"
+
+    @property
+    def location(self) -> str:
+        """No formato que a biblioteca de fotos entende para os vínculos ``usb:VVVV:PPPP``."""
+        return f"vid_{self.ids[:4].lower()}&pid_{self.ids[5:].lower()}" if self.ids else ""
+
 
 @dataclass
 class Inventory:

@@ -5,6 +5,14 @@ import pytest
 
 
 @pytest.fixture(autouse=True)
+def _no_powershell_inventory(monkeypatch):
+    """A janela lê mouse/fone pelo PowerShell em segundo plano: nos testes não chama o Windows de verdade."""
+    from syntra_studio import inventory
+
+    monkeypatch.setattr(inventory, "query", lambda: inventory.Inventory())
+
+
+@pytest.fixture(autouse=True)
 def _discard_windows():
     """Destrói as janelas principais ao fim de cada teste.
 

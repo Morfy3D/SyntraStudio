@@ -517,6 +517,8 @@ class HomePage(QWidget):
                if getattr(d, "kind", "") != "dualsense"]
         out += [(f"pad:{p.id}", win.prefs.device_name(p.id, p.name), "game", p.id)
                 for p in win.gamepads.pads()]
+        out += [(f"periph:{p.key}", win.prefs.device_name(p.key, p.name), "headset" if p.kind == "headset" else "mouse", p.key)
+                for p in win.peripherals]
         if win.isengard.status().detected:
             out.append(("isengard", "SuperFrame Isengard", "pump", "isengard"))
         if win.round5.status().detected:

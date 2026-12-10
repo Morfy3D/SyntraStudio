@@ -30,12 +30,13 @@ def test_visible_fans_distinguishes_unknown_rpm_from_stopped():
     ]
 
 
-def test_lhm_sensor_groups_include_dimm_memory():
+def test_lhm_sensor_groups_include_dimm_memory_and_storage():
     class FakeComputer:
         IsMotherboardEnabled = False
         IsGpuEnabled = False
         IsCpuEnabled = False
         IsMemoryEnabled = False
+        IsStorageEnabled = False
 
     computer = FakeComputer()
     _enable_sensor_groups(computer)
@@ -44,6 +45,7 @@ def test_lhm_sensor_groups_include_dimm_memory():
     assert computer.IsGpuEnabled
     assert computer.IsCpuEnabled
     assert computer.IsMemoryEnabled
+    assert computer.IsStorageEnabled
 
 
 def test_curve_interpolation():
