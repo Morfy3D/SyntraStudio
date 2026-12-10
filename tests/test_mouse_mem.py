@@ -41,3 +41,19 @@ def test_corrupted_block_is_flagged_and_missing_range_gives_no_report():
     b2 = blocks()
     b2[0x28] = None
     assert "incompleta" in mem.report(b2)
+
+
+def test_dpi_table_matches_the_real_dump_and_round_trips():
+    assert [mem.dpi_to_byte(d) for d in (1000, 4000, 8000, 16000)] == [0x0B, 0x2F, 0x5F, 0xBD]
+    assert mem.dpi_to_byte(2000) == 0x17
+    assert mem.byte_to_dpi(0x17) == 2000 and mem.byte_to_dpi(1) is None
+    assert len(mem.DPI_BYTES) == 160 and list(mem.DPI_BYTES) == sorted(set(mem.DPI_BYTES))
+    assert mem.dpi_to_byte(50) == mem.dpi_to_byte(100) and mem.dpi_to_byte(99999) == 0xBD
+    assert all(mem.byte_to_dpi(mem.dpi_to_byte(d)) == d for d in range(100, 16001, 100))
+
+
+def test_summary_reads_the_dpi_and_color_of_the_real_dump():
+    lines = mem.summary(mem.image_from_blocks(blocks()))
+    assert lines[0] == "estágio 1: DPI 1000, cor #ff0000"
+    assert lines[1] == "estágio 2: DPI 2000, cor #0000ff"
+    assert lines[4] == "estágio 5: DPI 16000, cor #ff8000"

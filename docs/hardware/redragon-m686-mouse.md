@@ -141,3 +141,25 @@ Origem: instalador de software enviado pelo usuário ("M720-RGB Gaming Mouse", I
 - 0x00/0x02/0x04: provavelmente taxa de polling e afins (`01`, `05`, `01`).
 
 A gravação continua desligada: falta confirmar qual valor corresponde a qual ajuste da tela. Depois disso, o fluxo é o do Ucal (ler, gravar bloco com checksum, reler e comparar).
+
+## Cruzamento com as telas do software oficial (10/12/2026)
+
+Telas enviadas pelo usuário (DPI 1000/2500/4000/8000/16000 com cores vermelho/azul/verde/amarelo/laranja, polling 1000 Hz, bateria 80%,
+luz "Streaming" no brilho máximo) comparadas com a leitura real e com o `OemDrv.exe`:
+
+**Corroborado** (bate com a leitura e com o código, nada gravado ainda):
+- Sensor do mouse = PMW3335: a tabela DPI→byte do `OemDrv.exe` (0x5CA670/0x5CA8F0, 100 a 16000 de 100 em 100) dá 1000→0x0B, 4000→0x2F,
+  8000→0x5F, 16000→0xBD, exatamente os bytes lidos. O byte 0x17 da leitura é 2000 DPI (a tela do software mostra 2500 no estágio 2:
+  a memória do mouse não estava com o padrão do software). Cada estágio é `[x, y, flag, 0x55−soma]` em 0x0C+4i (a rotina 0x440BB0 monta assim;
+  a flag vale 0 nos valores lidos, inclusive 8000 e 16000).
+- Cores dos estágios em 0x2C+4i = `[R, G, B, chk]`: vermelho, azul, verde, amarelo, laranja (0xFF8000) como na tela.
+- Rotina de gravação do software (`0x440620`): comando `07 00 <endHi> <endLo> <tam> <dados>` em pedaços de 10 bytes (8 quando o chamador
+  pede, para não cortar entradas de 4 bytes), confirmado pelo ACK de comando 7 com status 0 e até 3 tentativas.
+- Luz principal em 0xA0 = `[modo, R, G, B, código A, código B, chk]`. Streaming grava modo 0; o código A vem da tabela 0x5CB22B
+  (`00 2d 28 23 1e 19 13 0f 0a 05 03`: 0x13 = índice 6, a velocidade da tela) e o código B da tabela 0x5CB243 (`00 19 … ff`: 0xFF = brilho máximo).
+  Os modos 1 e 2 do software gravam modo 2 e 1 com o código A da tabela 0x5CB237; o modo 4 grava só o byte 0 (=4) e refaz o checksum com 0x51.
+  Qual efeito da tela é cada número ainda não está provado.
+- Endereço 0x02 recebe uma contagem de estágios de DPI (0x40B2D4–0x40B32F) e o endereço 0x00 um valor de 1 byte (1, 2 ou 8); o que eles
+  significam exatamente (estágios ativos? taxa de polling?) ainda é hipótese.
+
+**Bateria:** a tela mostra "Battery 80%", mas nenhum código do `OemDrv.exe` v3.1 traz o nível; a origem segue desconhecida.
