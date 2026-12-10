@@ -47,6 +47,17 @@ antes, lista branca e releitura, como foi feito no mouse M686. Não gravar palpi
   `05 81 …`) e **6** (dados, payload de `0x407` = 1031 bytes).
 - Ao contrário do mouse, **não** há checksum `0x55 − soma` de 17 bytes nesse caminho.
 
+### Mapa dos blocos (disassembly; **hipótese** sobre o significado, o formato dos pedidos está confirmado no código)
+- Coleções: página `0xFF00`, uso 1; o filtro compara o **Feature Report** (`HIDP_CAPS`): 6 bytes = comandos (ID 5), `0x408` = dados (ID 6),
+  `0x17E` = música (ID 8: `08 0A 7A 01` + 0x17A bytes).
+- Leitura de bloco: `05 <op> <bloco> 00 00 00 00` pelos comandos, 20 ms depois `GetFeature` do relatório 6; a resposta repete o `op`.
+  Blocos vistos: `0xC6` (136 bytes; op leitura `0x83`, op escrita `0x03`; o software lê, altera bytes de uma tabela de perfis e regrava),
+  `0xD8` (1024 bytes; leitura `0x84`, escrita `0x04`), `0xC8` (op `0x08`, índice até `0x3EB`), op `0x09` e op `0x05` (páginas de 1 KB).
+- A escrita monta `[ID 6][op][bloco][00 40 00 00 00]` + os bytes. **O que cada byte significa (modo de luz, cor, teclas, macros) ainda
+  não foi decifrado.**
+- O Syntra tem `syntra_studio/k619_hid.py`: só lê `0xC6` e `0xD8` (botão **Ler do teclado**, com confirmação, salvando um arquivo
+  `k619-leitura-*.txt`). Ele recusa montar qualquer op sem o bit `0x80` (só leitura).
+
 ### O que falta (e por que nada é enviado ao teclado)
 - Decifrar os comandos do ID 5 (qual código grava modo/cor/velocidade, perfis, teclas e macros) e o formato das páginas de 1031 bytes
   do ID 6. Sem isso qualquer escrita seria palpite, e escrever páginas de memória erradas pode deixar o teclado sem teclas.

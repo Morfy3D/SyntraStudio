@@ -1803,7 +1803,7 @@ def test_recording_a_combo_releases_the_global_hotkeys_and_registers_them_again(
     assert not box.combo.recording and calls[-1] == {"autoclick": (0, 0x75)}
 
 
-def test_k619_page_has_windows_keyboard_tools_and_says_the_light_is_not_controlled(qapp, window):
+def test_k619_page_has_windows_keyboard_tools_and_a_read_only_button(qapp, window):
     from syntra_studio import inventory
     from syntra_studio.gui.keyboard_boxes import AutoClickBox, MacrosBox, StickyLocksBox
     from PySide6.QtWidgets import QLabel
@@ -1817,10 +1817,38 @@ def test_k619_page_has_windows_keyboard_tools_and_says_the_light_is_not_controll
     page = window.periph_page
     assert page.findChildren(StickyLocksBox) and page.findChildren(MacrosBox) and page.findChildren(AutoClickBox)
     texts = " ".join(lb.text() for lb in page.findChildren(QLabel))
-    assert "258A:0049" in texts and "protocolo de luz" in texts
+    assert "258A:0049" in texts and "só lê" in texts and page.k619.read_btn.isEnabled()
     from pathlib import Path
 
     from syntra_studio.gui import device_photos as dp
 
     assert Path(dp.library_photo(found[0].name, found[0].location)).name == "redragon-k619.png"
     page.flush()
+
+
+def test_k619_read_button_asks_first_and_saves_the_dump(qapp, window, monkeypatch, tmp_path):
+    from PySide6.QtWidgets import QMessageBox
+
+    from syntra_studio import config, inventory, k619_hid
+    from syntra_studio.gui import k619_box
+
+    raw = {"pnp": [{"FriendlyName": "Teclado HID padrão", "InstanceId": "HID\\VID_258A&PID_0049&MI_00\\7", "Class": "Keyboard"}]}
+    found = inventory.parse(raw).peripherals
+    window._periph_done(found)
+    window.go(f"periph:{found[0].key}")
+    reader = window.periph_page.k619
+    monkeypatch.setattr(config, "config_dir", lambda: tmp_path)
+    calls = []
+    monkeypatch.setattr(k619_hid, "read_keyboard", lambda: calls.append(1) or k619_hid.Dump(note="sem teclado"))
+
+    monkeypatch.setattr(QMessageBox, "question", staticmethod(lambda *a, **k: QMessageBox.No))
+    reader.start()
+    assert calls == [] and not reader.busy                      # sem confirmação, nada acontece
+
+    monkeypatch.setattr(QMessageBox, "question", staticmethod(lambda *a, **k: QMessageBox.Yes))
+    reader.start()
+    assert _wait(qapp, lambda: not reader.busy)
+    assert calls == [1] and "sem teclado" in reader.out.toPlainText()
+    saved = list(tmp_path.glob("k619-leitura-*.txt"))
+    assert len(saved) == 1 and "sem teclado" in saved[0].read_text(encoding="utf-8")
+    assert k619_box is not None

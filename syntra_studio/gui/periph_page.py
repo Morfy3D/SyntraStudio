@@ -69,7 +69,12 @@ class PeriphPage(QWidget):
             lay.addWidget(self.keys_box)
             lay.addWidget(MacrosBox(win))
             lay.addWidget(AutoClickBox(win))
-            if periph.name != inventory.GENERIC_KEYBOARD:
+            if periph.name == inventory.K619_NAME:
+                from . import k619_box
+
+                box, self.k619 = k619_box.build(win)
+                lay.addWidget(box)
+            elif periph.name != inventory.GENERIC_KEYBOARD:
                 note, nl = section("Luz do teclado", "O software oficial deste modelo controla a luz; o Syntra Studio ainda não.")
                 nl.addWidget(label("O Syntra reconhece o modelo, mas o protocolo de luz dele ainda não foi mapeado: nada é enviado ao "
                                    "teclado. Tecla de Aderência, travas, macros e auto clique acima funcionam por software, no Windows.",
