@@ -768,6 +768,7 @@ class MainWindow(QMainWindow):
                 key = "all"
             else:
                 if self.periph_page is not None:
+                    self.periph_page.flush()
                     self.stack.removeWidget(self.periph_page)
                     self.periph_page.hide()
                     self.periph_page.deleteLater()

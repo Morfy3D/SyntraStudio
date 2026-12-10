@@ -124,6 +124,11 @@ class PeriphPage(QWidget):
     def dev_id(self) -> str:
         return self.periph.key
 
+    def flush(self) -> None:
+        panel = getattr(self, "panel", None)
+        if panel is not None:
+            panel.flush()
+
     def refresh(self, source=None) -> None:
         self.card.update()
 

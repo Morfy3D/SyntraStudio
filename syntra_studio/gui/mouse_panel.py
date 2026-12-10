@@ -78,6 +78,11 @@ class MousePanel(QWidget):
         self._timer.stop()
         self._flush()
 
+    def hideEvent(self, ev) -> None:  # noqa: N802
+        if self._timer.isActive():   # a edição não se perde ao sair da página nem ao minimizar/fechar a janela
+            self.flush()
+        super().hideEvent(ev)
+
     def _load(self) -> None:
         """Mostra o perfil atual em todos os controles."""
         self._busy = True
@@ -576,7 +581,8 @@ class MousePanel(QWidget):
                 return "Nenhuma interface HID do mouse (VID 25A7 ou 3554) apareceu no Windows."
             send, recv = mouse_hid.pick(cols)
             lines = [c.line() for c in cols]
-            lines.append(f"Envio: {'achada' if send else 'não achada'}; resposta: {'achada' if recv else 'não achada'}.")
+            lines.append("Par de envio e resposta do mouse (25A7:FA35/FA34, páginas 0xFF02 e 0xFF01, 17 bytes): "
+                         + ("achado." if send and recv else "NÃO achado; nada será enviado."))
             return "\n".join(lines)
 
         self._diag_start("Listando…", work)

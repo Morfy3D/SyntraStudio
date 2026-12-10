@@ -1415,7 +1415,7 @@ def test_mouse_diagnostic_is_read_only_and_asks_before_reading(qapp, window, mon
             import time; time.sleep(0.01)
     panel.diag_list.click()
     wait()
-    assert "FF02" in panel.diag_out.toPlainText().upper() and "Envio: achada" in panel.diag_out.toPlainText()
+    assert "FF02" in panel.diag_out.toPlainText().upper() and "achado." in panel.diag_out.toPlainText()
     assert calls["read"] == 0                                   # listar não lê nem envia nada
     monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.No)
     panel.diag_read.click()
@@ -1424,3 +1424,22 @@ def test_mouse_diagnostic_is_read_only_and_asks_before_reading(qapp, window, mon
     panel.diag_read.click()
     wait()
     assert calls["read"] == 1 and "00 01 02 03" in panel.diag_out.toPlainText()
+
+
+def test_mouse_edit_is_saved_when_leaving_the_page_before_the_debounce(qapp, window):
+    from syntra_studio import inventory, mouse_model as mm
+    from tests.test_inventory import RAW
+
+    win = window
+    found = inventory.parse(RAW).peripherals
+    win._periph_done(found)
+    mouse = next(p for p in found if p.kind == "mouse")
+    win.go(f"periph:{mouse.key}")
+    win.periph_page.panel.polling.buttons["250"].click()          # o salvamento atrasado (400 ms) ainda não rodou
+    win.go("all")                                                  # sair da página não pode perder a edição
+    saved = mm.MouseDraft.from_dict(win.prefs.devices[mouse.key]["mouse"])
+    assert saved.profiles[0].polling == 250
+    win.go(f"periph:{mouse.key}")
+    assert win.periph_page.panel.prof.polling == 250
+    win._periph_done(list(found))                                  # mesma lista do Windows: a página aberta não é refeita
+    assert win.periph_page.panel.prof.polling == 250

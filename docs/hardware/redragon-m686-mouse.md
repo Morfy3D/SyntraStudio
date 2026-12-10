@@ -33,8 +33,9 @@
     o `cmd` (não usa `GetFeature`).
   - evento espontâneo: dado[0] = `0x0A` (o software repassa à janela como mensagem `0x7EB`; dado[5]/[6]/[7] trazem bits e valores de
     botão/DPI/estado; significado **não** confirmado).
-- Leitura de memória: resposta com `dado[0]=0x08`, `dado[1]=status` (0 = ok), `dado[2..4]` = eco de endereço alto/baixo e tamanho,
-  `dado[5..]` = os bytes lidos (derivado de onde o software copia os dados; não testado no mouse).
+- Leitura de memória: resposta com `dado[0]=0x08`, `dado[1]=status` (0 = ok), `dado[5..]` = os bytes lidos. Só o status (byte 1) e o início dos dados (byte 5) são derivados do código (o software
+  confere apenas comando e status). **Hipótese:** os bytes 2-4 ecoam endereço alto/baixo e tamanho (o software não os lê); por isso o Syntra
+  não os confere e mostra a resposta bruta de 16 bytes. Nada disso foi testado no mouse.
 - Versão do firmware (`GetVersionNumber`): o nibble alto escolhe o sensor (0 → PMW3325, 1 → 3335, 2 → 3330).
 - Comandos vistos (primeiro byte do comando):
   - `0x02` "SendCMD(nCmdID, bData)" / log "TellDrvStatus": byte 4 = 1, byte 5 = valor (o software avisa 0/1 ao mouse; chamadas

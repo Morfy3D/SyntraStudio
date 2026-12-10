@@ -68,14 +68,13 @@ def parse_reply(report: bytes) -> Reply | None:
     return Reply(report[1], bytes(report[1:]))
 
 
-def parse_read_reply(reply: Reply, addr: int, length: int) -> bytes | None:
-    """Dados de uma resposta de leitura: ``[08, status, hi, lo, len, dados…]``.
+def parse_read_reply(reply: Reply, length: int) -> bytes | None:
+    """Dados de uma resposta de leitura: ``[08, status, …, …, …, dados…]``.
 
-    Devolve ``None`` se não for a resposta desse pedido (comando, status ou endereço diferentes)."""
+    Como o software oficial, só confere o comando (8) e o status (0); os dados começam no byte 5. O eco de endereço/tamanho
+    nos bytes 2-4 **não** é conferido (hipótese, ver docs)."""
     p = reply.payload
     if reply.cmd != CMD_READ or not reply.ok or len(p) < 5 + length:
-        return None
-    if (p[2] << 8 | p[3]) != addr or p[4] != length:
         return None
     return bytes(p[5:5 + length])
 

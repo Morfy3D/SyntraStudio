@@ -31,11 +31,15 @@ def test_parse_reply_and_read_data():
     payload = bytes([0x08, 0x00, 0x00, 0xA0, 0x08]) + bytes(range(1, 9)) + bytes(3)
     rep = mp.parse_reply(bytes([0x09]) + payload)
     assert rep and rep.cmd == 8 and rep.ok and not rep.is_event
-    assert mp.parse_read_reply(rep, 0xA0, 8) == bytes(range(1, 9))
-    assert mp.parse_read_reply(rep, 0xA1, 8) is None          # outro endereço
-    assert mp.parse_read_reply(rep, 0xA0, 9) is None          # outro tamanho
+    assert mp.parse_read_reply(rep, 8) == bytes(range(1, 9))
+    assert mp.parse_read_reply(rep, 12) is None                   # pediu mais do que cabe na resposta
+    # o software oficial só confere comando e status: o eco de endereço/tamanho não conta
+    odd = mp.parse_reply(bytes([0x09, 0x08, 0x00, 0x7F, 0x7F, 0x7F]) + bytes(range(1, 9)) + bytes(3))
+    assert mp.parse_read_reply(odd, 8) == bytes(range(1, 9))
     bad = mp.parse_reply(bytes([0x09, 0x08, 0x01]) + bytes(14))
-    assert bad and not bad.ok and mp.parse_read_reply(bad, 0, 1) is None
+    assert bad and not bad.ok and mp.parse_read_reply(bad, 1) is None
+    other = mp.parse_reply(bytes([0x09, 0x07, 0x00]) + bytes(14))
+    assert other and mp.parse_read_reply(other, 1) is None
 
 
 def test_parse_reply_ignores_wrong_id_and_size():
