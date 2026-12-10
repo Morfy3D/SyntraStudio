@@ -354,7 +354,9 @@ class LightingEditor(QWidget):
 
     def _pick(self, key: str) -> None:
         if not key.startswith("fx:"):
-            self._set_mode(f"sw:{key}")
+            native = getattr(self.device, "native_for_app_effect", None)
+            hw_id = native(key) if (native is not None and self.hw is not None) else None
+            self._set_mode(f"hw:{hw_id}" if hw_id else f"sw:{key}")  # o teclado roda sozinho o que ele sabe rodar
             return
         source = key[3:]
         canvas = self.win.manager.canvas
@@ -388,6 +390,9 @@ class LightingEditor(QWidget):
         info = mode_info(self.device, d["mode"])
         self._block = True
         value = None if info["hw"] else info["effect"]
+        app_for = getattr(self.device, "app_effect_for_native", None)
+        if info["hw"] and app_for is not None:
+            value = app_for(str(info["effect"]))  # modo do teclado com bloco equivalente: o bloco acende
         if value == "canvas":
             source = f"fx:{self.win.manager.canvas.source}"
             if any(source in t.buttons for t in [self.chips, *self.galleries]):
@@ -424,7 +429,7 @@ class LightingEditor(QWidget):
         if self.pad is not None:
             self.pad.setVisible(n > 0 and not use_palette)
             self.pad.hue.set_color(cs[0])
-            self.no_colors.setText("A luz está desligada." if info["effect"] == "off" else
+            self.no_colors.setText("A luz está desligada." if info["effect"] in ("off", "native_0") else
                                    "Este modo já traz as próprias cores.")
             self.no_colors.setVisible(n == 0)
         for (mark, _), pair, shown in zip(self.slider_icons, ((self.bright_label, self.bright_row),
@@ -437,7 +442,13 @@ class LightingEditor(QWidget):
         notes = []
         if missing:
             notes.append(f"Este modo do dispositivo não permite ajustar {' nem '.join(missing)}.")
-        if not info["hw"] and info["speed"]:
+        if not info["hw"] and getattr(self.device, "static_only", False):
+            # aparelho que guarda a luz na memória (Ucal): o que não tem modo equivalente vira imagem parada
+            notes.append("Cada tecla é gravada com a cor pintada (imagem por tecla)." if info["effect"] == "custom" else
+                         "Este efeito é do app: no teclado ele é gravado como uma imagem por tecla, sem animação. "
+                         "Para um efeito que roda no próprio teclado, escolha Desligado, Estático, Respiração, "
+                         "Arco-íris, Estrelas ou um modo do dispositivo.")
+        elif not info["hw"] and info["speed"]:
             notes.append("Efeito animado pelo app: mantenha o Syntra Studio aberto (pode ficar na bandeja).")
         self.note.setText(" ".join(notes))
         self.note.setVisible(bool(notes))

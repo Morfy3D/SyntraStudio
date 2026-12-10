@@ -64,3 +64,48 @@ def test_palette_swatches_keep_their_real_color_while_the_editor_is_locked(qapp)
         image = button.icon().pixmap(QSize(18, 18), QIcon.Disabled).toImage()
         pixel = image.pixelColor(image.width() // 2, image.height() // 2)
         assert pixel.name() == hex_color
+
+
+def _pick(editor, key):
+    editor.chips.buttons[key].click()
+
+
+def _lit(editor):
+    return [key for key, tile in editor.chips.buttons.items() if tile.isChecked()]
+
+
+def test_effect_tiles_choose_the_keyboards_own_mode_when_there_is_an_equivalent(qapp):
+    s = DeviceSettings(mode="sw:static")
+    editor = _editor(s)
+    for tile, native in (("off", "hw:native_0"), ("static", "hw:native_1"), ("breathing", "hw:native_2"),
+                         ("rainbow", "hw:native_3"), ("starlight", "hw:native_8")):
+        _pick(editor, tile)
+        assert s.mode == native, tile
+        assert _lit(editor) == [tile]                            # o bloco continua aceso para o modo equivalente
+        assert editor.hw.currentData() == native                 # e o menu do aparelho mostra o mesmo modo
+
+
+def test_effect_tiles_without_an_equivalent_stay_app_effects_with_an_honest_note(qapp):
+    s = DeviceSettings(mode="hw:native_3")
+    editor = _editor(s)
+    _pick(editor, "color_wave")
+    assert s.mode == "sw:color_wave" and editor.hw.currentIndex() == 0 and _lit(editor) == ["color_wave"]
+    assert "imagem por tecla" in editor.note.text() and "sem animação" in editor.note.text()
+    assert "Syntra Studio aberto" not in editor.note.text()      # o teclado não depende do app aberto
+
+
+def test_device_menu_modes_without_a_tile_still_switch_and_clear_the_tiles(qapp):
+    s = DeviceSettings(mode="sw:static")
+    editor = _editor(s)
+    editor.hw.setCurrentIndex(editor.hw.findData("hw:native_6"))   # Roda de arco-íris: não tem bloco
+    assert s.mode == "hw:native_6" and _lit(editor) == []
+
+
+def test_tiles_are_plain_app_effects_while_the_keyboard_is_not_identified(qapp):
+    device = ucal.UcalProDevice(_IO(), {})                          # identidade não confirmada: só a cor única
+    win = types.SimpleNamespace(prefs=types.SimpleNamespace(recent_colors=[]), palette=theme.resolve("syntra"),
+                                remember_color=lambda c: None)
+    s = DeviceSettings(mode="sw:static")
+    editor = LightingEditor(win, settings_target(s), lambda final: None, device, allow_hw=True, loose=True)
+    _pick(editor, "rainbow")
+    assert s.mode == "sw:rainbow"

@@ -131,3 +131,33 @@ def test_read_failure_is_shown_and_the_page_stays_usable(keyboard):
     io.read_feature = original
     page.ucal.read_button.click()
     assert _wait(qapp, lambda: page.ucal.state_pill.text() == "Sincronizado")
+
+
+def test_clicking_a_tile_picks_the_keyboards_own_mode_with_its_stored_values_and_saves_it(keyboard):
+    qapp, win, kb, io = keyboard
+    io.config[0x38 + 2 * 3], io.config[0x38 + 2 * 3 + 1] = 4, (1 << 4) | 7     # Arco-íris: brilho máximo, vel. 1
+    win.ucal_sync.read(kb, "teste")
+    assert _wait(qapp, lambda: win.ucal_sync.state(kb) == "synced")
+    page = _open(qapp, win, kb)
+    page.editor.chips.buttons["rainbow"].click()
+    s = win.manager.settings(kb)
+    assert s.mode == "hw:native_3" and page.editor.hw.currentData() == "hw:native_3"
+    assert page.editor.bright.value() == 100                                  # os valores guardados desse efeito
+    assert page.ucal.state_pill.text() == "Alterações pendentes" and io.sent == []
+    page.ucal.save_button.click()
+    assert _wait(qapp, lambda: page.ucal.state_pill.text() == "Sincronizado")
+    assert io.config[0x0A] == 3 and io.sent == [0x04]
+    assert [k for k, t in page.editor.chips.buttons.items() if t.isChecked()] == ["rainbow"]
+
+
+def test_global_actions_never_change_a_keyboard_that_keeps_its_light_in_memory(keyboard):
+    qapp, win, kb, io = keyboard
+    s = win.manager.settings(kb)
+    before = s.mode
+    assert kb not in win.included_devices()                                   # "Todos" não o segue
+    win.toggle_lights()
+    win.toggle_device_power(kb)
+    win.manager.config.global_settings.mode = "sw:rainbow"
+    win.apply_to_all(True)
+    assert _wait(qapp, lambda: win.worker.pending == 0)
+    assert s.mode == before and win.ucal_sync.state(kb) == "synced" and io.sent == []

@@ -78,6 +78,10 @@ NATIVE_EFFECTS = {
     18: ("Furacão", _effect_offset(18), True),
 }
 USER_COLOR_EFFECTS = {i for i, (_n, off, has_color) in NATIVE_EFFECTS.items() if has_color and off is not None}
+# Blocos de efeito do app que têm um modo equivalente rodando no próprio teclado (equivalência pelo nome do efeito;
+# a semelhança visual ainda não foi conferida no teclado). Os demais (Gradiente, Ciclo de cores, Onda de cor,
+# Canvas) não têm equivalente conhecido: viram uma imagem por tecla, parada.
+APP_EFFECT_NATIVE = {"off": 0, "static": 1, "breathing": 2, "rainbow": 3, "starlight": 8}
 MACRO_PAGE_SIZE = 512
 MACRO_MAX_PAGES = 1  # catálogo em uma página de 512 B (OemDrv via OpenAula); mais páginas não provadas
 KEYMAP_LAYERS = 3
@@ -542,6 +546,18 @@ class UcalProDevice(Device):
                 bool(effect_id not in (0, 1) and offset is not None), False, bool(effect_id)
             ))
         return effects
+
+    def native_for_app_effect(self, effect: str) -> str | None:
+        """Id do modo do teclado que equivale a um efeito do app (ex.: "rainbow" -> "native_3"), se houver."""
+        n = APP_EFFECT_NATIVE.get(effect)
+        return f"native_{n}" if n is not None and self.macro_supported else None
+
+    def app_effect_for_native(self, hw_id: str) -> str | None:
+        """O inverso: o bloco do app que representa este modo do teclado (para destacá-lo), se houver."""
+        for effect, n in APP_EFFECT_NATIVE.items():
+            if f"native_{n}" == hw_id:
+                return effect
+        return None
 
     def apply_hardware_effect(self, effect_id, colors=None, speed=2, direction=1) -> None:
         """Guarda a seleção nativa como rascunho; a memória só muda no botão Gravar."""

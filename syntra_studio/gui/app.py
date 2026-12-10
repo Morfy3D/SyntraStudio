@@ -1005,9 +1005,12 @@ class MainWindow(QMainWindow):
         page.sync_changed(values)
 
     def included_devices(self) -> list[Device]:
-        """Os que seguem "Todos": marcados e não liberados para o software do fabricante."""
+        """Os que seguem "Todos": marcados e não liberados para o software do fabricante.
+
+        Aparelho que guarda a luz na memória (Ucal Pro) não entra: ele só muda pelo botão Gravar da página dele, e
+        seguir "Todos" só mudaria a prévia na tela, sem o teclado acompanhar."""
         return [d for d in self.devices if d.id not in self.prefs.all_excluded
-                and not self.manager.settings(d).released]
+                and not self.manager.settings(d).released and not getattr(d, "static_only", False)]
 
     def set_included(self, dev_id: str, on: bool) -> None:
         ex = set(self.prefs.all_excluded)
@@ -1100,6 +1103,10 @@ class MainWindow(QMainWindow):
 
     def toggle_device_power(self, device: Device) -> None:
         """Apaga só este dispositivo (sai do "Todos" para não religar sozinho); de novo, volta como estava."""
+        if getattr(device, "static_only", False):
+            self.toast(f"{self.device_name(device)} guarda a luz na memória do teclado: use a página dele e o botão "
+                       "Gravar na memória.")
+            return
         s = self.manager.settings(device)
         if norm_mode(s.mode) == "sw:off":
             s.mode = self.last_mode.pop(device.id, "sw:static")
@@ -1170,7 +1177,10 @@ class MainWindow(QMainWindow):
     def toggle_lights(self) -> None:
         """Apaga ou acende tudo, lembrando o efeito de cada dispositivo."""
         turning_off = self.lights_on
+        kept = [d for d in self.devices if getattr(d, "static_only", False)]  # a luz deles fica na memória
         for d in self.devices:
+            if d in kept:
+                continue
             s = self.manager.settings(d)
             if turning_off:
                 if norm_mode(s.mode) != "sw:off":
@@ -1179,7 +1189,10 @@ class MainWindow(QMainWindow):
             else:
                 s.mode = self.last_mode.pop(d.id, s.mode if norm_mode(s.mode) != "sw:off" else "sw:static")
         self.lights_on = not turning_off
-        self.request_apply(list(self.devices), "lights", True, "Luzes apagadas" if turning_off else "Luzes acesas")
+        what = "Luzes apagadas" if turning_off else "Luzes acesas"
+        if kept:
+            what += f". {', '.join(self.device_name(d) for d in kept)} guarda a luz na memória e não foi alterado."
+        self.request_apply(list(self.devices), "lights", True, what)
         self.pages_changed()
 
     # ================================================================ perfis

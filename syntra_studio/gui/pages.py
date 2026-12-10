@@ -372,9 +372,15 @@ class AllPage(QWidget):
             pw.setAccessibleName(f"Ligar ou desligar {name}")
             pw.clicked.connect(lambda _=False, d=d: win.toggle_device_power(d))
             rl.addWidget(pw)
-            sw = ToggleSwitch("", d.id not in win.prefs.all_excluded)
+            memory = getattr(d, "static_only", False)  # Ucal: a luz fica na memória do teclado, não segue "Todos"
+            sw = ToggleSwitch("", d.id not in win.prefs.all_excluded and not memory)
             sw.setAccessibleName(f"Incluir {name} no efeito de todos")
-            sw.setToolTip("Segue o efeito de todos")
+            sw.setToolTip("Guarda a luz na memória do teclado: ajuste na página dele" if memory
+                          else "Segue o efeito de todos")
+            sw.setEnabled(not memory)
+            if memory:
+                pw.setEnabled(False)
+                pw.setToolTip("Guarda a luz na memória do teclado: ajuste na página dele")
             sw.toggled.connect(lambda on, d=d: win.set_included(d.id, on))
             win.theme_widget(sw)
             rl.addWidget(sw)
@@ -775,12 +781,6 @@ class DevicePage(QWidget):
             fl.addLayout(row)
             fl.addWidget(self.editor.hw_note)
         fl.addWidget(self.editor.note)
-        if getattr(d, "static_only", False):
-            fl.addWidget(label("As alterações ficam no rascunho local. Nada é enviado ao teclado enquanto você edita. "
-                               "Use a opção Gravar na memória do teclado para aplicar tudo em uma única gravação. "
-                               "Efeitos animados viram uma imagem estática; para animação, use os efeitos internos "
-                               "do teclado (Fn + teclas).",
-                               "muted", wrap=True))
         fl.addStretch()
         self.side = QWidget()
         self.side.setObjectName("clear")
