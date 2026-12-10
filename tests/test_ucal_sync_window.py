@@ -31,6 +31,14 @@ def _wait(qapp, cond, ms=4000):
     return False
 
 
+@pytest.fixture(autouse=True)
+def _no_usb_listing(monkeypatch):
+    """Sem enumeração HID real: no Windows de verdade ``locate`` não acharia o teclado simulado."""
+    def unavailable():
+        raise OSError("lista de dispositivos HID indisponível neste sistema")
+    monkeypatch.setattr(ucal, "locate", unavailable)
+
+
 @pytest.fixture
 def keyboard(qapp, tmp_path, monkeypatch):
     """Janela com o Ucal simulado: cada busca cria um objeto novo sobre o mesmo teclado (como o detect real)."""

@@ -16,6 +16,15 @@ from syntra_studio.gui.ucal_sync import UcalSync
 from tests.test_ucal import VENDOR_PALETTE, _native_io, _set_effect
 
 VENDOR_HEX = [c.to_hex() for c in VENDOR_PALETTE]
+_REAL_LOCATE = ucal.locate
+
+
+@pytest.fixture(autouse=True)
+def _no_usb_listing(monkeypatch):
+    """Sem enumeração HID real: no Windows de verdade ``locate`` não acharia o teclado simulado."""
+    def unavailable():
+        raise OSError("lista de dispositivos HID indisponível neste sistema")
+    monkeypatch.setattr(ucal, "locate", unavailable)
 
 
 class _Worker:
@@ -602,6 +611,7 @@ def test_locate_separates_absent_from_listed_but_busy(monkeypatch):
     fake = types.SimpleNamespace(find=lambda *a, **k: None, _paths=lambda: [])
     monkeypatch.setattr("syntra_studio.devices.hidwin.find", fake.find)
     monkeypatch.setattr("syntra_studio.devices.hidwin._paths", fake._paths)
+    monkeypatch.setattr(ucal, "locate", _REAL_LOCATE)
     assert ucal.locate() is None                                   # nenhum caminho do Ucal: ausente de verdade
     listed = "\\\\?\\hid#vid_258a&pid_010c&mi_01&col03#7&1&0&0002"
     monkeypatch.setattr("syntra_studio.devices.hidwin._paths", lambda: ["\\\\?\\hid#vid_046d&pid_c077&mi_00", listed])
