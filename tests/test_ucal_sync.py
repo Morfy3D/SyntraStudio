@@ -6,6 +6,8 @@ protegido."""
 
 import types
 
+import pytest
+
 from syntra_studio.color import RGB
 from syntra_studio.config import DeviceSettings
 from syntra_studio.devices import ucal
@@ -575,3 +577,33 @@ def test_keyboard_plugged_in_after_start_is_added_without_a_full_scan(tmp_path, 
     win.devices, added[:] = [], []
     sync.recheck()
     assert added == []
+
+
+def test_keyboard_listed_but_unopenable_is_not_a_disconnection(tmp_path, monkeypatch):
+    """O Windows lista o teclado, mas outro programa o segura: ``locate`` não tem evidência de ausência."""
+    io, device, win, sync, notes, s, clock = _watched(tmp_path, monkeypatch)
+    sync.on_scan(win.devices)
+
+    def listed_but_busy():
+        raise OSError("o teclado está na lista do Windows, mas a coleção HID não pôde ser aberta (em uso?)")
+    monkeypatch.setattr(ucal, "locate", listed_but_busy)
+    sync.recheck()
+    assert sync.state(device) == sy.SYNCED
+    io.read_feature = lambda request: (_ for _ in ()).throw(OSError("não foi possível abrir o Ucal Pro"))
+    clock.advance(10)
+    sync.refresh(device, "teste")
+    assert sync.info(device).title == "Falha de leitura"
+
+
+def test_locate_separates_absent_from_listed_but_busy(monkeypatch):
+    import sys
+    import types
+    monkeypatch.setattr(sys, "platform", "win32")
+    fake = types.SimpleNamespace(find=lambda *a, **k: None, _paths=lambda: [])
+    monkeypatch.setattr("syntra_studio.devices.hidwin.find", fake.find)
+    monkeypatch.setattr("syntra_studio.devices.hidwin._paths", fake._paths)
+    assert ucal.locate() is None                                   # nenhum caminho do Ucal: ausente de verdade
+    listed = "\\\\?\\hid#vid_258a&pid_010c&mi_01&col03#7&1&0&0002"
+    monkeypatch.setattr("syntra_studio.devices.hidwin._paths", lambda: ["\\\\?\\hid#vid_046d&pid_c077&mi_00", listed])
+    with pytest.raises(OSError, match="em uso"):
+        ucal.locate()

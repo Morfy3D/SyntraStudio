@@ -868,7 +868,14 @@ def locate() -> str | None:
     from . import hidwin
 
     info = hidwin.find(VID, PID, INTERFACE, LENGTH, usage_page=0xFF00, usage=0x0001)
-    return info.path if info is not None else None
+    if info is not None:
+        return info.path
+    # ``find`` também devolve None quando o caminho existe mas não abriu (outro programa segurando o teclado, falha
+    # passageira): isso não é ausência. Só "nenhum caminho do Ucal na lista" é evidência de desconexão.
+    key = f"vid_{VID:04x}&pid_{PID:04x}"
+    if any(key in path.lower() and INTERFACE in path.lower() for path in hidwin._paths()):
+        raise OSError("o teclado está na lista do Windows, mas a coleção HID não pôde ser aberta (em uso?)")
+    return None
 
 
 def detect(mapping: dict[str, int] | None = None) -> UcalProDevice | None:
