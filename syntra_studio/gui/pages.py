@@ -891,6 +891,10 @@ class DevicePage(QWidget):
             diag.clicked.connect(open_diag)
             dl.addWidget(diag, 0, Qt.AlignLeft)
             lay.addWidget(dsec)
+        if has_matrix:  # teclado: auto clique (o mesmo de todos os teclados; vale para o Windows inteiro)
+            from .keyboard_boxes import AutoClickBox
+
+            lay.addWidget(AutoClickBox(win))
         lay.addStretch()
         self._hw = mode_info(d, win.manager.settings(d).mode)["hw"]
         if self.ucal is not None:

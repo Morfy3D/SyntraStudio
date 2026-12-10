@@ -15,9 +15,11 @@ import gc
 import logging
 import logging.handlers
 import os
+import re
 import sys
 import threading
 import time
+from dataclasses import replace
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRectF, Qt, QTimer, QUrl, Signal
@@ -40,6 +42,8 @@ from .editor import norm_mode, preview_frame, preview_time
 from ..fans import FanService
 from ..games import GameService
 from ..isengard import IsengardService
+from ..keyboard_service import KeyboardService
+from ..keyboard_win import Keyboard
 from ..round5 import Round5Service
 from .canvas_page import CanvasFeed, CanvasPage
 from .device_photos import DevicePhotos
@@ -208,6 +212,12 @@ class _PeriphBridge(QObject):
     """Leva o resultado da leitura do inventário (thread) de volta para a interface."""
 
     done = Signal(object)
+
+
+class _KeyboardBridge(QObject):
+    """Leva os avisos do ``KeyboardService`` (vêm de threads: atalho, auto clique) para a interface."""
+
+    event = Signal(str, object)
 
 
 class ConflictBar(QFrame):
@@ -404,6 +414,10 @@ class MainWindow(QMainWindow):
         self.fans = FanService(manager.config)
         self.isengard = IsengardService(self.fans, manager.config)
         self.round5 = Round5Service(manager.config)
+        self.kb_bridge = _KeyboardBridge(self)
+        self.kb_tools = Keyboard()  # Tecla de Aderência e Num/Scroll/Caps Lock
+        self.keyboard_service = KeyboardService(manager.config, on_event=self.kb_bridge.event.emit)  # macros e auto clique
+        self.keyboard_service.start()
         from ..gamepads import GamepadService
 
         self.gamepads = GamepadService(lambda pid: self.prefs.devices.get(pid, {}).get("pad", {}))
@@ -414,6 +428,7 @@ class MainWindow(QMainWindow):
         self.periph_page = None
         self.peripherals: list = []  # mouse e fone que o Windows lista (``inventory``)
         self._periph_busy = False
+        self._periph_raw: list = []  # o que o Windows listou, antes de tirar os teclados que o Syntra já controla
         self._periph_at = 0.0
         self._periph_bridge = _PeriphBridge(self)
         self._periph_bridge.done.connect(self._periph_done)
@@ -664,9 +679,40 @@ class MainWindow(QMainWindow):
 
         threading.Thread(target=job, name="inventario", daemon=True).start()
 
+    def _owned_usb_ids(self) -> set[str]:
+        """VID:PID dos aparelhos que o Syntra já controla (teclados com luz): não viram "Teclado Genérico"."""
+        ids: set[str] = set()
+        for d in self.devices:
+            if getattr(d, "usb_ids", None):
+                ids.add("{:04X}:{:04X}".format(*d.usb_ids))
+            where = " ".join([str(getattr(d, "id", "")), str(getattr(d, "location", "") or ""),
+                              str(getattr(getattr(d, "ctrl", None), "location", "") or "")])
+            ids.update(f"{a.upper()}:{b.upper()}" for a, b in re.findall(r"vid_([0-9a-f]{4})&pid_([0-9a-f]{4})", where, re.I))
+            ids.update(f"{a.upper()}:{b.upper()}" for a, b in re.findall(r"\b([0-9a-f]{4}):([0-9a-f]{4})\b", where, re.I))
+        return ids
+
+    def _visible_peripherals(self, found) -> list:
+        """Tira dos teclados do Windows os IDs que já são de um aparelho controlado (um teclado só some se todos forem)."""
+        owned = self._owned_usb_ids()
+        out = []
+        for p in found:
+            if p.kind == "keyboard":
+                mine = [i for i in p.ids.split(", ") if i and i not in owned]
+                if not mine:
+                    continue
+                p = replace(p, ids=", ".join(mine))
+            out.append(p)
+        return out
+
     def _periph_done(self, result) -> None:
         self._periph_busy = False
-        if result is None or [p.key for p in result] == [p.key for p in self.peripherals]:
+        if result is not None:
+            self._periph_apply(result)
+
+    def _periph_apply(self, result) -> None:
+        self._periph_raw = list(result)
+        result = self._visible_peripherals(result)
+        if [(p.key, p.ids) for p in result] == [(p.key, p.ids) for p in self.peripherals]:
             return
         self.peripherals = list(result)
         log.info("mouse/fone: %s", [f"{p.name} [{p.ids}]" for p in self.peripherals] or "nenhum")
@@ -1090,6 +1136,8 @@ class MainWindow(QMainWindow):
         self.profiles_page.rebuild()
         self.home_page.rebuild()
         self.ucal_sync.on_scan(self.devices)  # lê a memória do teclado (só leitura) antes de a página abrir
+        if self._periph_raw:
+            self._periph_apply(self._periph_raw)  # teclado que acabou de virar aparelho controlado sai de "Teclado Genérico"
         self.refresh_peripherals()
         if self.current.startswith("dev:"):
             self.go(self.current)  # recria com o objeto novo (ou volta para Todos se sumiu)
@@ -1616,6 +1664,7 @@ class MainWindow(QMainWindow):
         self.canvas_feed.stop()
         self.games.stop()
         self.isengard.stop()
+        self.keyboard_service.stop()
         self.gamepads.stop()
         self.round5_page.shutdown()   # para o vídeo (FFmpeg) antes de o Qt destruir a janela
         self.round5.stop()

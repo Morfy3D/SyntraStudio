@@ -85,5 +85,8 @@
     "usb:046D:C05A",
     "usb:046D:C077",
     "contem:Logitech M90"
+  ],
+  "teclado-generico.png": [
+    "nome:Teclado Genérico"
   ]
 }

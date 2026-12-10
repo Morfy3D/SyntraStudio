@@ -16,6 +16,7 @@ import json
 import re
 import subprocess
 import sys
+import unicodedata
 from dataclasses import dataclass, field
 
 # (VID, PID) -> (tipo, nome, de onde vem a informação)
@@ -29,6 +30,7 @@ KNOWN_USB: dict[tuple[str, str], tuple[str, str, str]] = {
 }
 # único mouse cujo protocolo o Syntra conhece (leitura/gravação, bateria): os outros só têm os ajustes do Windows
 M686_NAME = "Redragon Vampire Elite M686"
+GENERIC_KEYBOARD = "Teclado Genérico"
 # trechos do nome que identificam o aparelho mesmo sem ID conhecido: (trecho, tipo, nome mostrado)
 NAME_RULES: tuple[tuple[str, str, str], ...] = (
     ("m686", "mouse", "Redragon Vampire Elite M686"),
@@ -47,10 +49,10 @@ $ram = @(Get-CimInstance Win32_PhysicalMemory | Select-Object Manufacturer, Part
 $all = @(Get-PnpDevice -PresentOnly | Where-Object {
     $_.InstanceId -match 'VID_[0-9A-F]{4}&PID_[0-9A-F]{4}' -or $_.FriendlyName -match 'M686|Quantum'
 })
-# VID&PID que têm item de mouse: só o nó USB deles precisa do nome que o aparelho informa
+# VID&PID que têm item de mouse ou teclado: só o nó USB deles precisa do nome que o aparelho informa
 $mouseIds = @{}
 foreach ($m in $all) {
-    if ($m.Class -eq 'Mouse' -and $m.InstanceId -match 'VID_([0-9A-F]{4})&PID_([0-9A-F]{4})') { $mouseIds["$($Matches[1])&$($Matches[2])"] = $true }
+    if (($m.Class -eq 'Mouse' -or $m.Class -eq 'Keyboard') -and $m.InstanceId -match 'VID_([0-9A-F]{4})&PID_([0-9A-F]{4})') { $mouseIds["$($Matches[1])&$($Matches[2])"] = $true }
 }
 $pnp = @($all | ForEach-Object {
     $d = $null
@@ -98,7 +100,7 @@ class Stick:
 
 @dataclass
 class Peripheral:
-    kind: str  # "mouse" | "headset"
+    kind: str  # "mouse" | "headset" | "keyboard"
     name: str
     ids: str  # "04D9:FC5D" ou ""
     note: str = ""
@@ -112,7 +114,8 @@ class Peripheral:
     @property
     def key(self) -> str:
         """Identificador estável para a lateral/Início: o nome (aparelho conhecido) ou o ID USB."""
-        slug = re.sub(r"[^a-z0-9]+", "-", self.name.lower()).strip("-")
+        plain = unicodedata.normalize("NFKD", self.name).encode("ascii", "ignore").decode()
+        slug = re.sub(r"[^a-z0-9]+", "-", plain.lower()).strip("-")
         if self.known or not self.ids:
             return f"{self.kind}-{slug}"
         return f"{self.kind}-{self.ids.replace(':', '-')}"
@@ -150,6 +153,11 @@ def _has(name: str, fragment: str) -> bool:
     """O trecho está no nome, ignorando maiúsculas e espaços ("Quantum610" também casa com "quantum 610")."""
     squash = lambda t: re.sub(r"[\s_-]", "", t.lower())  # noqa: E731
     return squash(fragment) in squash(name)
+
+
+def _says_mouse(group: list[dict]) -> bool:
+    """Grupo com interface de teclado e de mouse: é mouse só se o aparelho se diz mouse ("USB Optical Mouse")."""
+    return any(_has(_text(e.get("Desc")), "mouse") for e in group)
 
 
 def _tail(serial) -> str:
@@ -242,14 +250,15 @@ def parse_peripherals(rows) -> list[Peripheral]:
         rule = next(((k, shown, n) for n in names for frag, k, shown in NAME_RULES if _has(n, frag)), None)
         if rule:
             found.append(Peripheral(rule[0], rule[1], ids, f"pelo nome no Windows: {rule[2]}", known=True))
-        elif is_mouse and "keyboard" in classes:
-            continue  # teclado que expõe uma interface de mouse (macros/mídia): é o teclado, não um segundo mouse
-        elif is_mouse:
+        elif is_mouse and ("keyboard" not in classes or _says_mouse(group)):
             descs = [_text(e.get("Desc")) for e in group if _text(e.get("Desc"))]
             mouse_names = [_text(e.get("FriendlyName")) for e in group
                            if _text(e.get("Class")).lower() == "mouse" and _text(e.get("FriendlyName"))]
             name = (descs or mouse_names or names or ["Mouse"])[0]
             found.append(Peripheral("mouse", name, ids, "ID ainda sem nome conhecido"))
+        elif "keyboard" in classes:
+            # teclado USB (até o que expõe uma interface de mouse para macros/mídia): todos viram o mesmo card
+            found.append(Peripheral("keyboard", GENERIC_KEYBOARD, ids, "teclado USB sem controle de luz no Syntra", known=True))
     # entradas sem VID:PID (Bluetooth, áudio) reconhecidas só pelo nome; áudio só vale se ainda estiver ativo
     for e in others + [x for x in endpoints if x.get("State") in (None, 1)]:
         name = _text(e.get("FriendlyName"))

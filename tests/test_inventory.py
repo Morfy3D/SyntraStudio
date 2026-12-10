@@ -133,16 +133,17 @@ def test_headset_disappears_when_its_audio_endpoints_are_not_active():
     assert [p.name for p in inventory.parse(raw).peripherals] == ["JBL Quantum 610"]
 
 
-def test_keyboard_with_a_mouse_interface_is_not_a_second_mouse():
-    """Teclado USB que expõe uma interface de mouse (macros/mídia) não vira card de mouse; o mouse de verdade sim."""
+def test_keyboard_with_a_mouse_interface_is_a_keyboard_not_a_second_mouse():
+    """Teclado USB que expõe uma interface de mouse (macros/mídia) vira o card de teclado; o mouse de verdade segue mouse."""
     raw = {"pnp": [
         {"FriendlyName": "Dispositivo de Entrada USB", "InstanceId": "USB\\VID_046D&PID_C05A\\5", "Class": "HIDClass", "Desc": "USB Optical Mouse"},
         {"FriendlyName": "Mouse compatível com HID", "InstanceId": "HID\\VID_046D&PID_C05A\\6", "Class": "Mouse"},
         {"FriendlyName": "HID-compliant consumer control device", "InstanceId": "HID\\VID_1A2C&PID_0E24&MI_01\\7", "Class": "Mouse"},
         {"FriendlyName": "Teclado HID", "InstanceId": "HID\\VID_1A2C&PID_0E24&MI_00\\8", "Class": "Keyboard"}]}
-    mice = inventory.parse(raw).peripherals
-    assert [(p.name, p.ids) for p in mice] == [("Logitech M90", "046D:C05A")]
-    assert not mice[0].controllable
+    found = inventory.parse(raw).peripherals
+    assert [(p.kind, p.name, p.ids) for p in found] == [("mouse", "Logitech M90", "046D:C05A"),
+                                                         ("keyboard", "Teclado Genérico", "1A2C:0E24")]
+    assert not found[0].controllable
 
 
 def test_unknown_mouse_takes_the_name_windows_shows():
@@ -170,3 +171,32 @@ def test_powershell_script_is_balanced_and_guards_the_usb_name_lookup():
     assert ps.count("'") % 2 == 0
     assert "try { $d = (Get-PnpDeviceProperty" in ps and "catch { $d = $null }" in ps
     assert "Desc = $d" in ps and "$mouseIds" in ps
+
+
+def _kb(vidpid, desc="USB Keyboard", with_mouse_interface=False):
+    vid, pid = vidpid.split(":")
+    rows = [{"FriendlyName": "Dispositivo de Entrada USB", "InstanceId": f"USB\\VID_{vid}&PID_{pid}\\5", "Class": "HIDClass", "Desc": desc},
+            {"FriendlyName": "Teclado HID", "InstanceId": f"HID\\VID_{vid}&PID_{pid}&MI_00\\6", "Class": "Keyboard"}]
+    if with_mouse_interface:
+        rows.append({"FriendlyName": "Mouse compatível com HID", "InstanceId": f"HID\\VID_{vid}&PID_{pid}&MI_01\\7", "Class": "Mouse"})
+    return rows
+
+
+def test_every_generic_usb_keyboard_becomes_the_same_card_named_teclado_generico():
+    found = inventory.parse({"pnp": _kb("1A2C:0E24") + _kb("04F2:0112", desc="USB Keyboard")}).peripherals
+    assert [(p.kind, p.name) for p in found] == [("keyboard", "Teclado Genérico")]          # um card só
+    assert found[0].ids == "04F2:0112, 1A2C:0E24" and not found[0].controllable
+    assert found[0].key == "keyboard-teclado-generico"                                      # a chave não depende do ID
+    assert "vid_1a2c&pid_0e24" in found[0].location
+
+
+def test_combo_receiver_that_calls_itself_a_mouse_stays_a_mouse():
+    found = inventory.parse({"pnp": _kb("046D:C52B", desc="USB Optical Mouse", with_mouse_interface=True)}).peripherals
+    assert [(p.kind, p.name) for p in found] == [("mouse", "USB Optical Mouse")]
+    quiet = inventory.parse({"pnp": _kb("046D:C52B", desc="USB Receiver", with_mouse_interface=True)}).peripherals
+    assert [(p.kind, p.name) for p in quiet] == [("keyboard", "Teclado Genérico")]
+
+
+def test_laptop_and_bluetooth_keyboards_without_a_usb_id_are_not_listed():
+    raw = {"pnp": [{"FriendlyName": "Teclado padrão PS/2", "InstanceId": "ACPI\\PNP0303\\4&1", "Class": "Keyboard"}]}
+    assert inventory.parse(raw).peripherals == []

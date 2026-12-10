@@ -1586,3 +1586,186 @@ def test_plain_mouse_page_has_only_windows_settings(qapp, window, monkeypatch):
     assert page.findChildren(MousePanel) == [] and not hasattr(page, "panel")
     assert hasattr(page, "wm")                      # os ajustes do Windows continuam
     page.flush()
+
+
+# ----------------------------------------------------------------------------------------------- teclado genérico
+class _KbApi:
+    def __init__(self):
+        self.flags, self.locks, self.pressed = 0x4, {0x90: True, 0x91: False, 0x14: False}, []
+
+    def sticky_flags(self):
+        return self.flags
+
+    def set_sticky_flags(self, flags):
+        self.flags = flags
+        return True
+
+    def toggled(self, vk):
+        return self.locks[vk]
+
+    def key(self, vk, up=False):
+        self.pressed.append((vk, up))
+        if not up:
+            self.locks[vk] = not self.locks[vk]
+        return True
+
+
+def _generic_keyboard(win, monkeypatch):
+    from syntra_studio import inventory
+    from syntra_studio.keyboard_win import Keyboard
+
+    api = _KbApi()
+    win.kb_tools = Keyboard(api)
+    raw = {"pnp": [{"FriendlyName": "Dispositivo de Entrada USB", "InstanceId": "USB\\VID_1A2C&PID_0E24\\5", "Class": "HIDClass", "Desc": "USB Keyboard"},
+                   {"FriendlyName": "Teclado HID", "InstanceId": "HID\\VID_1A2C&PID_0E24&MI_00\\6", "Class": "Keyboard"}]}
+    found = inventory.parse(raw).peripherals
+    win._periph_done(found)
+    return api, found
+
+
+def test_generic_keyboard_card_page_has_keys_macros_and_autoclick(qapp, window, monkeypatch):
+    from syntra_studio.gui.keyboard_boxes import AutoClickBox, MacrosBox, StickyLocksBox
+
+    win = window
+    api, found = _generic_keyboard(win, monkeypatch)
+    assert [p.name for p in win.peripherals] == ["Teclado Genérico"] and f"periph:{found[0].key}" in win.nav_items
+    assert any(k.startswith("periph:") and n == "Teclado Genérico" for k, n, *_ in win.home_page._entries())
+    win.go(f"periph:{found[0].key}")
+    page = win.periph_page
+    assert page.findChildren(StickyLocksBox) and page.findChildren(MacrosBox) and page.findChildren(AutoClickBox)
+    assert not hasattr(page, "panel")
+    assert win.photos.library.get(found[0].key, "").endswith("teclado-generico.png")        # a foto que o usuário mandou
+
+
+def test_sticky_keys_and_lock_switches_follow_and_change_the_windows_state(qapp, window, monkeypatch):
+    win = window
+    api, found = _generic_keyboard(win, monkeypatch)
+    win.go(f"periph:{found[0].key}")
+    box = win.periph_page.keys_box
+    assert [box.switches[k].isChecked() for k in ("sticky", "num", "scroll", "caps")] == [False, True, False, False]
+    box.switches["sticky"].setChecked(True)
+    assert api.flags == 0x4 | 0x1
+    box.switches["scroll"].setChecked(True)
+    assert api.pressed == [(0x91, False), (0x91, True)]
+    api.locks[0x14] = True                                   # apertaram Caps Lock no teclado
+    box.refresh()
+    assert box.switches["caps"].isChecked() and api.pressed == [(0x91, False), (0x91, True)]   # só leu, não apertou
+
+
+def test_macros_box_adds_edits_validates_and_persists(qapp, window, monkeypatch):
+    win = window
+    api, found = _generic_keyboard(win, monkeypatch)
+    win.go(f"periph:{found[0].key}")
+    from syntra_studio.gui.keyboard_boxes import MacrosBox
+
+    box = win.periph_page.findChildren(MacrosBox)[0]
+    seen = []
+    win.keyboard_service.backend = type("B", (), {"start": lambda s, f: None, "stop": lambda s: None,
+                                                  "apply": lambda s, w: seen.append(dict(w)) or {}})()
+    win.keyboard_service._started = True
+    box._add()
+    row = box.rows["m1"]
+    assert "Falta dizer" in row.status.text()                    # macro novo ainda não faz nada
+    row.name.setText("Assinatura")
+    row.name.editingFinished.emit()
+    row._combo("Ctrl+Shift+K")
+    row.value.setText("Att,\nFulano")
+    row.value.editingFinished.emit()
+    assert row.status.isHidden() and seen[-1] == {"macro:m1": (0x2 | 0x4, ord("K"))}
+    saved = win.manager.config.keyboard["macros"][0]
+    assert (saved["name"], saved["combo"], saved["value"]) == ("Assinatura", "Ctrl+Shift+K", "Att,\nFulano")
+    row._combo("Q")                                              # letra sozinha: não vale
+    assert "Ctrl" in row.status.text() and seen[-1] == {}
+    row.enabled.setChecked(False)                                # desligado: sem aviso e nada registrado
+    assert row.status.isHidden() and seen[-1] == {}
+    box.remove("m1")
+    assert win.manager.config.keyboard["macros"] == [] and not box.rows and box.empty.isVisibleTo(box)
+
+
+def test_conflict_from_another_program_is_shown_on_the_macro_row(qapp, window, monkeypatch):
+    win = window
+    api, found = _generic_keyboard(win, monkeypatch)
+    win.go(f"periph:{found[0].key}")
+    from syntra_studio.gui.keyboard_boxes import MacrosBox
+
+    box = win.periph_page.findChildren(MacrosBox)[0]
+    win.keyboard_service.backend = type("B", (), {"start": lambda s, f: None, "stop": lambda s: None,
+                                                  "apply": lambda s, w: {k: "Esta combinação já é usada por outro programa." for k in w}})()
+    win.keyboard_service._started = True
+    box._add()
+    row = box.rows["m1"]
+    row._combo("Ctrl+Alt+K")
+    row.value.setText("x")
+    row.value.editingFinished.emit()
+    assert "outro programa" in row.status.text() and not row.status.isHidden()
+
+
+def test_autoclick_box_saves_combo_button_interval_and_reports_state(qapp, window, monkeypatch):
+    from syntra_studio.gui.keyboard_boxes import AutoClickBox
+
+    win = window
+    api, found = _generic_keyboard(win, monkeypatch)
+    win.go(f"periph:{found[0].key}")
+    box = win.periph_page.findChildren(AutoClickBox)[0]
+    win.keyboard_service.backend = type("B", (), {"start": lambda s, f: None, "stop": lambda s: None,
+                                                  "apply": lambda s, w: {}})()
+    win.keyboard_service._started = True
+    assert box.status.text() == "Desligado."
+    box.enabled.setChecked(True)
+    box._combo("F7")
+    box.button.setCurrentIndex(box.button.findData("middle"))
+    box.interval.setValue(250)
+    box.interval.editingFinished.emit()
+    assert win.manager.config.keyboard["autoclick"] == {"enabled": True, "combo": "F7", "interval_ms": 250, "button": "middle"}
+    assert "F7" in box.status.text()
+    win.keyboard_service.clicker.start("left", 10)               # ligou pela combinação: a caixa mostra que está clicando
+    assert _wait(qapp, lambda: "Clicando" in box.status.text())
+    win.keyboard_service.clicker.stop()
+    assert _wait(qapp, lambda: "Pronto" in box.status.text())
+
+
+def test_keyboard_already_controlled_by_syntra_is_not_listed_as_generic(qapp, window, monkeypatch):
+    win = window
+    kb = next(d for d in win.devices)
+    kb.usb_ids = (0x1A2C, 0x0E24)
+    api, found = _generic_keyboard(win, monkeypatch)
+    assert win.peripherals == []                                 # mesmo VID:PID de um aparelho com luz
+    kb.usb_ids = None
+    win._periph_apply(win._periph_raw)
+    assert [p.name for p in win.peripherals] == ["Teclado Genérico"]
+
+
+def test_matrix_keyboard_device_page_gets_the_autoclick_box(qapp, window):
+    from syntra_studio.gui.keyboard_boxes import AutoClickBox, MacrosBox
+
+    win = window
+    plain = win.devices[0]
+    win.go(f"dev:{plain.id}")
+    assert not win.stack.currentWidget().findChildren(AutoClickBox)          # sem teclas em matriz: não é teclado
+    zone = plain.zones[0]
+    zone.matrix = (1, zone.led_count)                                        # vira um "teclado" de uma linha
+    win.go("all")
+    win.go(f"dev:{plain.id}")
+    page = win.stack.currentWidget()
+    assert page.findChildren(AutoClickBox) and not page.findChildren(MacrosBox)
+
+
+def test_keyboard_keys_are_captured_with_modifiers_and_numpad(qapp):
+    from PySide6.QtCore import QEvent, Qt
+    from PySide6.QtGui import QKeyEvent
+
+    from syntra_studio.gui.keyboard_boxes import ComboButton
+
+    got = []
+    b = ComboButton("", got.append)
+    b._start()
+    b.keyPressEvent(QKeyEvent(QEvent.KeyPress, Qt.Key_F5, Qt.ControlModifier | Qt.ShiftModifier))
+    assert got == ["Ctrl+Shift+F5"] and not b.recording and b.text() == "Ctrl+Shift+F5"
+    b._start()
+    b.keyPressEvent(QKeyEvent(QEvent.KeyPress, Qt.Key_Shift, Qt.ShiftModifier))      # só o modificador: continua esperando
+    assert b.recording
+    b.keyPressEvent(QKeyEvent(QEvent.KeyPress, Qt.Key_5, Qt.KeypadModifier))
+    assert got[-1] == "Num5"
+    b._start()
+    b.keyPressEvent(QKeyEvent(QEvent.KeyPress, Qt.Key_Escape, Qt.NoModifier))        # Esc cancela
+    assert not b.recording and got[-1] == "Num5"

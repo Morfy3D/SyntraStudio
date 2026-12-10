@@ -80,6 +80,9 @@ class Config:
     # Calibração de cor de cada aparelho: {dispositivo: [vermelho, verde, azul]} de 0 a 1. É do hardware, não do
     # efeito: perfis, "Todos" e "Restaurar padrões" não mexem
     calibration: dict[str, list[float]] = field(default_factory=dict)
+    # Teclado genérico: {"macros": [{"id", "name", "combo", "kind", "value", "delay_ms", "enabled"}],
+    # "autoclick": {"enabled", "combo", "interval_ms", "button"}} (ver ``keyboard_model``)
+    keyboard: dict = field(default_factory=dict)
 
     @classmethod
     def load(cls, path: Path | None = None) -> "Config":
@@ -106,6 +109,7 @@ class Config:
             canvas=raw.get("canvas") if isinstance(raw.get("canvas"), dict) else {},
             games=raw.get("games") if isinstance(raw.get("games"), dict) else {},
             overlay=raw.get("overlay") if isinstance(raw.get("overlay"), dict) else {},
+            keyboard=raw.get("keyboard") if isinstance(raw.get("keyboard"), dict) else {},
             icue_enabled=bool(raw.get("icue_enabled", False)),
             zone_order={k: [int(x) for x in v] for k, v in (raw.get("zone_order") or {}).items()
                         if isinstance(v, list)},

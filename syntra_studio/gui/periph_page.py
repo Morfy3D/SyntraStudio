@@ -11,8 +11,8 @@ from .mouse_panel import MousePanel
 from .pages import page_base, section
 from .widgets import ThemedWidget, ToggleSwitch, button, label, paint_device_card
 
-KIND_ICON = {"mouse": "mouse", "headset": "headset"}
-KIND_NAME = {"mouse": "Mouse", "headset": "Fone"}
+KIND_ICON = {"mouse": "mouse", "headset": "headset", "keyboard": "keyboard"}
+KIND_NAME = {"mouse": "Mouse", "headset": "Fone", "keyboard": "Teclado"}
 # o que o software oficial de cada aparelho faz (telas enviadas pelo usuário) e o Syntra ainda não
 PLANNED = {
     "mouse": ("<b>Botões</b> e <b>macros</b>, <b>DPI</b> (estágios), <b>taxa de polling</b>, <b>perfis</b>, <b>bateria</b> e "
@@ -62,7 +62,14 @@ class PeriphPage(QWidget):
 
         if periph.kind == "mouse" and winmouse.supported():
             lay.addWidget(self._windows_section())
-        if periph.controllable:
+        if periph.kind == "keyboard":
+            from .keyboard_boxes import AutoClickBox, MacrosBox, StickyLocksBox
+
+            self.keys_box = StickyLocksBox(win)
+            lay.addWidget(self.keys_box)
+            lay.addWidget(MacrosBox(win))
+            lay.addWidget(AutoClickBox(win))
+        elif periph.controllable:
             self.panel = MousePanel(win, self.dev_id)
             lay.addWidget(self.panel)
         elif periph.kind == "mouse":
