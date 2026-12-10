@@ -184,3 +184,11 @@ def test_ble_power_scripts():
     en = bp.enable_script(ids, 25, r"C:\x\m.json")
     assert en.startswith("Start-Sleep -Seconds 25") and "Remove-Item" in en
     assert "''" in bp._quote("a'b")
+
+
+def test_ui_scale_for_large_screens():
+    from syntra_studio.gui.app import ui_scale_for
+
+    assert ui_scale_for(1080) == 1.0 and ui_scale_for(1152) == 1.0   # 1440p a 125% do Windows já fica certo
+    assert ui_scale_for(1440) == 1.35                                 # QHD sem ampliação
+    assert ui_scale_for(2160) == 1.5                                  # 4K sem ampliação (limite)

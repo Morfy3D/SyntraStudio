@@ -419,11 +419,16 @@ class MainWindow(QMainWindow):
         self.fans_page = FansPage(self)
         self.isengard_page = IsengardPage(self)
         self.round5_page = Round5Page(self)
+        from .boost_notice import BoostController
+        from .optimize_page import OptimizePage
         from .overlay_page import OverlayPage
         from .overlay_window import OverlayController
 
+        self.boost = BoostController(self)
+
         self.overlay = OverlayController(self)
         self.overlay_page = OverlayPage(self)
+        self.optimize_page = OptimizePage(self)
         self.profiles_page = ProfilesPage(self)
         self.settings_page = SettingsPage(self)
         from .home_page import HomePage
@@ -435,7 +440,7 @@ class MainWindow(QMainWindow):
         self.photos.register("isengard", "SuperFrame Isengard", "")
         self.device_page: DevicePage | None = None
         for p in (self.home_page, self.all_page, self.canvas_page, self.games_page, self.fans_page, self.isengard_page,
-                  self.round5_page, self.overlay_page,
+                  self.round5_page, self.overlay_page, self.optimize_page,
                   self.profiles_page, self.settings_page):
             self.stack.addWidget(p)
 
@@ -482,6 +487,7 @@ class MainWindow(QMainWindow):
         lay.addSpacing(8)
         for key, text, icon in (("home", "Início", "home"), ("devices", "Dispositivos", "monitor"),
                                 ("fans", "Fans", "fan"), ("overlay", "Overlay", "gauge"),
+                                ("optimize", "Otimização", "bolt"),
                                 ("profiles", "Perfis", "profiles"),
                                 ("settings", "Ajustes", "settings")):
             lay.addWidget(self._nav_side(key, text, icon))
@@ -699,6 +705,7 @@ class MainWindow(QMainWindow):
             self.stack.setCurrentWidget({"home": self.home_page, "all": self.all_page, "canvas": self.canvas_page, "games": self.games_page,
                                          "fans": self.fans_page, "isengard": self.isengard_page,
                                          "round5": self.round5_page, "overlay": self.overlay_page,
+                                         "optimize": self.optimize_page,
                                          "profiles": self.profiles_page, "settings": self.settings_page}[key])
         self.current = key
         if not key.startswith("dev:"):
@@ -1395,6 +1402,7 @@ class MainWindow(QMainWindow):
             self.scan()
         self._update_status()
         self._watch_games()
+        self.boost.tick()
         self._watch_conflicts()
         self._watch_icue()
         if self.stack.currentWidget() is self.settings_page:
@@ -1511,6 +1519,7 @@ class MainWindow(QMainWindow):
 
     def quit(self) -> None:
         self._quitting = True
+        self.boost.shutdown()
         self.close()
 
     def closeEvent(self, ev) -> None:
@@ -1613,6 +1622,30 @@ def _listen_for_instances(win: "MainWindow") -> QLocalServer | None:
     return server
 
 
+def ui_scale_for(logical_height: int) -> float:
+    """Fator de tamanho da interface para telas grandes sem ampliação do Windows (QHD, 4K...).
+
+    A interface foi desenhada para 1080p: numa tela de 1440 linhas lógicas ela ficava com 75% do tamanho.
+    Telas até 1200 linhas ficam como estão; acima disso cresce na proporção (no máximo 1,5x).
+    """
+    if logical_height <= 1200:
+        return 1.0
+    return round(min(1.5, logical_height / 1080) * 20) / 20
+
+
+def auto_ui_scale() -> float:
+    if sys.platform != "win32":
+        return 1.0
+    try:
+        import ctypes
+
+        user32 = ctypes.windll.user32
+        dpi = int(user32.GetDpiForSystem()) if hasattr(user32, "GetDpiForSystem") else 96
+        return ui_scale_for(int(user32.GetSystemMetrics(1) * 96 / max(96, dpi)))  # SM_CYSCREEN, em pixels lógicos
+    except Exception:  # noqa: BLE001
+        return 1.0
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="syntra-studio")
     p.add_argument("--minimized", action="store_true", help="inicia escondido na bandeja")
@@ -1629,6 +1662,11 @@ def main(argv: list[str] | None = None) -> int:
 
     log.info("Syntra Studio %s iniciando", __version__)
     configure_video_decoding()
+    if not os.environ.get("QT_SCALE_FACTOR"):
+        scale = auto_ui_scale()
+        if scale > 1.0:
+            os.environ["QT_SCALE_FACTOR"] = str(scale)  # tem de valer antes de criar o QApplication
+            log.info("tela grande: interface ampliada para %d%%", round(scale * 100))
     QApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
     app = QApplication(sys.argv[:1])
     app.setApplicationName("Syntra Studio")

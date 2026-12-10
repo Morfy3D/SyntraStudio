@@ -1215,3 +1215,31 @@ def test_ram_sticks_become_one_device(tmp_path):
     sent = [r for r in backend.received if r.cmd == "leds"]
     assert [r.index for r in sent][-2:] == [2, 3]
     assert sent[-2].args[0][0] == RGB(0x11, 0x22, 0x33) and sent[-1].args[0][0] == RGB(255, 0, 0)
+
+
+def test_optimize_page_and_game_mode_notice(qapp, window, monkeypatch):
+    from syntra_studio import optimizer
+
+    window.go("optimize")
+    assert window.stack.currentWidget() is window.optimize_page
+    page = window.optimize_page
+    page.game_mode.setChecked(True)
+    page.game_hotkeys.setChecked(True)
+    assert window.prefs.optimizer["game_mode"] is True and window.prefs.optimizer["game_hotkeys"] is True
+    page.cats["updates"].setChecked(True)
+    assert "updates" in window.prefs.optimizer["clean"]
+    # sem mexer no PC real: limpeza, RAM e atalhos viram simulações
+    monkeypatch.setattr(optimizer, "clean", lambda cats, *a, **k: optimizer.CleanReport(
+        {"temp": optimizer.CleanItem("temp", files=3, bytes=3 * 1024 * 1024)}))
+    monkeypatch.setattr(optimizer, "free_ram", lambda *a, **k: optimizer.RamReport(freed=512 * 1024 * 1024, processes=9))
+    monkeypatch.setattr(optimizer, "hotkey_enabled", lambda kind: True)
+    monkeypatch.setattr(optimizer, "set_hotkey", lambda kind, on: True)
+    assert window.boost.booster.start("Jogo de teste")
+    notice = window.boost.notice
+    assert _wait(qapp, lambda: notice.isVisible() and not notice.working, 8000)
+    labels = dict(notice.rows)
+    assert labels["RAM liberada"] == "512,0 MB" and labels["Arquivos removidos"].startswith("3,0 MB")
+    assert "Teclas de aderência" in labels
+    assert "Jogo de teste" in page.last.text()
+    window.boost.shutdown()  # devolve os atalhos como estavam
+    assert not window.boost.booster._restore
