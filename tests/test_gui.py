@@ -1329,4 +1329,4 @@ def test_mouse_page_has_windows_settings_and_planned_features(qapp, window, monk
     page._wm_reset()
     assert ("reset", 0) in fake.calls and page._wm_rows[0][0].value() == 10
     text = " ".join(w.text() for w in page.findChildren(type(win.dev_empty)))
-    assert "5 níveis" in text and "personalizável" in text
+    assert "DPI" in text and "taxa de polling" in text and "personalizável" in text
