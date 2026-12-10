@@ -1277,9 +1277,56 @@ def test_mouse_and_headset_cards_appear_in_strip_and_home(qapp, window, monkeypa
     mouse = next(p for p in found if p.ids == "04D9:FC5D")
     win.go(f"periph:{mouse.key}")
     assert win.current == f"periph:{mouse.key}" and win.strip.isVisibleTo(win)
-    assert "ainda não controla a luz" in " ".join(w.text() for w in win.periph_page.findChildren(type(win.dev_empty)))
+    assert "nada é enviado a ele" in " ".join(w.text() for w in win.periph_page.findChildren(type(win.dev_empty)))
     # o aparelho sumiu da lista do Windows: a tela volta para Todos
     win._periph_done([])
     assert win.current == "all" and not any(k.startswith("periph:") for k in win.nav_items)
     # peripheral não entra em Todos nem no motor
     assert all(not getattr(d, "kind", "").startswith("periph") for d in win.devices)
+
+
+def test_mouse_page_has_windows_settings_and_planned_features(qapp, window, monkeypatch):
+    from syntra_studio import inventory, winmouse
+    from tests.test_inventory import RAW
+
+    class Fake:
+        def __init__(self):
+            self.v = winmouse.MouseSettings(speed=7, scroll=4, double_click=450, precision=False)
+            self.calls = []
+
+        def read(self):
+            return self.v
+
+        def set_speed(self, v):
+            self.calls.append(("speed", v)); self.v.speed = v; return True
+
+        def set_precision(self, on):
+            self.calls.append(("precision", on)); self.v.precision = on; return True
+
+        def set_scroll(self, v):
+            self.calls.append(("scroll", v)); return True
+
+        def set_double_click(self, v):
+            self.calls.append(("dbl", v)); return True
+
+        def reset(self):
+            self.v = winmouse.MouseSettings(); self.calls.append(("reset", 0)); return True
+
+    fake = Fake()
+    monkeypatch.setattr(winmouse, "supported", lambda: True)
+    monkeypatch.setattr(winmouse, "WinMouse", lambda: fake)
+    win = window
+    found = inventory.parse(RAW).peripherals
+    win._periph_done(found)
+    mouse = next(p for p in found if p.kind == "mouse" and p.ids == "04D9:FC5D")
+    win.go(f"periph:{mouse.key}")
+    page = win.periph_page
+    assert page._wm_rows[0][0].value() == 7 and not page.precision.isChecked()   # lê o que o Windows tem
+    assert fake.calls == []                                                       # abrir a página não grava nada
+    page._wm_rows[0][0].setValue(12)
+    page.precision.setChecked(True)
+    assert ("speed", 12) in fake.calls and ("precision", True) in fake.calls
+    page._wm_reset()
+    assert ("reset", 0) in fake.calls and page._wm_rows[0][0].value() == 10
+    text = " ".join(w.text() for w in page.findChildren(type(win.dev_empty)))
+    assert "5 níveis" in text and "personalizável" in text

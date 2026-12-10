@@ -3,14 +3,23 @@ from __future__ import annotations
 
 from PySide6.QtCore import QRectF, Qt
 from PySide6.QtGui import QPainter
-from PySide6.QtWidgets import QHBoxLayout, QWidget
+from PySide6.QtWidgets import QHBoxLayout, QSlider, QWidget
 
+from .. import winmouse
 from .device_photos import photo_menu
 from .pages import page_base, section
-from .widgets import ThemedWidget, button, label, paint_device_card
+from .widgets import ThemedWidget, ToggleSwitch, button, label, paint_device_card
 
 KIND_ICON = {"mouse": "mouse", "headset": "headset"}
 KIND_NAME = {"mouse": "Mouse", "headset": "Fone"}
+# o que o software oficial de cada aparelho faz (telas enviadas pelo usuário) e o Syntra ainda não
+PLANNED = {
+    "mouse": ("<b>Botões</b> (1 a 8 e roda), <b>DPI</b> (5 níveis), <b>taxa de polling</b> (125 a 1000 Hz), "
+              "<b>5 perfis</b> e <b>luz</b> (respiração, arco-íris, acesa, onda, sem rastro, reativo, pisca, desligada; "
+              "brilho e velocidade)."),
+    "headset": ("<b>Equalizador</b>, <b>Footstep Booster</b>, <b>som espacial</b>, <b>microfone</b> (ganho e tom lateral), "
+                "<b>iluminação</b>, volume e bateria."),
+}
 
 
 class _Card(QWidget, ThemedWidget):
@@ -51,11 +60,61 @@ class PeriphPage(QWidget):
         il.addWidget(photo, 0, Qt.AlignLeft)
         lay.addWidget(info)
 
-        light, ll = section("Iluminação")
-        ll.addWidget(label("O Syntra Studio ainda não controla a luz deste aparelho: o protocolo dele está em estudo e "
-                           "nada é enviado a ele. Por enquanto ele só é identificado aqui e no Início.", "small", wrap=True))
+        if periph.kind == "mouse" and winmouse.supported():
+            lay.addWidget(self._windows_section())
+        light, ll = section("Recursos do aparelho", "O que o software do fabricante faz e o Syntra Studio ainda não.")
+        todo = PLANNED.get(periph.kind, "")
+        ll.addWidget(label(todo + "<br><br>O protocolo deste aparelho está em estudo: nada é enviado a ele por enquanto. "
+                           "A luz, quando chegar, será personalizável (cores e efeitos à sua escolha).", "small", wrap=True))
         lay.addWidget(light)
         lay.addStretch()
+
+    # -- ajustes do Windows (valem para qualquer mouse) --------------------------------------------------------
+    def _windows_section(self) -> QWidget:
+        box, bl = section("Ajustes do mouse no Windows",
+                          "São os mesmos do Painel de Controle e valem para todos os mouses; o Windows guarda sozinho.")
+        self.wm = winmouse.WinMouse()
+        cur = self.wm.read()
+        self._wm_busy = True
+
+        def row(text: str, lo: int, hi: int, val: int, unit: str, on_change) -> None:
+            line = QHBoxLayout()
+            line.addWidget(label(text, "field"))
+            sl = QSlider(Qt.Horizontal)
+            sl.setRange(lo, hi)
+            sl.setValue(val)
+            sl.setMinimumWidth(180)
+            vl = label(f"{val}{unit}", "value")
+            sl.valueChanged.connect(lambda v: vl.setText(f"{v}{unit}"))
+            sl.valueChanged.connect(lambda v: None if self._wm_busy or sl.isSliderDown() else on_change(v))
+            sl.sliderReleased.connect(lambda: on_change(sl.value()))
+            line.addWidget(sl, 1)
+            line.addWidget(vl)
+            bl.addLayout(line)
+            self._wm_rows.append((sl, vl, unit))
+
+        self._wm_rows: list = []
+        row("Velocidade do ponteiro", *winmouse.SPEED_RANGE, cur.speed, "", self.wm.set_speed)
+        row("Rolagem (linhas por clique)", *winmouse.SCROLL_RANGE, cur.scroll, "", self.wm.set_scroll)
+        row("Duplo clique", *winmouse.DOUBLE_CLICK_RANGE, cur.double_click, " ms", self.wm.set_double_click)
+        self.precision = ToggleSwitch("Aceleração (aprimorar a precisão do ponteiro)", cur.precision)
+        self.precision.toggled.connect(lambda on: None if self._wm_busy else self.wm.set_precision(on))
+        bl.addWidget(self.precision)
+        reset = button("Restaurar padrão do Windows", "quiet")
+        reset.clicked.connect(self._wm_reset)
+        bl.addWidget(reset, 0, Qt.AlignLeft)
+        self._wm_busy = False
+        return box
+
+    def _wm_reset(self) -> None:
+        self.wm.reset()
+        cur = self.wm.read()
+        self._wm_busy = True
+        for (sl, vl, unit), v in zip(self._wm_rows, (cur.speed, cur.scroll, cur.double_click)):
+            sl.setValue(v)
+            vl.setText(f"{v}{unit}")
+        self.precision.setChecked(cur.precision)
+        self._wm_busy = False
 
     @property
     def dev_id(self) -> str:
