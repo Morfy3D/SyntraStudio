@@ -20,6 +20,9 @@ ICONS = {
     "custom": ("brush", VIOLET), "fx:screen": ("monitor", CYAN), "fx:media": ("play", VIOLET),
     "fx:cyber_rain": ("rain", CYAN), "fx:hyperspace": ("meteor", VIOLET), "fx:matrix": ("matrix", CYAN),
     "fx:fireplace": ("flame", VIOLET), "fx:arctic": ("snow", CYAN), "fx:aurora": ("sparkles", CYAN),
+    # efeitos nativos do mouse (rascunho em ``mouse_model``)
+    "m:steady": ("ring", CYAN), "m:breathing": ("wave", VIOLET), "m:neon": ("rainbow", CYAN),
+    "m:streaming": ("color_wave", CYAN), "m:off": ("power_off", VIOLET),
 }
 
 

@@ -1,0 +1,512 @@
+"""Rascunho das funções do Redragon Vampire Elite M686 (as do software oficial), no estilo do Syntra.
+
+Nada aqui é enviado ao mouse: o protocolo ainda está em estudo (``docs/hardware/redragon-m686-mouse.md``). O que a pessoa
+escolhe fica guardado no ``ui.json`` (``mouse_model.MouseDraft``) e vale como ponto de partida quando o envio existir.
+"""
+from __future__ import annotations
+
+from pathlib import Path
+
+from PySide6.QtCore import QTimer, Qt
+from PySide6.QtGui import QColor
+from PySide6.QtWidgets import (QColorDialog, QComboBox, QFileDialog, QGridLayout, QHBoxLayout, QInputDialog, QListWidget,
+                               QSlider, QSpinBox, QVBoxLayout, QWidget)
+
+from .. import mouse_model as mm
+from .effect_tiles import SWATCHES, EffectTiles, HueStrip, Swatch
+from .pages import section
+from .widgets import ChipGroup, LightBar, ToggleSwitch, button, label
+
+NOTE = ("<b>Rascunho:</b> o Syntra Studio ainda não envia nada ao mouse (o protocolo do M686 está em estudo). "
+        "O que você escolher aqui fica guardado e será gravado no mouse quando o envio estiver confirmado.")
+
+
+def _slider(lo: int, hi: int, val: int, step: int = 1) -> QSlider:
+    sl = QSlider(Qt.Horizontal)
+    sl.setRange(lo, hi)
+    sl.setSingleStep(step)
+    sl.setPageStep(step * 5)
+    sl.setValue(val)
+    sl.setMinimumWidth(180)
+    return sl
+
+
+class MousePanel(QWidget):
+    def __init__(self, win, dev_id: str) -> None:
+        super().__init__()
+        self.setObjectName("clear")
+        self.win, self.dev_id = win, dev_id
+        self.draft = mm.MouseDraft.from_dict(win.prefs.devices.get(dev_id, {}).get("mouse"))
+        self._busy = True
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.setInterval(400)
+        self._timer.timeout.connect(self._flush)
+        col = QVBoxLayout(self)
+        col.setContentsMargins(0, 0, 0, 0)
+        col.setSpacing(16)
+        for build in (self._build_profile, self._build_light, self._build_dpi, self._build_buttons, self._build_polling,
+                      self._build_macros):
+            col.addWidget(build())
+        self._busy = False
+        self._load()
+
+    # -- estado ------------------------------------------------------------------------------------------------
+    @property
+    def prof(self) -> mm.MouseProfile:
+        return self.draft.current
+
+    def _changed(self) -> None:
+        if not self._busy:
+            self._timer.start()
+
+    def _flush(self) -> None:
+        self.win.prefs.set_device(self.dev_id, mouse=self.draft.to_dict())
+        self.win.prefs.save()
+
+    def flush(self) -> None:
+        """Grava já (a página fecha ou os testes conferem)."""
+        self._timer.stop()
+        self._flush()
+
+    def _load(self) -> None:
+        """Mostra o perfil atual em todos os controles."""
+        self._busy = True
+        p = self.prof
+        self.profile_chips.set_value(str(self.draft.active))
+        self.effects.set_value("m:" + p.light.effect)
+        self.bright.setValue(p.light.brightness)
+        self.speed.setValue(p.light.speed)
+        self.logo.set_value(p.light.logo_effect)
+        self._set_color(p.light.color, store=False)
+        for i, row in enumerate(self.dpi_rows):
+            s = p.dpi[i]
+            row["on"].setChecked(s.enabled)
+            row["sw"].color = s.color
+            row["sw"].update()
+            row["sl"].setValue(s.value)
+            row["val"].setText(f"{s.value}")
+        self.dpi_active.set_value(str(p.dpi_active))
+        self.dpi_effect.set_value(p.dpi_effect)
+        self.dpi_speed.setValue(p.dpi_effect_speed)
+        self.polling.set_value(str(p.polling))
+        self._fill_macro_list()
+        self._refill_button_macros()
+        for i, row in enumerate(self.button_rows):
+            keys = [k for k, _ in mm.BUTTON_ACTIONS]
+            row["act"].setCurrentIndex(keys.index(p.buttons[i].action))
+            row["mac"].setVisible(p.buttons[i].action == "macro")
+            row["mac"].setCurrentIndex(max(0, p.buttons[i].macro))
+        self._preview()
+        self._busy = False
+
+    # -- perfil ------------------------------------------------------------------------------------------------
+    def _build_profile(self) -> QWidget:
+        box, bl = section("Perfil do mouse", "O mouse guarda 5 perfis, como no software do fabricante.", icon="mouse")
+        bl.addWidget(label(NOTE, "small", wrap=True))
+        self.profile_chips = ChipGroup([(str(i), p.name) for i, p in enumerate(self.draft.profiles)])
+        self.profile_chips.changed.connect(self._pick_profile)
+        bl.addWidget(self.profile_chips)
+        row = QHBoxLayout()
+        for text, fn in (("Renomear", self._rename), ("Importar perfil…", self._import), ("Exportar perfil…", self._export),
+                         ("Restaurar padrão", self._restore)):
+            b = button(text, "quiet")
+            b.clicked.connect(fn)
+            row.addWidget(b)
+        self.write_btn = button("Gravar no mouse", "primary")
+        self.write_btn.setEnabled(False)
+        self.write_btn.setToolTip("Ainda sem protocolo confirmado: nada é enviado ao mouse.")
+        row.addStretch(1)
+        row.addWidget(self.write_btn)
+        bl.addLayout(row)
+        return box
+
+    def _pick_profile(self, key: str) -> None:
+        self.draft.active = int(key)
+        self._load()
+        self._changed()
+
+    def _rename(self) -> None:
+        name, ok = QInputDialog.getText(self, "Renomear perfil", "Nome do perfil:", text=self.prof.name)
+        if ok and name.strip():
+            self.prof.name = name.strip()[:40]
+            self.profile_chips.buttons[str(self.draft.active)].setText(self.prof.name)
+            self._changed()
+
+    def _restore(self) -> None:
+        i = self.draft.active
+        self.draft.profiles[i] = mm.MouseProfile(name=f"Perfil {i + 1}")
+        self.profile_chips.buttons[str(i)].setText(self.prof.name)
+        self._load()
+        self._changed()
+
+    def _export(self) -> None:
+        path, _ = QFileDialog.getSaveFileName(self, "Exportar perfil", f"{self.prof.name}.json", "Perfil (*.json)")
+        if path:
+            Path(path).write_text(mm.export_profile(self.prof), encoding="utf-8")
+
+    def _import(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(self, "Importar perfil", "", "Perfil (*.json)")
+        if not path:
+            return
+        try:
+            prof = mm.import_profile(Path(path).read_text(encoding="utf-8"), self.draft.active)
+        except (OSError, ValueError) as e:
+            self.win.toast(f"Não deu para importar: {e}")
+            return
+        self.draft.profiles[self.draft.active] = prof
+        self.profile_chips.buttons[str(self.draft.active)].setText(prof.name)
+        self._load()
+        self._changed()
+
+    # -- luz ---------------------------------------------------------------------------------------------------
+    def _build_light(self) -> QWidget:
+        box, bl = section("Luz", "Efeito nativo do mouse, brilho, velocidade e cor à sua escolha.", icon="sparkles")
+        self.effects = EffectTiles([("m:" + k, t) for k, t in mm.LED_EFFECTS], columns=5)
+        self.effects.changed.connect(self._effect)
+        bl.addWidget(self.effects)
+        self.preview = LightBar(8)
+        bl.addWidget(self.preview)
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(14)
+        grid.setVerticalSpacing(10)
+        self.bright = _slider(0, 100, 100)
+        self.speed = _slider(0, 100, 50)
+        self.bright_v, self.speed_v = label("100%", "value"), label("50%", "value")
+        for r, (text, sl, vl) in enumerate((("Brilho", self.bright, self.bright_v), ("Velocidade", self.speed, self.speed_v))):
+            grid.addWidget(label(text, "field"), r, 0)
+            grid.addWidget(sl, r, 1)
+            grid.addWidget(vl, r, 2)
+        self.bright.valueChanged.connect(self._bright)
+        self.speed.valueChanged.connect(self._speed)
+        grid.setColumnStretch(1, 1)
+        bl.addLayout(grid)
+        bl.addWidget(label("Cor", "field"))
+        self.hue = HueStrip()
+        self.hue.picked.connect(lambda c: self._set_color(c))
+        bl.addWidget(self.hue)
+        sw = QHBoxLayout()
+        for c in SWATCHES:
+            s = Swatch(c)
+            s.clicked.connect(lambda _=False, c=c: self._set_color(c))
+            sw.addWidget(s)
+        sw.addSpacing(10)
+        self.rgb_spins = []
+        for ch in "RGB":
+            sw.addWidget(label(ch, "field"))
+            sp = QSpinBox()
+            sp.setRange(0, 255)
+            sp.valueChanged.connect(self._rgb_typed)
+            sw.addWidget(sp)
+            self.rgb_spins.append(sp)
+        sw.addStretch(1)
+        bl.addLayout(sw)
+        bl.addWidget(label("Logo", "field"))
+        self.logo = ChipGroup(list(mm.LED_EFFECTS))
+        self.logo.changed.connect(self._logo)
+        bl.addWidget(self.logo)
+        return box
+
+    def _effect(self, key: str) -> None:
+        self.prof.light.effect = key.removeprefix("m:")
+        self.effects.set_value(key)
+        self._preview()
+        self._changed()
+
+    def _bright(self, v: int) -> None:
+        self.bright_v.setText(f"{v}%")
+        self.prof.light.brightness = v
+        self._preview()
+        self._changed()
+
+    def _speed(self, v: int) -> None:
+        self.speed_v.setText(f"{v}%")
+        self.prof.light.speed = v
+        self._changed()
+
+    def _logo(self, key: str) -> None:
+        self.prof.light.logo_effect = key
+        self.logo.set_value(key)
+        self._changed()
+
+    def _set_color(self, color: str, store: bool = True) -> None:
+        c = QColor(color)
+        was, self._busy = self._busy, True
+        for sp, v in zip(self.rgb_spins, (c.red(), c.green(), c.blue())):
+            sp.setValue(v)
+        self.hue.set_color(c.name())
+        self._busy = was
+        if store:
+            self.prof.light.color = c.name()
+            self._preview()
+            self._changed()
+
+    def _rgb_typed(self, _v: int) -> None:
+        if self._busy:
+            return
+        c = QColor(*(sp.value() for sp in self.rgb_spins))
+        self.prof.light.color = c.name()
+        self.hue.set_color(c.name())
+        self._preview()
+        self._changed()
+
+    def _preview(self) -> None:
+        self.preview.set_colors(mm.preview_colors(self.prof.light))
+
+    # -- DPI ---------------------------------------------------------------------------------------------------
+    def _build_dpi(self) -> QWidget:
+        box, bl = section("DPI", "Cinco estágios, cada um com a sua cor; os desligados são pulados ao trocar de DPI.",
+                          icon="pulse")
+        self.dpi_rows: list[dict] = []
+        for i in range(mm.DPI_STAGE_COUNT):
+            line = QHBoxLayout()
+            on = ToggleSwitch(f"Estágio {i + 1}", True)
+            on.setMinimumWidth(150)
+            sw = Swatch("#ff1744")
+            sl = _slider(mm.DPI_MIN, mm.DPI_MAX, 1000, mm.DPI_STEP)
+            val = label("1000", "value")
+            val.setMinimumWidth(46)
+            on.toggled.connect(lambda v, i=i: self._dpi_on(i, v))
+            sw.clicked.connect(lambda _=False, i=i: self._dpi_color(i))
+            sl.valueChanged.connect(lambda v, i=i: self._dpi_value(i, v))
+            for w in (on, sw):
+                line.addWidget(w)
+            line.addWidget(sl, 1)
+            line.addWidget(val)
+            bl.addLayout(line)
+            self.dpi_rows.append({"on": on, "sw": sw, "sl": sl, "val": val})
+        bl.addWidget(label("Estágio ao ligar", "field"))
+        self.dpi_active = ChipGroup([(str(i), f"{i + 1}") for i in range(mm.DPI_STAGE_COUNT)])
+        self.dpi_active.changed.connect(self._dpi_active)
+        bl.addWidget(self.dpi_active)
+        bl.addWidget(label("Efeito da luz do DPI", "field"))
+        self.dpi_effect = ChipGroup(list(mm.DPI_EFFECTS))
+        self.dpi_effect.changed.connect(self._dpi_effect)
+        bl.addWidget(self.dpi_effect)
+        line = QHBoxLayout()
+        line.addWidget(label("Velocidade", "field"))
+        self.dpi_speed = _slider(0, 100, 50)
+        self.dpi_speed.valueChanged.connect(self._dpi_speed)
+        line.addWidget(self.dpi_speed, 1)
+        bl.addLayout(line)
+        return box
+
+    def _dpi_on(self, i: int, on: bool) -> None:
+        if self._busy:
+            return
+        if not on and len(self.prof.enabled_dpi()) <= 1:   # o software oficial também exige um estágio ligado
+            self._busy = True
+            self.dpi_rows[i]["on"].setChecked(True)
+            self._busy = False
+            return
+        self.prof.dpi[i].enabled = on
+        if not on and self.prof.dpi_active == i:
+            self.prof.dpi_active = self.prof.enabled_dpi()[0]
+            self.dpi_active.set_value(str(self.prof.dpi_active))
+        self._changed()
+
+    def _dpi_value(self, i: int, v: int) -> None:
+        v = mm.snap_dpi(v)
+        self.dpi_rows[i]["val"].setText(f"{v}")
+        self.prof.dpi[i].value = v
+        self._changed()
+
+    def _dpi_color(self, i: int) -> None:
+        c = QColorDialog.getColor(QColor(self.prof.dpi[i].color), self, f"Cor do estágio {i + 1}")
+        if c.isValid():
+            self.set_dpi_color(i, c.name())
+
+    def set_dpi_color(self, i: int, color: str) -> None:
+        self.prof.dpi[i].color = color
+        self.dpi_rows[i]["sw"].color = color
+        self.dpi_rows[i]["sw"].update()
+        self._changed()
+
+    def _dpi_active(self, key: str) -> None:
+        i = int(key)
+        if not self.prof.dpi[i].enabled:
+            self.dpi_active.set_value(str(self.prof.dpi_active))
+            return
+        self.prof.dpi_active = i
+        self.dpi_active.set_value(key)
+        self._changed()
+
+    def _dpi_effect(self, key: str) -> None:
+        self.prof.dpi_effect = key
+        self.dpi_effect.set_value(key)
+        self._changed()
+
+    def _dpi_speed(self, v: int) -> None:
+        self.prof.dpi_effect_speed = v
+        self._changed()
+
+    # -- botões ------------------------------------------------------------------------------------------------
+    def _build_buttons(self) -> QWidget:
+        box, bl = section("Botões", "Função de cada botão (1 a 8, na ordem do software do fabricante).", icon="mouse")
+        self.button_rows: list[dict] = []
+        for i in range(mm.BUTTON_COUNT):
+            line = QHBoxLayout()
+            line.addWidget(label(f"Botão {i + 1}", "field"))
+            act = QComboBox()
+            for k, t in mm.BUTTON_ACTIONS:
+                act.addItem(t, k)
+            mac = QComboBox()
+            mac.setVisible(False)
+            act.currentIndexChanged.connect(lambda _=0, i=i: self._button(i))
+            mac.currentIndexChanged.connect(lambda _=0, i=i: self._button(i))
+            line.addWidget(act, 1)
+            line.addWidget(mac, 1)
+            bl.addLayout(line)
+            self.button_rows.append({"act": act, "mac": mac})
+        bl.addWidget(label("Combinação de teclas e multimídia chegam junto com o envio ao mouse. "
+                           "A atribuição inicial dos botões 2 a 8 é uma suposição pela posição, não foi lida do mouse.",
+                           "small", wrap=True))
+        return box
+
+    def _button(self, i: int) -> None:
+        if self._busy:
+            return
+        row = self.button_rows[i]
+        action = row["act"].currentData()
+        row["mac"].setVisible(action == "macro")
+        b = self.prof.buttons[i]
+        b.action = action
+        b.macro = row["mac"].currentIndex() if action == "macro" and self.prof.macros else -1
+        if action == "macro" and not self.prof.macros:   # sem macro criado não há o que ligar
+            b.action = mm.DEFAULT_BUTTONS[i]
+            self._busy = True
+            row["act"].setCurrentIndex([k for k, _ in mm.BUTTON_ACTIONS].index(b.action))
+            row["mac"].setVisible(False)
+            self._busy = False
+            self.win.toast("Crie um macro antes de ligá-lo a um botão.")
+        self._changed()
+
+    def _refill_button_macros(self) -> None:
+        for row in self.button_rows:
+            row["mac"].blockSignals(True)
+            row["mac"].clear()
+            row["mac"].addItems([m.name for m in self.prof.macros])
+            row["mac"].blockSignals(False)
+
+    # -- polling e bateria -------------------------------------------------------------------------------------
+    def _build_polling(self) -> QWidget:
+        box, bl = section("Taxa de polling e bateria", icon="pulse")
+        self.polling = ChipGroup([(str(r), f"{r} Hz") for r in mm.POLLING_RATES])
+        self.polling.changed.connect(self._poll)
+        bl.addWidget(self.polling)
+        self.battery = label("Bateria: o Syntra lerá do mouse quando o protocolo estiver pronto.", "small", wrap=True)
+        bl.addWidget(self.battery)
+        return box
+
+    def _poll(self, key: str) -> None:
+        self.prof.polling = int(key)
+        self.polling.set_value(key)
+        self._changed()
+
+    # -- macros ------------------------------------------------------------------------------------------------
+    def _build_macros(self) -> QWidget:
+        box, bl = section("Macros", "Lista e repetição. A gravação das teclas chega junto com o envio ao mouse.", icon="play")
+        self.macro_list = QListWidget()
+        self.macro_list.setMinimumHeight(110)
+        self.macro_list.currentRowChanged.connect(self._macro_selected)
+        bl.addWidget(self.macro_list)
+        row = QHBoxLayout()
+        for text, fn in (("Novo macro", self._macro_new), ("Renomear", self._macro_rename), ("Excluir", self._macro_delete)):
+            b = button(text, "quiet")
+            b.clicked.connect(fn)
+            row.addWidget(b)
+        row.addStretch(1)
+        bl.addLayout(row)
+        self.repeat = ChipGroup(list(mm.REPEAT_MODES))
+        self.repeat.changed.connect(self._macro_repeat)
+        bl.addWidget(self.repeat)
+        line = QHBoxLayout()
+        line.addWidget(label("Número de vezes", "field"))
+        self.times = QSpinBox()
+        self.times.setRange(1, 999)
+        self.times.valueChanged.connect(self._macro_times)
+        line.addWidget(self.times)
+        line.addStretch(1)
+        bl.addLayout(line)
+        self.auto_delay = ToggleSwitch("Gravar o tempo entre as teclas automaticamente", True)
+        self.auto_delay.toggled.connect(self._macro_delay)
+        bl.addWidget(self.auto_delay)
+        return box
+
+    def _fill_macro_list(self, keep: int = 0) -> None:
+        self.macro_list.blockSignals(True)
+        self.macro_list.clear()
+        self.macro_list.addItems([m.name for m in self.prof.macros])
+        self.macro_list.blockSignals(False)
+        if self.prof.macros:
+            self.macro_list.setCurrentRow(max(0, min(keep, len(self.prof.macros) - 1)))
+        self._macro_selected(self.macro_list.currentRow())
+
+    def _macro_selected(self, row: int) -> None:
+        m = self.prof.macros[row] if 0 <= row < len(self.prof.macros) else None
+        was, self._busy = self._busy, True
+        for w in (self.repeat, self.times, self.auto_delay):
+            w.setEnabled(m is not None)
+        if m:
+            self.repeat.set_value(m.repeat)
+            self.times.setValue(m.times)
+            self.auto_delay.setChecked(m.auto_delay)
+        self._busy = was
+
+    def _cur_macro(self) -> mm.Macro | None:
+        r = self.macro_list.currentRow()
+        return self.prof.macros[r] if 0 <= r < len(self.prof.macros) else None
+
+    def _macro_new(self) -> None:
+        self.prof.macros.append(mm.Macro(name=f"Macro {len(self.prof.macros) + 1}"))
+        self._fill_macro_list(len(self.prof.macros) - 1)
+        self._refill_button_macros()
+        self._changed()
+
+    def _macro_rename(self) -> None:
+        m = self._cur_macro()
+        if not m:
+            return
+        name, ok = QInputDialog.getText(self, "Renomear macro", "Nome do macro:", text=m.name)
+        if ok and name.strip():
+            m.name = name.strip()[:40]
+            self._fill_macro_list(self.macro_list.currentRow())
+            self._refill_buttons_keep()
+            self._changed()
+
+    def _macro_delete(self) -> None:
+        r = self.macro_list.currentRow()
+        if not 0 <= r < len(self.prof.macros):
+            return
+        del self.prof.macros[r]
+        for i, b in enumerate(self.prof.buttons):
+            if b.action == "macro":
+                if b.macro == r:
+                    b.action, b.macro = mm.DEFAULT_BUTTONS[i], -1
+                elif b.macro > r:
+                    b.macro -= 1
+        self._load()
+        self._changed()
+
+    def _refill_buttons_keep(self) -> None:
+        self._busy = True
+        self._refill_button_macros()
+        for i, row in enumerate(self.button_rows):
+            row["mac"].setCurrentIndex(max(0, self.prof.buttons[i].macro))
+        self._busy = False
+
+    def _macro_repeat(self, key: str) -> None:
+        if (m := self._cur_macro()):
+            m.repeat = key
+            self.repeat.set_value(key)
+            self._changed()
+
+    def _macro_times(self, v: int) -> None:
+        if (m := self._cur_macro()) and not self._busy:
+            m.times = v
+            self._changed()
+
+    def _macro_delay(self, on: bool) -> None:
+        if (m := self._cur_macro()) and not self._busy:
+            m.auto_delay = on
+            self._changed()

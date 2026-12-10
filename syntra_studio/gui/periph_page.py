@@ -7,6 +7,7 @@ from PySide6.QtWidgets import QHBoxLayout, QSlider, QWidget
 
 from .. import winmouse
 from .device_photos import photo_menu
+from .mouse_panel import MousePanel
 from .pages import page_base, section
 from .widgets import ThemedWidget, ToggleSwitch, button, label, paint_device_card
 
@@ -61,11 +62,15 @@ class PeriphPage(QWidget):
 
         if periph.kind == "mouse" and winmouse.supported():
             lay.addWidget(self._windows_section())
-        light, ll = section("Recursos do aparelho", "O que o software do fabricante faz e o Syntra Studio ainda não.")
-        todo = PLANNED.get(periph.kind, "")
-        ll.addWidget(label(todo + "<br><br>O protocolo deste aparelho está em estudo: nada é enviado a ele por enquanto. "
-                           "A luz, quando chegar, será personalizável (cores e efeitos à sua escolha).", "small", wrap=True))
-        lay.addWidget(light)
+        if periph.kind == "mouse":
+            self.panel = MousePanel(win, self.dev_id)
+            lay.addWidget(self.panel)
+        else:
+            light, ll = section("Recursos do aparelho", "O que o software do fabricante faz e o Syntra Studio ainda não.")
+            todo = PLANNED.get(periph.kind, "")
+            ll.addWidget(label(todo + "<br><br>O protocolo deste aparelho está em estudo: nada é enviado a ele por enquanto. "
+                               "A luz, quando chegar, será personalizável (cores e efeitos à sua escolha).", "small", wrap=True))
+            lay.addWidget(light)
         lay.addStretch()
 
     # -- ajustes do Windows (valem para qualquer mouse) --------------------------------------------------------

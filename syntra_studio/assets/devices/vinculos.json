@@ -68,5 +68,12 @@
   ],
   "xbox-series-controller.png": [
     "contem:Xbox Series"
+  ],
+  "redragon-vampire-elite-m686.png": [
+    "usb:25A7:FA35",
+    "usb:25A7:FA34",
+    "usb:3554:FA09",
+    "contem:M686",
+    "contem:Vampire Elite"
   ]
 }

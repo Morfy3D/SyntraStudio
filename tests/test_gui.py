@@ -1277,7 +1277,7 @@ def test_mouse_and_headset_cards_appear_in_strip_and_home(qapp, window, monkeypa
     mouse = next(p for p in found if p.ids == "25A7:FA35")
     win.go(f"periph:{mouse.key}")
     assert win.current == f"periph:{mouse.key}" and win.strip.isVisibleTo(win)
-    assert "nada é enviado a ele" in " ".join(w.text() for w in win.periph_page.findChildren(type(win.dev_empty)))
+    assert "ainda não envia nada ao mouse" in " ".join(w.text() for w in win.periph_page.findChildren(type(win.dev_empty)))
     # o aparelho sumiu da lista do Windows: a tela volta para Todos
     win._periph_done([])
     assert win.current == "all" and not any(k.startswith("periph:") for k in win.nav_items)
@@ -1329,4 +1329,59 @@ def test_mouse_page_has_windows_settings_and_planned_features(qapp, window, monk
     page._wm_reset()
     assert ("reset", 0) in fake.calls and page._wm_rows[0][0].value() == 10
     text = " ".join(w.text() for w in page.findChildren(type(win.dev_empty)))
-    assert "DPI" in text and "taxa de polling" in text and "personalizável" in text
+    assert "DPI" in text and "Taxa de polling" in text and "Rascunho" in text
+    assert hasattr(page, "panel") and fake.calls[-1][0] == "reset"          # a página do mouse traz o painel de rascunho
+
+
+def test_mouse_panel_is_a_draft_that_persists_and_never_writes(qapp, window, monkeypatch):
+    from syntra_studio import inventory, mouse_model as mm
+    from tests.test_inventory import RAW
+
+    win = window
+    found = inventory.parse(RAW).peripherals
+    win._periph_done(found)
+    mouse = next(p for p in found if p.kind == "mouse")
+    win.go(f"periph:{mouse.key}")
+    panel = win.periph_page.panel
+    assert not panel.write_btn.isEnabled()                       # sem protocolo: nada vai ao mouse
+    panel.effects.buttons["m:breathing"].click()
+    panel.bright.setValue(40)
+    panel._set_color("#12ab34")
+    panel.dpi_rows[1]["sl"].setValue(3250)
+    panel.set_dpi_color(2, "#ffffff")
+    panel.polling.buttons["500"].click()
+    panel.profile_chips.buttons["1"].click()                    # outro perfil: não herda o que mudei no 1
+    assert panel.prof.light.effect == "streaming" and panel.prof.polling == 1000
+    panel.profile_chips.buttons["0"].click()
+    p = panel.prof
+    assert (p.light.effect, p.light.brightness, p.light.color, p.polling) == ("breathing", 40, "#12ab34", 500)
+    assert p.dpi[1].value == 3300 and p.dpi[2].color == "#ffffff"
+    assert [c.value() for c in panel.rgb_spins] == [0x12, 0xAB, 0x34]
+    panel.flush()
+    saved = mm.MouseDraft.from_dict(win.prefs.devices[mouse.key]["mouse"])
+    assert saved.profiles[0].light.color == "#12ab34" and saved.profiles[0].polling == 500
+
+
+def test_mouse_panel_dpi_keeps_one_stage_and_macros_link_to_buttons(qapp, window):
+    from syntra_studio import inventory, mouse_model as mm
+    from tests.test_inventory import RAW
+
+    win = window
+    found = inventory.parse(RAW).peripherals
+    win._periph_done(found)
+    mouse = next(p for p in found if p.kind == "mouse")
+    win.go(f"periph:{mouse.key}")
+    panel = win.periph_page.panel
+    for i in range(1, 5):
+        panel.dpi_rows[i]["on"].setChecked(False)
+    panel.dpi_rows[0]["on"].setChecked(False)                    # o último ligado não desliga
+    assert panel.dpi_rows[0]["on"].isChecked() and panel.prof.enabled_dpi() == [0]
+    panel._macro_new()
+    panel._macro_new()
+    idx = [k for k, _ in mm.BUTTON_ACTIONS].index("macro")
+    panel.button_rows[3]["act"].setCurrentIndex(idx)
+    panel.button_rows[3]["mac"].setCurrentIndex(1)
+    assert (panel.prof.buttons[3].action, panel.prof.buttons[3].macro) == ("macro", 1)
+    panel.macro_list.setCurrentRow(1)
+    panel._macro_delete()                                       # apagar o macro solta o botão
+    assert panel.prof.buttons[3].action == mm.DEFAULT_BUTTONS[3] and len(panel.prof.macros) == 1
