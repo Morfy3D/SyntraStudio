@@ -14,7 +14,7 @@ from PySide6.QtGui import QColor, QGuiApplication
 from PySide6.QtWidgets import (QColorDialog, QComboBox, QFileDialog, QGridLayout, QHBoxLayout, QInputDialog, QListWidget,
                                QMessageBox, QPlainTextEdit, QSlider, QSpinBox, QVBoxLayout, QWidget)
 
-from .. import mouse_hid, mouse_model as mm
+from .. import mouse_hid, mouse_mem, mouse_model as mm
 from .effect_tiles import SWATCHES, EffectTiles, HueStrip, Swatch
 from .pages import section
 from .widgets import ChipGroup, LightBar, SegmentedTabs, ToggleSwitch, button, label
@@ -634,6 +634,7 @@ class MousePanel(QWidget):
             dump, msg = mouse_hid.read_memory()
             if dump is None:
                 return msg
-            return "Memória do mouse (somente leitura):\n" + dump.text()
+            return ("Memória do mouse (somente leitura):\n" + dump.text()
+                    + "\n\nConferência dos blocos:\n" + mouse_mem.report(dump.blocks))
 
         self._diag_start("Lendo…", work)

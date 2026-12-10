@@ -126,3 +126,18 @@ Origem: instalador de software enviado pelo usuário ("M720-RGB Gaming Mouse", I
 - **Hipótese:** a bateria do M686 tri-mode vem de outro comando/relatório que esta versão do software não usa (a tela com "Battery 90%"
   pode ser de outra versão). Sem captura do tráfego não dá para saber; o Syntra mostra "Bateria: sem leitura" no topo da página do mouse
   (`MousePanel.set_battery` já aceita o valor 0–100 quando existir leitura) e não envia nada para tentar descobrir.
+
+## Leitura real da memória (10/12/2026, mouse do usuário, só leitura)
+
+**Confirmado** (colada pelo usuário, `Ler do mouse`; 25A7:FA34/FA35 com pares 0xFF02/0xFF01 achados, mouse também lista 3554:FA09 com 0xFF02 de 20 bytes):
+- A resposta de leitura é `08 00 <endHi> <endLo> <tamanho> <dados…> <checksum>`: o eco do endereço e do tamanho **existe**.
+- A memória 0x00–0xAF responde inteira e todos os 46 blocos têm checksum `0x55 − soma` correto (`mouse_mem.py`, `tests/test_mouse_mem.py` usa a leitura real).
+- Bloco de luz em 0xA0 = `00 ff 00 00 13 ff | 44`: 6 bytes + checksum. O checksum bate com a hipótese `[modo, R, G, B, efeito, velocidade]`.
+
+**Hipótese** (só fica confirmada comparando com o software oficial ou o próprio mouse):
+- 0x0C + 4i (8 estágios): `0b 0b 00`, `17`, `2f`, `5f`, depois `bd` repetido. Pode ser DPI com (v+1)×100 = 1200/2400/4800/9600 ou (v+1)×50 = 600/1200/2400/4800; `bd` seria preenchimento.
+- 0x2C + 4i: cores RGB dos estágios (vermelho, azul, verde, amarelo, laranja, magenta, rosa, verde-claro).
+- 0x60 + 4i: botões (`01 01`, `01 02`, `01 04` = esquerdo, direito, meio por máscara de bits; `01 08`, `01 10` = laterais?).
+- 0x00/0x02/0x04: provavelmente taxa de polling e afins (`01`, `05`, `01`).
+
+A gravação continua desligada: falta confirmar qual valor corresponde a qual ajuste da tela. Depois disso, o fluxo é o do Ucal (ler, gravar bloco com checksum, reler e comparar).
