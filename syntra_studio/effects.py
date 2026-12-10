@@ -51,7 +51,7 @@ def _positions_for(n: int, matrix: tuple[int, int] | None) -> tuple[float, ...]:
 
 def _positions(zone: Zone) -> tuple[float, ...]:
     """Posição horizontal normalizada (0-1) de cada LED, usada em ondas/gradientes (guardada: a zona não muda por quadro)."""
-    return _positions_for(zone.led_count, tuple(zone.matrix) if zone.matrix else None)
+    return _positions_for(zone.led_count, tuple(zone.matrix[:2]) if zone.matrix else None)
 
 
 def _lerp_all(c1: RGB, c2: RGB, ts) -> list[RGB]:

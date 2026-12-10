@@ -205,7 +205,7 @@ def test_diagnostic_dialog_walks_all_steps(tmp_path, monkeypatch):
     from syntra_studio import icue_diag
     from syntra_studio.gui.icue_diag_dialog import IcueDiagDialog
 
-    QApplication.instance() or QApplication([])
+    _app = QApplication.instance() or QApplication([])  # mantém a aplicação viva
     monkeypatch.setattr(icue_diag, "save", lambda text: tmp_path / "r.txt")
     fake = FakeICue()
     _s, d = _device(fake)

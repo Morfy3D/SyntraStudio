@@ -122,3 +122,12 @@ def test_rgb_still_rejects_out_of_range_and_is_hashable_and_immutable():
     with pytest.raises(Exception):
         c.r = 9
     assert not hasattr(c, "__dict__")
+
+
+def test_positions_accept_list_and_long_matrix_without_breaking_the_cache():
+    """A grade pode chegar como lista ou com o mapa de células junto: a chave do cache precisa continuar hashável."""
+    base = Zone("kb", 8, matrix=(2, 4))
+    as_list = Zone("kb", 8, matrix=[2, 4])
+    assert effects._positions(as_list) == effects._positions(base) == tuple(old_positions(base))
+    with_cells = Zone("kb", 8, matrix=(2, 4, [0, 1, 2, 3, 4, 5, 6, 7]))
+    assert effects._positions(with_cells) == effects._positions(base)

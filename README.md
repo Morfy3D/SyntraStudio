@@ -31,7 +31,7 @@ O OpenRGB não precisa estar instalado, aberto ou executando como servidor separ
 
 O foco de distribuição e suporte do projeto é **Windows 10 e Windows 11 (64 bits)**. A presença de caminhos internos para outros sistemas não significa que exista um fluxo oficial de build, instalação ou suporte para eles.
 
-> **Versão do código:** `0.9.20`, definida em `syntra_studio/__init__.py` (o `pyproject.toml` lê dali). Cada versão publicada gera a Release `vX.Y.Z` com o instalador.
+> **Versão do código:** veja `__version__` em `syntra_studio/__init__.py` (o `pyproject.toml` lê dali). Cada versão publicada gera a Release `vX.Y.Z` com o instalador.
 >
 > **Sobre o que foi testado:** a suíte automatizada roda no CI do Windows, mas boa parte do hardware (mouse Redragon M686, JBL Quantum 610, teclado genérico, controles, Isengard 360 mm) **ainda não foi validada em equipamento real**. As seções abaixo dizem o que está implementado e o que ainda é rascunho ou hipótese.
 
@@ -52,6 +52,7 @@ Entre os efeitos por software estão:
 
 | Efeito | Comportamento |
 |---|---|
+| Desligado | LEDs apagados |
 | Estático | Cor uniforme |
 | Personalizado | Cor definida individualmente para cada LED |
 | Gradiente | Transição entre cores |
@@ -60,6 +61,7 @@ Entre os efeitos por software estão:
 | Ciclo de espectro | Alternância contínua de tonalidades |
 | Onda de cor | Movimento de cores entre LEDs |
 | Starlight | Pontos de luz animados |
+| Canvas | Composição do Canvas distribuída pelos LEDs |
 
 A lista de modos disponíveis também depende das capacidades reportadas pelo firmware de cada dispositivo.
 
@@ -261,7 +263,7 @@ Ao suspender o PC, o Syntra pausa o motor e manda preto (menos Ucal e aparelhos 
 - Configurações salvas localmente em JSON.
 - Três temas: **SYNTRA** (padrão, azul-noite), **Dark** e **Light**; o botão da barra de título mostra o tema atual.
 - Interface desktop nativa em Qt (PySide6), sem QtWebEngine; visual em vidro desenhado só com QPainter por desempenho.
-- Barra lateral: RGB ON GAME, Início, Dispositivos, Fans, Perfis, Overlay, Otimização, Ajustes e controles conectados; o Início resume aparelhos, jogos, sistema e fans.
+- Barra lateral com RGB ON GAME, Início, Dispositivos, Fans, Overlay, Otimização, Perfis e Ajustes, mais os controles conectados; o Início resume aparelhos, jogos, sistema e fans.
 - Fotos dos aparelhos: biblioteca própria em `syntra_studio/assets/devices` (ligada por `vinculos.json`, também lida do GitHub a cada busca), fotos oficiais da Razer pelo VID:PID, ou uma imagem escolhida pelo usuário.
 - Inicialização com o Windows como tarefa agendada elevada (o app sempre abre como administrador).
 - Instância única e log em `%APPDATA%\syntra-studio\syntra-studio.log`.
@@ -391,7 +393,7 @@ python -m pytest -q
 
 A suíte (700+ testes) cobre Canvas, efeitos, gerenciamento de dispositivos, ventoinhas, jogos, interface, OpenRGB, iCUE, Ucal Pro, ROUND5, controles, mouse/teclado, inventário, otimizador e atualização. O teste do núcleo nativo usa só dispositivos de depuração, sem depender de periféricos físicos. Os testes não enviam entrada real ao sistema: no CI, o teclado/atalhos usam objetos falsos.
 
-Para rodar fora do Windows (apenas para desenvolvimento), a interface funciona com `QT_QPA_PLATFORM=offscreen`, mas partes que usam `ctypes.windll` precisam de um shim e dois testes específicos do Windows falham; o CI do Windows é a verificação de referência.
+Não há um fluxo de testes suportado fora do Windows: o CI do Windows é a verificação de referência.
 
 ## Arquitetura
 
