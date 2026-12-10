@@ -6,7 +6,7 @@ import time
 import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-from PySide6.QtCore import QEventLoop  # noqa: E402
+from PySide6.QtCore import QEvent, QEventLoop  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from syntra_studio.config import Config  # noqa: E402
@@ -161,3 +161,88 @@ def test_global_actions_never_change_a_keyboard_that_keeps_its_light_in_memory(k
     win.apply_to_all(True)
     assert _wait(qapp, lambda: win.worker.pending == 0)
     assert s.mode == before and win.ucal_sync.state(kb) == "synced" and io.sent == []
+
+
+def test_window_activation_rereads_the_keyboard_page_that_is_open(keyboard):
+    qapp, win, kb, io = keyboard
+    page = _open(qapp, win, kb)
+    _set_effect(io, 3, 4, 1, 7)                                               # Fn + teclas com o app em segundo plano
+    win.ucal_sync.record(kb).checked_at = 0.0                                 # faz tempo desde a última leitura
+    win.isActiveWindow = lambda: True                                         # a janela offscreen nunca ativa de verdade
+    QApplication.sendEvent(win, QEvent(QEvent.ActivationChange))
+    assert _wait(qapp, lambda: page.editor.hw.currentData() == "hw:native_3")
+    assert page.ucal.state_pill.text() == "Sincronizado" and page.editor.bright.value() == 100
+    assert io.sent == []                                                      # reler nunca grava
+
+
+def test_window_activation_does_not_read_the_keyboard_from_another_page(keyboard):
+    qapp, win, kb, io = keyboard
+    _open(qapp, win, kb)
+    win.go("all")                                                             # a página do teclado fica para trás
+    assert win.device_page is not None and win.current == "all"
+    _set_effect(io, 3, 4, 1, 7)
+    win.ucal_sync.record(kb).checked_at = 0.0
+    win.isActiveWindow = lambda: True
+    QApplication.sendEvent(win, QEvent(QEvent.ActivationChange))
+    qapp.processEvents()
+    assert _wait(qapp, lambda: win.worker.pending == 0)
+    assert win.manager.settings(kb).mode == "hw:native_6"                     # sem página aberta, sem leitura
+
+
+def test_usb_change_notice_shows_disconnected_then_reads_the_keyboard_again(keyboard, monkeypatch):
+    qapp, win, kb, io = keyboard
+    page = _open(qapp, win, kb)
+    win.device_change_event(0x0007)                                           # WM_DEVICECHANGE: algo USB mudou
+    assert win._hotplug_timer.isActive()                                      # espera a rajada de avisos assentar
+    monkeypatch.setattr(ucal, "locate", lambda: None)                         # o Windows não lista mais o teclado
+    win._hotplug_timer.stop()
+    win._hotplug_timer.timeout.emit()
+    assert _wait(qapp, lambda: page.ucal.state_pill.text() == "Desconectado")
+    assert not page.ucal.save_button.isEnabled() and page.ucal.read_button.isEnabled()
+    monkeypatch.setattr(ucal, "locate", lambda: "hid#principal")              # cabo de volta
+    _set_effect(io, 3, 4, 1, 7)                                               # e o teclado estava em outro efeito
+    win.device_change_event(0x8000)
+    win._hotplug_timer.stop()
+    win._hotplug_timer.timeout.emit()
+    assert _wait(qapp, lambda: page.editor.hw.currentData() == "hw:native_3")
+    assert page.ucal.state_pill.text() == "Sincronizado" and io.sent == []
+
+
+def test_other_window_messages_do_not_start_the_usb_check(keyboard):
+    qapp, win, kb, io = keyboard
+    win._hotplug_timer.stop()
+    win.device_change_event(0x0018)                                           # DBT_DEVICEQUERYREMOVE... não é o nosso
+    assert not win._hotplug_timer.isActive()
+
+
+def test_keyboard_plugged_in_with_the_app_open_shows_up_without_a_full_scan(keyboard, monkeypatch):
+    qapp, win, kb, io = keyboard
+    monkeypatch.setattr(ucal, "detect", lambda mapping: None)
+    win.scan()
+    assert _wait(qapp, lambda: not win.scanning)
+    assert not any(getattr(d, "kind", "") == "ucal" for d in win.devices)     # o app ficou sem o teclado
+    scans = []
+    original_scan = win.manager.scan
+    win.manager.scan = lambda *a, **k: (scans.append(1), original_scan(*a, **k))[1]
+
+    def fake_detect(mapping):
+        device = ucal.UcalProDevice(io, mapping)
+        device.signature, device.macro_supported = ucal.UCAL_PRO_SIGNATURE, True
+        return device
+    monkeypatch.setattr(ucal, "detect", fake_detect)
+    monkeypatch.setattr(ucal, "locate", lambda: "hid#principal")
+    win.ucal_sync.recheck()
+    assert _wait(qapp, lambda: any(getattr(d, "kind", "") == "ucal" for d in win.devices))
+    new = next(d for d in win.devices if getattr(d, "kind", "") == "ucal")
+    assert _wait(qapp, lambda: win.ucal_sync.state(new) == "synced")
+    assert scans == [] and f"dev:{new.id}" in win.nav_items                  # entrou na lateral sem varrer o resto
+    assert io.sent == []
+
+
+def test_late_identification_recreates_the_open_page_only_for_that_keyboard(keyboard):
+    qapp, win, kb, io = keyboard
+    page = _open(qapp, win, kb)
+    win._ucal_rebuild("outro-aparelho")
+    assert win.device_page is page
+    win._ucal_rebuild(kb.id)
+    assert win.device_page is not page and win.current == f"dev:{kb.id}"

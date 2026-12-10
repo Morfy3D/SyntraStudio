@@ -349,7 +349,7 @@ class MainWindow(QMainWindow):
         self._t0 = time.monotonic()
         self.worker = HardwareWorker(self)
         # estado de sincronização do Ucal Pro com a memória do teclado (a página do aparelho é recriada a cada visita)
-        self.ucal_sync = UcalSync(self, notify=self._ucal_changed)
+        self.ucal_sync = UcalSync(self, notify=self._ucal_changed, rebuild=self._ucal_rebuild)
         self.throttle = Throttle(self, 70)
 
         self.setWindowFlags(Qt.FramelessWindowHint | Qt.Window)
@@ -454,6 +454,9 @@ class MainWindow(QMainWindow):
         self._save_timer.timeout.connect(self._save_config)
         self._release_timer = QTimer(self, singleShot=True, interval=5000)
         self._release_timer.timeout.connect(self.release_memory)
+        # o Windows manda WM_DEVICECHANGE em rajadas: espera assentar antes de conferir o teclado
+        self._hotplug_timer = QTimer(self, singleShot=True, interval=1500)
+        self._hotplug_timer.timeout.connect(self.ucal_sync.recheck)
         QShortcut(QKeySequence("F5"), self, activated=lambda: self.scan(rescan=True))
         self._setup_tray()
         self.go("home")
@@ -735,6 +738,7 @@ class MainWindow(QMainWindow):
         super().changeEvent(ev)
         if ev.type() == QEvent.ActivationChange and hasattr(self, "_preview") and self.isActiveWindow():
             self._preview.setInterval(PREVIEW_MS)  # voltou ao foco: animação cheia na hora
+            self.ucal_sync.on_activate()  # o Ucal pode ter mudado com Fn + teclas: relê (só leitura)
         if ev.type() == QEvent.WindowStateChange:
             self._schedule_release()
             self._apply_edges()
@@ -972,6 +976,20 @@ class MainWindow(QMainWindow):
             self.toast(f"Falha ao procurar dispositivos: {exc}", "error")
             devices = list(self.manager.devices)
         self.devices = devices or []
+        self._devices_updated()
+        if getattr(self.manager, "corsair_conflict", False):
+            self.restart_bar.need_restart("Os aparelhos Corsair ainda estão abertos pelo núcleo do OpenRGB e ele briga "
+                                          "com o iCUE (as fans não acendem). Reinicie o Syntra para o iCUE assumir.")
+        if self._rescan_again is not None:
+            again, self._rescan_again = self._rescan_again, None
+            self.scan(rescan=again)
+
+    def device_list_changed(self, devices) -> None:
+        """A lista mudou sem uma busca completa (ex.: o Ucal Pro foi ligado com o app aberto)."""
+        self.devices = list(devices)
+        self._devices_updated()
+
+    def _devices_updated(self) -> None:
         log.info("dispositivos: %s", [d.name for d in self.devices] or "nenhum")
         ids = {d.id for d in self.devices}
         self.device_errors = {k: v for k, v in self.device_errors.items() if k in ids}
@@ -988,12 +1006,11 @@ class MainWindow(QMainWindow):
         if self.current.startswith("dev:"):
             self.go(self.current)  # recria com o objeto novo (ou volta para Todos se sumiu)
         self._update_status()
-        if getattr(self.manager, "corsair_conflict", False):
-            self.restart_bar.need_restart("Os aparelhos Corsair ainda estão abertos pelo núcleo do OpenRGB e ele briga "
-                                          "com o iCUE (as fans não acendem). Reinicie o Syntra para o iCUE assumir.")
-        if self._rescan_again is not None:
-            again, self._rescan_again = self._rescan_again, None
-            self.scan(rescan=again)
+
+    def _ucal_rebuild(self, device_id: str) -> None:
+        """O teclado acabou de ser identificado: a página (macros, calibração) precisa nascer de novo."""
+        if self.current == f"dev:{device_id}":
+            self.go(self.current)
 
     def _ucal_changed(self, device_id: str, values: bool = False) -> None:
         """O estado de sincronização do Ucal mudou: atualiza a página dele, se for a que está aberta."""
@@ -1155,7 +1172,16 @@ class MainWindow(QMainWindow):
             msg = ctypes.wintypes.MSG.from_address(int(message))
             if msg.message == 0x0218:  # WM_POWERBROADCAST
                 self.power_event(int(msg.wParam))
+            elif msg.message == 0x0219:  # WM_DEVICECHANGE
+                self.device_change_event(int(msg.wParam))
         return super().nativeEvent(kind, message)
+
+    def device_change_event(self, event: int) -> None:
+        """O Windows avisou que algum aparelho USB entrou ou saiu: depois de um instante, confere o Ucal Pro.
+
+        Só o aviso passa por aqui; quem diz se o teclado saiu, voltou ou apareceu é a lista de dispositivos HID."""
+        if event in (0x0007, 0x8000, 0x8004):  # DBT_DEVNODES_CHANGED, DBT_DEVICEARRIVAL, DBT_DEVICEREMOVECOMPLETE
+            self._hotplug_timer.start()  # reinicia a espera a cada aviso da rajada
 
     def power_event(self, event: int) -> None:
         if event == 0x0004 and not self._suspended:  # vai suspender
@@ -1173,6 +1199,7 @@ class MainWindow(QMainWindow):
             self.worker.submit(self.manager.resume)
             # USB e SMBus podem demorar a responder depois de acordar
             QTimer.singleShot(6000, lambda: self._suspended or self.worker.submit(self.manager.apply_all))
+            QTimer.singleShot(6000, self.ucal_sync.recheck)  # o teclado pode ter ficado sem energia: lê de novo
 
     def toggle_lights(self) -> None:
         """Apaga ou acende tudo, lembrando o efeito de cada dispositivo."""

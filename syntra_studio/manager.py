@@ -127,13 +127,9 @@ class Manager:
                 log.info("OpenRGB: %s", [c.name for c in ctrls])
         self.devices = self.build_devices(ctrls)
         self.corsair_conflict = False
-        if True:  # Ucal Pro: sempre procurado no USB
-            from .devices import ucal
-
-            kb = ucal.detect(self.config.ucal_map)  # mesmo objeto de mapa: a calibração salva direto
-            if kb is not None:
-                kb.mapping = self.config.ucal_map
-                self.devices.append(kb)
+        kb = self._find_ucal()  # Ucal Pro: sempre procurado no USB
+        if kb is not None:
+            self.devices.append(kb)
         pads = getattr(self, "gamepads", None)
         if pads is not None:
             lights = pads.light_devices()
@@ -154,6 +150,26 @@ class Manager:
                 self.devices = [d for d in self.devices if "corsair" not in d.name.lower()] + corsair
                 log.info("iCUE: %s", [f"{d.name} ({sum(z.led_count for z in d.zones)} LEDs)" for d in corsair])
         return self.devices
+
+    def _find_ucal(self) -> Device | None:
+        from .devices import ucal
+
+        kb = ucal.detect(self.config.ucal_map)  # mesmo objeto de mapa: a calibração salva direto
+        if kb is not None:
+            kb.mapping = self.config.ucal_map
+        return kb
+
+    def add_ucal(self) -> Device | None:
+        """Procura só o Ucal Pro e o põe na lista, sem varrer o resto (teclado ligado com o app já aberto).
+
+        Devolve o aparelho novo, ou ``None`` se ele já estava na lista ou não foi encontrado. Roda no worker de
+        hardware; a lista é trocada por inteiro para quem estiver lendo a antiga."""
+        if any(getattr(d, "kind", "") == "ucal" for d in self.devices):
+            return None
+        kb = self._find_ucal()
+        if kb is not None:
+            self.devices = [*self.devices, kb]
+        return kb
 
     def _saved_zones(self, dev: openrgb.OpenRGBDevice) -> list[int] | None:
         saved = self.config.zone_sizes.get(dev.id)

@@ -30,6 +30,7 @@ class _Worker:
 
 class _Manager:
     canvas = None
+    add_ucal = None  # os testes de teclado ligado com o app aberto trocam por uma função
 
     def __init__(self):
         self._settings = {}
@@ -44,6 +45,19 @@ class _Win:
         self.devices = list(devices)
         self.toasts, self.saves, self.current_profile = [], 0, "perfil"
         self._save_timer = types.SimpleNamespace(start=self._saved)
+        self.scanning, self.current, self.device_page = False, "", None
+        self.visible = True
+        self.list_changes = []
+
+    def isVisible(self):  # noqa: N802 - como o QWidget
+        return self.visible
+
+    def isMinimized(self):  # noqa: N802
+        return False
+
+    def device_list_changed(self, devices):
+        self.devices = list(devices)
+        self.list_changes.append(len(self.devices))
 
     def _saved(self):
         self.saves += 1
@@ -252,12 +266,12 @@ def test_per_key_image_is_adopted_compared_and_saved(tmp_path, monkeypatch):
     assert ucal.decode_per_key(bytes(io.per_key))[slot] == RGB(0x10, 0x38, 0x58)  # #123456 em degraus de 8
 
 
-def test_unidentified_keyboard_has_no_read_and_stays_a_local_draft(tmp_path, monkeypatch):
+def test_unidentified_keyboard_stays_a_local_draft_and_reading_retries_the_identity(tmp_path, monkeypatch):
     io, device, win, sync, states, s = _keyboard(tmp_path, monkeypatch, supported=False)
-    sync.on_scan(win.devices)
+    sync.on_scan(win.devices)           # a identidade não chega (o teclado simulado não responde ao 0x82)
     info = sync.info(device)
-    assert info.title == "Recurso não suportado" and not info.can_read and not info.can_save
-    assert io.sent == []
+    assert info.title == "Falha de leitura" and info.can_read and not info.can_save   # dá para tentar de novo
+    assert "identificar" in info.detail and io.sent == []
 
 
 def test_answers_from_a_replaced_keyboard_object_are_dropped(tmp_path, monkeypatch):
@@ -269,3 +283,295 @@ def test_answers_from_a_replaced_keyboard_object_are_dropped(tmp_path, monkeypat
     fn, done = pending.pop()
     done(fn(), None)
     assert sync.record(device).snapshot is None and s.mode != "hw:native_6"
+
+
+# ------------------------------------------------------------- releitura de rotina e reconexão
+class _Clock:
+    """Relógio dos testes: a releitura de rotina é espaçada por tempo."""
+
+    def __init__(self, now=1000.0):
+        self.now = now
+
+    def __call__(self):
+        return self.now
+
+    def advance(self, seconds):
+        self.now += seconds
+
+
+def _identity(io, signature=ucal.UCAL_PRO_SIGNATURE):
+    """O teclado simulado passa a responder à leitura de identidade (0x82)."""
+    original = io.read_feature
+
+    def read(request):
+        if request[1] == 0x82:
+            frame = bytearray(520)
+            frame[0:8] = request[:8]
+            frame[8:14] = signature
+            return bytes(frame)
+        return original(request)
+    io.read_feature = read
+
+
+def _watched(tmp_path, monkeypatch, **kwargs):
+    """``_keyboard`` com relógio controlado e o que a tela recebeu em cada aviso: (estado, valores trocados)."""
+    io, device, win, sync, states, s = _keyboard(tmp_path, monkeypatch, **kwargs)
+    clock, notes = _Clock(), []
+    sync.clock = clock
+    sync._notify = lambda dev_id, values: notes.append((sync.state(device), values))
+    return io, device, win, sync, notes, s, clock
+
+
+def test_routine_refresh_picks_up_a_change_made_with_fn_keys_without_flashing_reading(tmp_path, monkeypatch):
+    io, device, win, sync, notes, s, clock = _watched(tmp_path, monkeypatch)
+    sync.on_scan(win.devices)
+    notes.clear()
+    _set_effect(io, 3, 2, 3, 7)                      # a pessoa apertou Fn + teclas: Arco-íris
+    sync.refresh(device, "teste")
+    assert s.mode == "hw:native_6" and notes == []   # menos de 4 s desde a última leitura: nada é lido
+    clock.advance(sy.REFRESH_MIN_INTERVAL + 1)
+    sync.refresh(device, "teste")
+    assert s.mode == "hw:native_3" and s.brightness == 0.5 and s.speed == 3.0
+    assert notes == [(sy.SYNCED, True)]              # sem "Lendo memória" no meio; a tela redesenha os valores
+    assert io.sent == []                             # ler nunca grava
+
+
+def test_routine_refresh_of_an_unchanged_keyboard_leaves_the_editor_alone(tmp_path, monkeypatch):
+    io, device, win, sync, notes, s, clock = _watched(tmp_path, monkeypatch)
+    sync.on_scan(win.devices)
+    notes.clear()
+    clock.advance(10)
+    sync.refresh(device, "teste")
+    assert notes == [(sy.SYNCED, False)]             # só o horário da leitura muda: o editor não é redesenhado
+    assert sync.record(device).read_at > 0
+
+
+def test_routine_refresh_keeps_the_draft_and_updates_what_the_keyboard_has_now(tmp_path, monkeypatch):
+    io, device, win, sync, notes, s, clock = _watched(tmp_path, monkeypatch)
+    sync.on_scan(win.devices)
+    s.brightness = 0.25
+    sync.edited(device)
+    _set_effect(io, 3, 2, 3, 7)
+    clock.advance(10)
+    sync.refresh(device, "teste")
+    assert s.mode == "hw:native_6" and s.brightness == 0.25      # o rascunho desta sessão não some em silêncio
+    info = sync.info(device)
+    assert info.title == "Alterações pendentes" and "No teclado agora: Arco-íris" in info.detail
+    assert io.sent == []
+
+
+def test_routine_refresh_never_overlaps_a_read_or_a_write(tmp_path, monkeypatch):
+    io, device, win, sync, notes, s, clock = _watched(tmp_path, monkeypatch)
+    sync.on_scan(win.devices)
+    queued = []
+    win.worker = types.SimpleNamespace(submit=lambda fn, done=None: queued.append((fn, done)))
+    clock.advance(10)
+    sync.refresh(device, "teste")
+    sync.refresh(device, "teste")                    # a primeira ainda não voltou: não empilha outra
+    clock.advance(10)
+    sync.refresh(device, "teste")
+    assert len(queued) == 1
+    rec = sync.record(device)
+    rec.phase = sy.SAVING                            # gravando: ninguém lê no meio
+    rec.busy_device = None
+    sync.refresh(device, "teste")
+    assert len(queued) == 1
+
+
+def test_failed_read_with_the_keyboard_still_listed_is_a_read_failure_not_a_disconnection(tmp_path, monkeypatch):
+    io, device, win, sync, notes, s, clock = _watched(tmp_path, monkeypatch)
+    io.path = "hid#principal"
+    monkeypatch.setattr(ucal, "locate", lambda: "hid#principal")   # o Windows ainda lista o teclado
+
+    def silent(request):
+        raise OSError("sem resposta do teclado")
+    io.read_feature = silent
+    sync.on_scan(win.devices)
+    info = sync.info(device)
+    assert info.title == "Falha de leitura" and "Sem resposta do teclado." in info.detail and info.can_read
+
+
+def test_failed_read_without_a_way_to_check_the_usb_list_is_no_evidence_of_disconnection(tmp_path, monkeypatch):
+    io, device, win, sync, notes, s, clock = _watched(tmp_path, monkeypatch)
+
+    def no_list():
+        raise OSError("lista de dispositivos HID indisponível neste sistema")
+    monkeypatch.setattr(ucal, "locate", no_list)
+
+    def silent(request):
+        raise OSError("sem resposta do teclado")
+    io.read_feature = silent
+    sync.on_scan(win.devices)
+    assert sync.info(device).title == "Falha de leitura"
+
+
+def test_keyboard_missing_from_the_usb_list_is_disconnected_and_comes_back_by_reading(tmp_path, monkeypatch):
+    io, device, win, sync, notes, s, clock = _watched(tmp_path, monkeypatch)
+    sync.on_scan(win.devices)
+    s.brightness = 0.25                              # rascunho local
+    sync.edited(device)
+    original = io.read_feature
+
+    def unplugged(request):
+        raise OSError("não foi possível abrir o Ucal Pro (desconectado ou em uso)")
+    io.read_feature = unplugged
+    monkeypatch.setattr(ucal, "locate", lambda: None)               # o Windows não lista mais o teclado
+    clock.advance(10)
+    sync.refresh(device, "teste")
+    info = sync.info(device)
+    assert info.title == "Desconectado" and info.tone == "muted" and not info.can_save and info.can_read
+    assert "rascunho local" in info.detail and s.brightness == 0.25   # nada foi apagado nem inventado
+    io.read_feature = original                       # cabo de volta
+    monkeypatch.setattr(ucal, "locate", lambda: "hid#principal")
+    _set_effect(io, 3, 2, 3, 7)                      # e alguém mexeu no teclado enquanto estava solto
+    sync.read(device, "botão")
+    assert sync.state(device) == sy.PENDING and sync.info(device).can_save   # o rascunho continua protegido
+    sync.read(device, "botão", discard=True)
+    assert sync.state(device) == sy.SYNCED and s.mode == "hw:native_3"
+    assert io.sent == []
+
+
+def test_usb_change_notice_marks_disconnected_only_when_the_list_has_no_keyboard(tmp_path, monkeypatch):
+    io, device, win, sync, notes, s, clock = _watched(tmp_path, monkeypatch)
+    sync.on_scan(win.devices)
+    notes.clear()
+
+    def no_list():
+        raise OSError("lista de dispositivos HID indisponível neste sistema")
+    monkeypatch.setattr(ucal, "locate", no_list)
+    sync.recheck()
+    assert notes == [] and sync.state(device) == sy.SYNCED          # sem evidência, nada muda
+    monkeypatch.setattr(ucal, "locate", lambda: None)
+    sync.recheck()
+    assert sync.state(device) == sy.DISCONNECTED and notes[-1][0] == sy.DISCONNECTED
+    assert io.sent == []
+
+
+def test_usb_change_notice_rereads_a_keyboard_that_came_back(tmp_path, monkeypatch):
+    io, device, win, sync, notes, s, clock = _watched(tmp_path, monkeypatch)
+    sync.on_scan(win.devices)
+    monkeypatch.setattr(ucal, "locate", lambda: None)
+    sync.recheck()
+    assert sync.state(device) == sy.DISCONNECTED
+    _set_effect(io, 3, 2, 3, 7)                      # mudou enquanto estava desconectado
+    monkeypatch.setattr(ucal, "locate", lambda: "hid#principal")
+    sync.recheck()                                   # o Windows avisa que o teclado voltou
+    assert sync.state(device) == sy.SYNCED and s.mode == "hw:native_3"    # o teclado vale mais que o local
+    assert io.sent == []
+
+
+def test_usb_change_notice_does_not_interrupt_a_write(tmp_path, monkeypatch):
+    io, device, win, sync, notes, s, clock = _watched(tmp_path, monkeypatch)
+    sync.on_scan(win.devices)
+    sync.record(device).phase = sy.SAVING
+    monkeypatch.setattr(ucal, "locate", lambda: None)
+    sync.recheck()
+    assert sync.record(device).phase == sy.SAVING    # o resultado da própria gravação é que decide
+
+
+def test_keyboard_that_comes_back_on_another_usb_port_is_followed(tmp_path, monkeypatch):
+    io, device, win, sync, notes, s, clock = _watched(tmp_path, monkeypatch)
+    io.path = "hid#porta-1"
+    io.retarget = lambda path: setattr(io, "path", path)
+    original = io.read_feature
+
+    def by_port(request):
+        if io.path != "hid#porta-2":
+            raise OSError("não foi possível abrir o Ucal Pro (desconectado ou em uso)")
+        return original(request)
+    io.read_feature = by_port
+    monkeypatch.setattr(ucal, "locate", lambda: "hid#porta-2")      # o teclado reapareceu em outra porta
+    sync.on_scan(win.devices)
+    assert io.path == "hid#porta-2" and sync.state(device) == sy.SYNCED and io.sent == []
+
+
+def test_usb_change_with_the_window_hidden_is_checked_when_it_comes_back(tmp_path, monkeypatch):
+    io, device, win, sync, notes, s, clock = _watched(tmp_path, monkeypatch)
+    sync.on_scan(win.devices)
+    monkeypatch.setattr(ucal, "locate", lambda: None)
+    win.visible = False                              # na bandeja: nada de USB em segundo plano
+    sync.recheck()
+    assert sync.state(device) == sy.SYNCED
+    win.visible = True
+    sync.on_activate()                               # a janela voltou: agora confere
+    assert sync.state(device) == sy.DISCONNECTED
+
+
+def test_usb_change_during_suspension_is_ignored(tmp_path, monkeypatch):
+    io, device, win, sync, notes, s, clock = _watched(tmp_path, monkeypatch)
+    sync.on_scan(win.devices)
+    monkeypatch.setattr(ucal, "locate", lambda: None)
+    win._suspended = True                            # o USB some e volta sozinho ao suspender: não é desconexão
+    sync.recheck()
+    assert sync.state(device) == sy.SYNCED
+
+
+def test_window_activation_rereads_only_the_open_ucal_page(tmp_path, monkeypatch):
+    io, device, win, sync, notes, s, clock = _watched(tmp_path, monkeypatch)
+    sync.on_scan(win.devices)
+    _set_effect(io, 3, 2, 3, 7)
+    clock.advance(10)
+    sync.on_activate()                               # página do Ucal fechada: nenhuma leitura em segundo plano
+    assert s.mode == "hw:native_6"
+    win.device_page, win.current = types.SimpleNamespace(device=device), f"dev:{device.id}"
+    sync.on_activate()
+    assert s.mode == "hw:native_3" and sync.state(device) == sy.SYNCED
+
+
+def test_page_open_rereads_when_the_last_read_is_old(tmp_path, monkeypatch):
+    io, device, win, sync, notes, s, clock = _watched(tmp_path, monkeypatch)
+    sync.on_scan(win.devices)
+    _set_effect(io, 3, 2, 3, 7)
+    sync.attach(device)                              # acabou de ler: não lê de novo
+    assert s.mode == "hw:native_6"
+    clock.advance(10)
+    sync.attach(device)
+    assert s.mode == "hw:native_3"
+
+
+def test_unidentified_keyboard_is_identified_by_reading_and_the_page_is_rebuilt(tmp_path, monkeypatch):
+    io, device, win, sync, notes, s, clock = _watched(tmp_path, monkeypatch, supported=False)
+    rebuilt = []
+    sync._rebuild = rebuilt.append
+    _identity(io)                                    # o teclado só respondeu depois (estava em uso, ou dormindo)
+    sync.read(device, "botão")
+    assert device.macro_supported and sync.state(device) == sy.SYNCED
+    assert rebuilt == [device.id] and s.mode == "hw:native_6"
+    sync.read(device, "botão")
+    assert rebuilt == [device.id]                    # só a primeira identificação reconstrói a página
+
+
+def test_keyboard_with_another_identity_is_unsupported_and_not_reread_by_routine(tmp_path, monkeypatch):
+    io, device, win, sync, notes, s, clock = _watched(tmp_path, monkeypatch, supported=False)
+    _identity(io, bytes(6))                          # um controlador que não é o K673WB-RGB-PRO
+    sync.on_scan(win.devices)
+    info = sync.info(device)
+    assert info.title == "Recurso não suportado" and not info.can_save and "não confere" in info.detail
+    reads = []
+    original = io.read_feature
+    io.read_feature = lambda request: (reads.append(request[1]), original(request))[1]
+    clock.advance(10)
+    sync.refresh(device, "teste")
+    assert reads == []                               # a identidade já foi respondida: reler não muda isso
+
+
+def test_keyboard_plugged_in_after_start_is_added_without_a_full_scan(tmp_path, monkeypatch):
+    io, device, win, sync, notes, s, clock = _watched(tmp_path, monkeypatch)
+    win.devices = []                                 # o app abriu sem o teclado (cabo trocado por Bluetooth)
+    added = []
+
+    def add_ucal():
+        added.append(1)
+        win.manager_devices = [device]
+        return device
+    win.manager.add_ucal = add_ucal
+    win.manager.devices = [device]
+    monkeypatch.setattr(ucal, "locate", lambda: "hid#principal")
+    win.device_list_changed = lambda devices: (setattr(win, "devices", list(devices)), sync.on_scan(win.devices))
+    sync.recheck()
+    assert added == [1] and win.devices == [device]
+    assert sync.state(device) == sy.SYNCED and s.mode == "hw:native_6" and io.sent == []
+    win.scanning = True                              # uma busca completa em andamento já procura o teclado
+    win.devices, added[:] = [], []
+    sync.recheck()
+    assert added == []

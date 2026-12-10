@@ -13,6 +13,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import sys
 import threading
 import time
 from dataclasses import dataclass
@@ -329,6 +330,10 @@ class _NoTransport:
         pass
 
 
+class UcalAusente(OSError):
+    """O Windows não lista mais o teclado: evidência de desconexão, e não só uma leitura que falhou."""
+
+
 class UcalTransport:
     """Abre a coleção certa e escreve transações inteiras, uma de cada vez (sem intercalar)."""
 
@@ -339,6 +344,12 @@ class UcalTransport:
         self.path = path
         self.handle = None
         self.lock = threading.Lock()
+
+    def retarget(self, path: str) -> None:
+        """O teclado voltou em outra porta USB (outro caminho HID): solta o handle antigo e passa a abrir o novo."""
+        with self.lock:
+            self._close_unlocked()
+            self.path = path
 
     def _ensure_open_unlocked(self) -> None:
         if self.handle is None:
@@ -845,6 +856,19 @@ class UcalProDevice(Device):
 
     def close(self) -> None:
         self.io.close()
+
+
+def locate() -> str | None:
+    """Caminho HID do Ucal Pro na lista do Windows; ``None`` se o teclado não aparece nela. Só enumera.
+
+    Fora do Windows (ou se a lista falhar) levanta ``OSError``/outro erro: assim "não deu para conferir" nunca é
+    tomado por "desconectado"."""
+    if sys.platform != "win32":
+        raise OSError("lista de dispositivos HID indisponível neste sistema")
+    from . import hidwin
+
+    info = hidwin.find(VID, PID, INTERFACE, LENGTH, usage_page=0xFF00, usage=0x0001)
+    return info.path if info is not None else None
 
 
 def detect(mapping: dict[str, int] | None = None) -> UcalProDevice | None:
