@@ -1742,6 +1742,33 @@ def test_keyboard_already_controlled_by_syntra_is_not_listed_as_generic(qapp, wi
     assert [p.name for p in win.peripherals] == ["Teclado Genérico"]
 
 
+def test_generic_keyboard_card_is_hidden_when_a_keyboard_is_already_controlled(qapp, window, monkeypatch):
+    win = window
+    kb = next(d for d in win.devices)
+    api, found = _generic_keyboard(win, monkeypatch)
+    assert [p.name for p in win.peripherals] == ["Teclado Genérico"]       # sem teclado controlado: o card aparece
+    monkeypatch.setattr(kb.ctrl, "type", 5)                                 # 5 = Teclado: do OpenRGB, com outro VID:PID
+    win._periph_apply(win._periph_raw)
+    assert win.peripherals == []                                            # não precisa aparecer pelo USB
+    monkeypatch.setattr(kb.ctrl, "type", 6)                                 # 6 = Mouse
+    win._periph_apply(win._periph_raw)
+    assert [p.name for p in win.peripherals] == ["Teclado Genérico"]       # só teclado esconde o card
+    monkeypatch.setattr(kb, "kind", "ucal", raising=False)
+    win._periph_apply(win._periph_raw)
+    assert win.peripherals == []
+
+
+def test_named_keyboards_stay_listed_even_with_a_controlled_keyboard(qapp, window, monkeypatch):
+    from syntra_studio import inventory
+
+    win = window
+    kb = next(d for d in win.devices)
+    monkeypatch.setattr(kb.ctrl, "type", 5)
+    raw = {"pnp": [{"FriendlyName": "Teclado HID padrão", "InstanceId": "HID\\VID_258A&PID_0049&MI_00\\7", "Class": "Keyboard"}]}
+    win._periph_done(inventory.parse(raw).peripherals)
+    assert [p.name for p in win.peripherals] == ["Redragon Horus K619 RGB"]
+
+
 def test_matrix_keyboard_device_page_gets_the_autoclick_box(qapp, window):
     from syntra_studio.gui.keyboard_boxes import AutoClickBox, MacrosBox
 
