@@ -44,9 +44,9 @@ def qt_vk(ev) -> int:
 class ComboButton(QPushButton):
     """Clique e aperte a combinação (Ctrl/Shift/Alt/Win + tecla). Esc cancela."""
 
-    def __init__(self, text: str, on_done) -> None:
+    def __init__(self, text: str, on_done, service=None) -> None:
         super().__init__(text or "Definir combinação")
-        self.on_done, self.current, self.recording = on_done, text, False
+        self.on_done, self.current, self.recording, self.service = on_done, text, False, service
         self.setMinimumWidth(170)
         self.setToolTip("Clique e aperte a combinação de teclas")
         self.clicked.connect(self._start)
@@ -59,12 +59,17 @@ class ComboButton(QPushButton):
     def _start(self) -> None:
         self.recording = True
         self.setText("Aperte as teclas…")
+        if self.service is not None:
+            self.service.pause()  # combinação já registrada não chegaria aqui: o Windows a entrega ao Syntra, não à tela
         self.grabKeyboard()
 
     def _stop(self) -> None:
+        was = self.recording
         self.recording = False
         self.releaseKeyboard()
         self.setText(self.current or "Definir combinação")
+        if was and self.service is not None:
+            self.service.resume()
 
     def keyPressEvent(self, ev) -> None:  # noqa: N802
         if not self.recording:
@@ -187,7 +192,7 @@ class MacroRow(QFrame):
         self.name.setPlaceholderText("Nome do macro")
         self.name.editingFinished.connect(self._name)
         top.addWidget(self.name, 1)
-        self.combo = ComboButton(macro.combo, self._combo)
+        self.combo = ComboButton(macro.combo, self._combo, box.service)
         top.addWidget(self.combo)
         self.remove = button("Remover", "quiet")
         self.remove.clicked.connect(lambda: box.remove(macro.id))
@@ -310,7 +315,7 @@ class AutoClickBox(_Box):
         self.body.addWidget(self.enabled)
         line = QHBoxLayout()
         line.addWidget(label("Combinação", "field"))
-        self.combo = ComboButton(cfg.combo, self._combo)
+        self.combo = ComboButton(cfg.combo, self._combo, self.service)
         line.addWidget(self.combo)
         line.addSpacing(16)
         line.addWidget(label("Botão", "field"))

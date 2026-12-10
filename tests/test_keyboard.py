@@ -1,6 +1,9 @@
 """Teclado genérico: combinações, macros, auto clique, Tecla de Aderência e Num/Scroll Lock (sem Windows nem Qt)."""
+import sys
 import threading
 import time
+
+import pytest
 
 from syntra_studio import keyboard_model as km
 from syntra_studio.config import Config
@@ -303,3 +306,57 @@ def test_keyboard_api_errors_never_escape():
 
     kb = Keyboard(Broken())
     assert kb.sticky() is None and kb.set_sticky(True) is False and kb.lock("num") is None and kb.set_lock("num", True) is False
+
+
+# ----------------------------------------------------------------------------------------------- só no Windows (CI)
+windows_only = pytest.mark.skipif(sys.platform != "win32", reason="ctypes do user32")
+
+
+@windows_only
+def test_win32_structures_have_the_sizes_sendinput_expects():
+    import ctypes
+
+    from syntra_studio import keyboard_win as kw
+
+    assert ctypes.sizeof(kw._Input) == (40 if ctypes.sizeof(ctypes.c_void_p) == 8 else 28)
+    assert ctypes.sizeof(kw._KeyIn) == (24 if ctypes.sizeof(ctypes.c_void_p) == 8 else 16)
+    assert ctypes.sizeof(kw._Sticky) == 8
+
+
+@windows_only
+def test_win32_reads_do_not_raise_and_have_the_right_types():
+    from syntra_studio.keyboard_win import Keyboard, Sender
+
+    sender = Sender()
+    assert sender._u() is not None
+    kb = Keyboard(sender)
+    assert kb.sticky() in (True, False, None)
+    for name in ("num", "scroll", "caps"):
+        assert kb.lock(name) in (True, False, None)
+    assert sender.key_down(0x7B) in (True, False)                       # F12 (só lê)
+
+
+@windows_only
+def test_win32_hotkey_thread_starts_applies_and_stops_without_hanging():
+    from syntra_studio.hotkeys import Win32Hotkeys
+
+    hk = Win32Hotkeys()
+    hk.start(lambda hid: None)
+    bits = km.parse_combo("Ctrl+Alt+Shift+F24")
+    result = hk.apply({"x": (bits.bits, bits.vk)})                       # a sessão do CI pode recusar: só não pode travar
+    assert isinstance(result, dict)
+    assert hk.apply({}) == {}
+    hk.stop()
+    assert hk._thread is None
+
+
+def test_open_macro_goes_through_explorer_not_straight_from_the_elevated_app(monkeypatch):
+    from syntra_studio import keyboard_service as ks
+
+    calls = []
+    monkeypatch.setattr(ks.sys, "platform", "win32")
+    monkeypatch.setattr(ks.subprocess, "Popen", lambda args, **kw: calls.append(args))
+    assert ks._open_default(r"C:\Program Files\App\app.exe") is True
+    assert calls == [["explorer.exe", r"C:\Program Files\App\app.exe"]]
+    monkeypatch.setattr(ks.sys, "platform", "linux")
+    assert ks._open_default("x") is False

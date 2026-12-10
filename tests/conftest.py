@@ -13,6 +13,20 @@ def _no_powershell_inventory(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_real_keyboard_io(monkeypatch):
+    """Teste nenhum registra atalho global, aperta tecla, clica ou muda a Tecla de Aderência de verdade (no CI do
+    Windows isso aconteceria na área de trabalho): os testes que precisam usam objetos falsos."""
+    from syntra_studio import hotkeys, keyboard_service, keyboard_win
+
+    def boom(*_a, **_k):
+        raise AssertionError("o teste tentou enviar teclas/cliques reais")
+
+    monkeypatch.setattr(keyboard_service, "default_backend", lambda: hotkeys.NullHotkeys())
+    for name in ("key", "unicode", "click", "set_sticky_flags"):
+        monkeypatch.setattr(keyboard_win.Sender, name, boom)
+
+
+@pytest.fixture(autouse=True)
 def _discard_windows():
     """Destrói as janelas principais ao fim de cada teste.
 

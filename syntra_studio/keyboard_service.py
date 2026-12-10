@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import os
+import subprocess
 import sys
 import threading
 import time
@@ -96,9 +97,13 @@ class AutoClicker:
 
 
 def _open_default(target: str) -> bool:
+    """Abre pelo Explorer: o Syntra roda como administrador e o que ele abrisse direto herdaria isso."""
     if sys.platform != "win32":
         return False
-    os.startfile(target)  # type: ignore[attr-defined]  # noqa: S606
+    try:
+        subprocess.Popen(["explorer.exe", target], creationflags=0x08000000)  # noqa: S603, S607
+    except OSError:
+        os.startfile(target)  # type: ignore[attr-defined]  # noqa: S606
     return True
 
 
@@ -127,6 +132,14 @@ class KeyboardService:
         self.clicker.stop()
         self.backend.stop()
         self._started = False
+
+    def pause(self) -> None:
+        """Solta as combinações (ex.: enquanto a pessoa grava uma nova: registradas, elas nem chegariam à tela)."""
+        if self._started:
+            self.backend.apply({})
+
+    def resume(self) -> None:
+        self.apply()
 
     def changed(self) -> dict[str, str]:
         """A tela mexeu em ``cfg``: guarda em ``config.keyboard`` e registra de novo as combinações."""

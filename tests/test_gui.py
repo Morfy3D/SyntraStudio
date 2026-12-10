@@ -1718,6 +1718,11 @@ def test_autoclick_box_saves_combo_button_interval_and_reports_state(qapp, windo
     box.interval.editingFinished.emit()
     assert win.manager.config.keyboard["autoclick"] == {"enabled": True, "combo": "F7", "interval_ms": 250, "button": "middle"}
     assert "F7" in box.status.text()
+    class _Clicks:
+        def click(self, button="left"):
+            return True
+
+    win.keyboard_service.clicker.sender = _Clicks()              # nunca o Sender de verdade
     win.keyboard_service.clicker.start("left", 10)               # ligou pela combinação: a caixa mostra que está clicando
     assert _wait(qapp, lambda: "Clicando" in box.status.text())
     win.keyboard_service.clicker.stop()
@@ -1769,3 +1774,28 @@ def test_keyboard_keys_are_captured_with_modifiers_and_numpad(qapp):
     b._start()
     b.keyPressEvent(QKeyEvent(QEvent.KeyPress, Qt.Key_Escape, Qt.NoModifier))        # Esc cancela
     assert not b.recording and got[-1] == "Num5"
+
+
+def test_recording_a_combo_releases_the_global_hotkeys_and_registers_them_again(qapp, window, monkeypatch):
+    from syntra_studio.gui.keyboard_boxes import AutoClickBox
+
+    win = window
+    api, found = _generic_keyboard(win, monkeypatch)
+    win.go(f"periph:{found[0].key}")
+    box = win.periph_page.findChildren(AutoClickBox)[0]
+    calls = []
+    win.keyboard_service.backend = type("B", (), {"start": lambda s, f: None, "stop": lambda s: None,
+                                                  "apply": lambda s, w: calls.append(dict(w)) or {}})()
+    win.keyboard_service._started = True
+    box.enabled.setChecked(True)
+    assert calls[-1] == {"autoclick": (0, 0x75)}                 # F6 registrado
+    box.combo._start()
+    assert calls[-1] == {}                                       # gravando: nada registrado, a tecla chega à tela
+    from PySide6.QtCore import QEvent, Qt
+    from PySide6.QtGui import QKeyEvent
+
+    box.combo.keyPressEvent(QKeyEvent(QEvent.KeyPress, Qt.Key_F6, Qt.NoModifier))   # a mesma F6 que estava em uso
+    assert box.combo.current == "F6" and calls[-1] == {"autoclick": (0, 0x75)}      # voltou a registrar
+    box.combo._start()
+    box.combo.keyPressEvent(QKeyEvent(QEvent.KeyPress, Qt.Key_Escape, Qt.NoModifier))
+    assert not box.combo.recording and calls[-1] == {"autoclick": (0, 0x75)}
