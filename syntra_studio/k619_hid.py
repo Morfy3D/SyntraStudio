@@ -7,6 +7,10 @@ aqui). Para ler um bloco o software envia ``05 <op> <bloco> 00 00 00 00`` pela c
 coleção de dados; a primeira informação da resposta repete o ``op``. Os dois blocos lidos aqui são os que o próprio software lê
 antes de editar: ``0xC6`` (op ``0x83``, 136 bytes úteis) e ``0xD8`` (op ``0x84``, 1024 bytes).
 
+Antes dos blocos o software faz a pergunta de "senha" (``GetPassword``): ``05`` + ``05 81`` e seis zeros, com resposta no relatório 5
+(primeiro byte ``01`` = ok). É a primeira coisa que ele faz ao conectar; aqui ela vem primeiro, e o resultado vai para o arquivo, mas
+a leitura dos blocos segue mesmo que ela falhe.
+
 **Nada aqui grava no teclado.** A gravação (op ``0x03``/``0x04``…) existe no software oficial, mas o significado dos bytes ainda não
 foi decifrado, e por isso o Syntra não a envia. A lógica fica separada do transporte (``Transport``) para ser testada com um falso.
 """
@@ -80,8 +84,32 @@ def pick(cols: list[Collection]) -> tuple[Collection | None, Collection | None]:
 
 class Transport(Protocol):
     def send_command(self, report: bytes) -> bool: ...
+    def read_command(self) -> bytes | None: ...
     def read_data(self) -> bytes | None: ...
     def close(self) -> None: ...
+
+
+def password_request() -> bytes:
+    """Pergunta de abertura do software oficial (``GetPassword``): ID 5 + ``05 81`` + 6 zeros (9 bytes)."""
+    return bytes([REPORT_CMD, 0x05, 0x81, 0, 0, 0, 0, 0, 0])
+
+
+def handshake(t: Transport, sleep: Callable[[float], None] = time.sleep) -> str:
+    """Faz a pergunta de abertura e devolve uma linha para o arquivo. Nunca levanta e nunca impede a leitura dos blocos."""
+    req = password_request()
+    if not t.send_command(req):
+        return f"pedido {req.hex(' ')}: o teclado não aceitou{_why(t)}"
+    sleep(READ_WAIT_S)
+    got = t.read_command()
+    if not got:
+        return f"pedido {req.hex(' ')}: sem resposta{_why(t)}"
+    ok = len(got) > 1 and got[1] == 1
+    return f"pedido {req.hex(' ')}: resposta {got.hex(' ')} ({'ok' if ok else 'primeiro byte diferente de 01'})"
+
+
+def _why(t) -> str:
+    err = getattr(t, "last_error", lambda: 0)()
+    return f" (erro do Windows {err})" if err else ""
 
 
 def request(op: int, block: int) -> bytes:
@@ -108,12 +136,15 @@ class Dump:
     collections: list[str] = field(default_factory=list)
     blocks: list[BlockRead] = field(default_factory=list)
     note: str = ""
+    handshake: str = ""
 
     def text(self) -> str:
         lines = ["Redragon Horus K619 RGB (258A:0049): leitura somente leitura", ""]
         lines += ["Interfaces HID encontradas:"] + [f"  {c}" for c in self.collections] + [""]
         if self.note:
             lines += [self.note, ""]
+        if self.handshake:
+            lines += [f"Pergunta de abertura: {self.handshake}", ""]
         for b in self.blocks:
             lines.append(f"Bloco {b.name}: pedido {b.request.hex(' ')}")
             if b.error:
@@ -139,7 +170,7 @@ def read_blocks(t: Transport, sleep: Callable[[float], None] = time.sleep) -> li
                 break
             sleep(SEND_PAUSE_S)
         if not sent:
-            r.error = "o teclado não aceitou o pedido"
+            r.error = "o teclado não aceitou o pedido" + _why(t)
             continue
         sleep(READ_WAIT_S)
         got = None
@@ -149,7 +180,7 @@ def read_blocks(t: Transport, sleep: Callable[[float], None] = time.sleep) -> li
                 break
             sleep(SEND_PAUSE_S)
         if not got:
-            r.error = "sem resposta do teclado"
+            r.error = "sem resposta do teclado" + _why(t)
         elif len(got) < 2 or got[0] != REPORT_DATA or got[1] != op:
             r.data, r.error = got, f"resposta inesperada (começa por {got[:3].hex(' ')}; esperado 06 {op:02x})"
         else:
@@ -172,8 +203,15 @@ class WinTransport:
     def send_command(self, report: bytes) -> bool:
         return self._hid.set_feature(self._cmd, report)
 
+    def read_command(self) -> bytes | None:
+        # o software lê 8 bytes (ID + 7) no relatório 5, como na pergunta de abertura
+        return self._hid.get_feature(self._cmd, REPORT_CMD, 8)
+
     def read_data(self) -> bytes | None:
         return self._hid.get_feature(self._data, REPORT_DATA, DATA_FEATURE_LEN)
+
+    def last_error(self) -> int:
+        return self._hid.last_error()
 
     def close(self) -> None:
         for h in (getattr(self, "_cmd", None), getattr(self, "_data", None)):
@@ -198,6 +236,7 @@ def read_keyboard(open_transport: Callable[[Collection, Collection], Transport] 
         return d
     t = open_transport(cmd, data)
     try:
+        d.handshake = handshake(t, sleep)
         d.blocks = read_blocks(t, sleep)
     finally:
         t.close()

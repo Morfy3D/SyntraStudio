@@ -25,6 +25,12 @@ class FakeKb:
         body[0], body[1], body[2] = kh.REPORT_DATA, self.last[1], self.last[2]
         return bytes(body)
 
+    def read_command(self):
+        return bytes([5, 1, 0, 0, 0, 0, 0, 0]) if self.answer else None
+
+    def last_error(self):
+        return 0
+
     def close(self):
         self.closed = True
 
@@ -93,3 +99,27 @@ def test_full_read_closes_the_transport_and_prints_a_hex_dump():
 def test_nothing_is_attempted_outside_windows(monkeypatch):
     monkeypatch.setattr(kh.sys, "platform", "linux")
     assert kh.list_collections() == []
+
+
+def test_password_request_matches_the_official_bytes():
+    assert kh.password_request() == bytes.fromhex("05 05 81 00 00 00 00 00 00")
+
+
+def test_read_keyboard_asks_the_opening_question_first_and_reports_errors():
+    order = []
+
+    class Spy(FakeKb):
+        def send_command(self, report):
+            order.append(report)
+            return super().send_command(report)
+
+        def last_error(self):
+            return 31
+
+    kb = Spy(answer=False)
+    d = kh.read_keyboard(open_transport=lambda c, dd: kb, collections=lambda: [CMD, DATA], sleep=lambda s: None)
+    assert order[0] == kh.password_request() and order[1] == kh.request(0x83, 0xC6)
+    assert "sem resposta" in d.handshake and "erro do Windows 31" in d.handshake
+    assert all("erro do Windows 31" in b.error for b in d.blocks)           # o motivo vai para o arquivo
+    ok = kh.read_keyboard(open_transport=lambda c, dd: FakeKb(), collections=lambda: [CMD, DATA], sleep=lambda s: None)
+    assert "(ok)" in ok.handshake and "Pergunta de abertura" in ok.text()

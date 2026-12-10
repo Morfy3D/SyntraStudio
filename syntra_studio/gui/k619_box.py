@@ -27,8 +27,9 @@ def build(win):
     return box, reader
 
 
-class K619Reader:
+class K619Reader(QObject):
     def __init__(self, win, box, lay) -> None:
+        super().__init__(box)
         self.win = win
         self.box = box
         self.busy = False

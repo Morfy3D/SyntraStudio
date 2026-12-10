@@ -43,7 +43,7 @@ class HidInfo:
 
 
 def _libs():
-    hid = ctypes.WinDLL("hid")
+    hid = ctypes.WinDLL("hid", use_last_error=True)
     setup = ctypes.WinDLL("setupapi")
     k32 = ctypes.WinDLL("kernel32", use_last_error=True)
     setup.SetupDiGetClassDevsW.restype = ctypes.c_void_p
@@ -145,6 +145,11 @@ def find(vid: int, pid: int, interface: str, feature_len: int,
         if c.FeatureReportByteLength == feature_len:
             return HidInfo(path, c.UsagePage, c.Usage, c.FeatureReportByteLength)
     return None
+
+
+def last_error() -> int:
+    """Código de erro do Windows da última chamada HidD_* desta thread (0 quando não houve)."""
+    return ctypes.get_last_error() if sys.platform == "win32" else 0
 
 
 def set_feature(handle, data: bytes) -> bool:

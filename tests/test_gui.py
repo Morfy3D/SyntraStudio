@@ -1845,9 +1845,17 @@ def test_k619_read_button_asks_first_and_saves_the_dump(qapp, window, monkeypatc
     reader.start()
     assert calls == [] and not reader.busy                      # sem confirmação, nada acontece
 
+    from PySide6.QtCore import QThread
+
+    where = []
+    orig = reader._done
+    monkeypatch.setattr(reader, "_done", lambda text: (where.append(QThread.currentThread() is qapp.thread()), orig(text)))
+    reader._bridge.done.disconnect()
+    reader._bridge.done.connect(reader._done)
     monkeypatch.setattr(QMessageBox, "question", staticmethod(lambda *a, **k: QMessageBox.Yes))
     reader.start()
     assert _wait(qapp, lambda: not reader.busy)
+    assert where == [True]                                       # o resultado chega na thread da interface
     assert calls == [1] and "sem teclado" in reader.out.toPlainText()
     saved = list(tmp_path.glob("k619-leitura-*.txt"))
     assert len(saved) == 1 and "sem teclado" in saved[0].read_text(encoding="utf-8")
