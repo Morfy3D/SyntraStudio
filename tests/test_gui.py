@@ -1520,11 +1520,28 @@ def test_mouse_dpi_read_adopts_the_mouse_then_writes_checks_and_restores(qapp, w
     panel.write_btn.click()
     wait()
     assert {a for a, _ in fake.writes} == {0x10} and panel.state_pill.property("tone") == "ok"
-    assert "sincronizado" in panel.state_pill.text() and panel.restore_btn.isEnabled()
+    assert "sincronizados" in panel.state_pill.text() and panel.restore_btn.isEnabled()
     panel.restore_btn.click()
     wait()
     assert panel.dpi_rows[1]["sl"].value() == 2000 and not panel.restore_btn.isEnabled()
     assert fake.mem == bytearray(__import__("tests.test_mouse_write", fromlist=["x"]).real_memory())
+    # trocar de perfil não pode rearmar a gravação com o rascunho de outro perfil
+    panel.dpi_rows[0]["sl"].setValue(3000)
+    assert panel.write_btn.isEnabled()
+    panel.profile_chips.buttons["2"].click()
+    assert not panel.write_btn.isEnabled() and "perfil" in panel.state_pill.text()
+    panel.profile_chips.buttons["0"].click()
+    assert panel.write_btn.isEnabled()
+    # o mouse mudou por fora entre a leitura e a gravação: nada do que a pessoa não viu vai para ele
+    fake.mem[0x10:0x14] = __import__("syntra_studio.mouse_mem", fromlist=["x"])._entry(0x2F, 0x2F, 0)
+    n = len(fake.writes)
+    panel.write_btn.click()
+    wait()
+    assert len(fake.writes) == n and "mudou" in panel.state_pill.text() and panel.state_pill.property("tone") == "error"
+    assert not panel.write_btn.isEnabled()                        # exige nova leitura
+    fake.mem[0x10:0x14] = bytes(__import__("tests.test_mouse_write", fromlist=["x"]).real_memory()[0x10:0x14])
+    panel.diag_read.click()
+    wait()
     fake.mode = "refuse"
     panel.dpi_rows[0]["sl"].setValue(3000)
     panel.write_btn.click()

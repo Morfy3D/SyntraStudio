@@ -208,6 +208,12 @@ def plan_dpi(img: bytes, stages: list[tuple[bool, int, str]]) -> tuple[list[Op],
     return ([], "bloco fora da lista permitida") if bad else (ops, None)
 
 
+def same_blocks(a: bytes, b: bytes) -> bool:
+    """As duas imagens são iguais nos blocos que o Syntra pode gravar (contagem, DPI e cores)."""
+    spans = [(COUNT_ADDR, COUNT_ADDR + 2), (DPI_ADDR, DPI_ADDR + 4 * STAGES), (COLOR_ADDR, COLOR_ADDR + 4 * STAGES)]
+    return all(a[x:y] == b[x:y] for x, y in spans)
+
+
 def plan_restore(img: bytes, backup: bytes) -> list[Op]:
     """Gravações que devolvem os blocos permitidos ao que estava na leitura ``backup``."""
     ops = []

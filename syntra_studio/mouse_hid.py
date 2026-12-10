@@ -204,23 +204,30 @@ class WriteResult:
     after: bytes | None = None                   # imagem lida depois
 
 
-def _write_one(t: Transport, op, timeout_ms: int) -> str | None:
-    """Envia um bloco e espera a confirmação do mouse. Devolve o motivo da falha, ou ``None`` se confirmou."""
+WRITE_ACK_MS = 1000      # o software oficial espera até ~1 s (50 x 20 ms) pela confirmação
+WRITE_TRIES = 3          # e reenvia o mesmo bloco até 3 vezes; regravar os mesmos bytes no mesmo endereço não muda nada
+
+
+def _write_one(t: Transport, op, timeout_ms: int = WRITE_ACK_MS, tries: int = WRITE_TRIES) -> str | None:
+    """Envia um bloco e espera a confirmação do mouse. Devolve o motivo da falha, ou ``None`` se confirmou.
+
+    Sem resposta a tempo reenvia o mesmo bloco (até ``tries`` vezes); resposta com status diferente de 0 é recusa e para na hora."""
     if not mouse_mem.allowed(op.addr, op.data):
         return f"bloco {op.addr:04x} fora da lista permitida; nada foi enviado"
-    for _ in range(DRAIN_LIMIT):
-        if t.recv(1) is None:
-            break
-    if not t.send(mp.build_write(op.addr, op.data)):
-        return f"o Windows recusou o envio em {op.addr:04x}"
-    deadline = time.monotonic() + timeout_ms / 1000
-    while time.monotonic() < deadline:
-        raw = t.recv(max(1, int((deadline - time.monotonic()) * 1000)))
-        rep = mp.parse_reply(raw) if raw else None
-        if rep is None or rep.is_event or rep.cmd != mp.CMD_WRITE:
-            continue
-        return None if mp.write_acked(rep) else f"o mouse recusou o bloco {op.addr:04x} (status diferente de 0)"
-    return f"o mouse não confirmou o bloco {op.addr:04x}"
+    for _ in range(tries):
+        for _ in range(DRAIN_LIMIT):
+            if t.recv(1) is None:
+                break
+        if not t.send(mp.build_write(op.addr, op.data)):
+            return f"o Windows recusou o envio em {op.addr:04x}"
+        deadline = time.monotonic() + timeout_ms / 1000
+        while time.monotonic() < deadline:
+            raw = t.recv(max(1, int((deadline - time.monotonic()) * 1000)))
+            rep = mp.parse_reply(raw) if raw else None
+            if rep is None or rep.is_event or rep.cmd != mp.CMD_WRITE:
+                continue
+            return None if mp.write_acked(rep) else f"o mouse recusou o bloco {op.addr:04x} (status diferente de 0)"
+    return f"o mouse não confirmou o bloco {op.addr:04x} (tentei {tries} vezes)"
 
 
 def _read_image(t: Transport) -> tuple[bytes | None, str]:
@@ -235,7 +242,8 @@ def _read_image(t: Transport) -> tuple[bytes | None, str]:
 
 def write_and_verify(plan: Callable[[bytes], tuple[list, str | None]],
                      open_transport: Callable[[Collection, Collection], Transport] = WinTransport,
-                     collections: Callable[[], list[Collection]] = list_collections, timeout_ms: int = 300) -> WriteResult:
+                     collections: Callable[[], list[Collection]] = list_collections, timeout_ms: int = 300,
+                     ack_ms: int = WRITE_ACK_MS) -> WriteResult:
     """Lê o mouse, deixa ``plan`` dizer o que gravar, grava bloco a bloco e confere relendo.
 
     ``plan(imagem) -> (ops, problema)``. Para no primeiro bloco que o mouse não confirma e mesmo assim relê, para dizer o que
@@ -258,7 +266,7 @@ def write_and_verify(plan: Callable[[bytes], tuple[list, str | None]],
             return WriteResult(True, "O mouse já está com esses valores; nada a gravar.", before=before, after=before)
         done, failure = [], None
         for op in ops:
-            failure = _write_one(t, op, timeout_ms)
+            failure = _write_one(t, op, ack_ms)
             if failure:
                 break
             done.append(op)

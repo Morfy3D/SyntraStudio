@@ -175,3 +175,8 @@ lê tudo e recusa se algum checksum não confere, calcula só o que mudou, envia
 relê para comparar; se um bloco falha, para e mesmo assim relê para dizer o que ficou. Estágios desligados só são aceitos do último para trás
 (o mouse guarda a *quantidade*; que ela signifique "estágios ativos" é hipótese corroborada pelo 0x02=5 da leitura). O ACK de gravação
 nunca foi observado: se o mouse responder de outro jeito, o Syntra acusa falha (e relê para mostrar o estado real).
+
+Corroboração de que gravar entradas soltas não é um padrão novo: o software oficial também grava 4 bytes em 0x0C+4i (0x440D32), 4 bytes em
+0x2C+4i (0x440B88) e 2 bytes em 0x02 (0x40B32F). Ele espera o ACK por até ~1 s (0x43F800) e reenvia até 3 vezes (0x440620); o Syntra faz o mesmo
+(reenvia o mesmo bloco se não houver resposta; status diferente de 0 é recusa e para na hora). Antes de gravar o Syntra lê de novo e só segue
+se o mouse continua igual ao que a pessoa viu e confirmou; o botão só vale para o perfil selecionado na hora da leitura.

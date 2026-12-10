@@ -50,6 +50,7 @@ class MousePanel(QWidget):
         self._diag.done.connect(self._diag_done)
         self._diag_busy = False
         self._base_img: bytes | None = None      # última memória lida e conferida do mouse
+        self._base_profile = 0                   # perfil do rascunho que recebeu a leitura (só ele pode gravar)
         self._backup_img: bytes | None = None    # a primeira leitura da sessão: o que o mouse tinha antes de tudo
         self._result = None                      # resultado do trabalho em segundo plano (lido na thread da janela)
         self._fail = ""
@@ -336,7 +337,8 @@ class MousePanel(QWidget):
 
     # -- DPI ---------------------------------------------------------------------------------------------------
     def _build_dpi(self) -> QWidget:
-        box, bl = section("DPI", "Cinco estágios, cada um com a sua cor; os desligados são pulados ao trocar de DPI.",
+        box, bl = section("DPI", "Cinco estágios, cada um com a sua cor; os desligados são pulados ao trocar de DPI. Valor, cor e quais estágios "
+                          "ficam ligados vão para o mouse; o estágio ao ligar e o efeito da luz do DPI ficam só como rascunho.",
                           icon="pulse")
         self.dpi_rows: list[dict] = []
         for i in range(mm.DPI_STAGE_COUNT):
@@ -659,6 +661,7 @@ class MousePanel(QWidget):
             self._base_img = None
             return "A memória do mouse está num formato que o Syntra não reconhece: nada foi alterado e a gravação continua desligada."
         self._base_img = img
+        self._base_profile = self.draft.active
         self._fail = ""
         msg = ["O DPI da tela passou a ser o que o mouse guarda."]
         if self._backup_img is None:
@@ -681,8 +684,7 @@ class MousePanel(QWidget):
     def _after_write(self, res) -> None:
         if res is None:
             return
-        if res.after is not None:
-            self._base_img = res.after
+        self._base_img = res.after            # sem releitura não dá para saber o que o mouse tem: pede nova leitura
         if res.before is not None and self._backup_img is None:
             self._backup_img = res.before
             self._save_backup(res.before)
@@ -691,14 +693,16 @@ class MousePanel(QWidget):
     def _refresh_sync(self) -> None:
         busy = self._diag_busy
         tone, text, can = "warn", "Não lido: leia o mouse antes de gravar", False
-        if self._base_img is not None:
+        if self._base_img is not None and self._base_profile != self.draft.active:
+            tone, text = "warn", "Leia o mouse com este perfil selecionado para poder gravar"
+        elif self._base_img is not None:
             ops, problem = mouse_mem.plan_dpi(self._base_img, self._dpi_stages())
             if problem:
                 tone, text = "warn", f"Não dá para gravar o DPI: {problem}"
             elif ops:
                 tone, text, can = "info", f"{len(ops)} alteração(ões) de DPI para gravar", True
             else:
-                tone, text = "ok", "DPI sincronizado com o mouse"
+                tone, text = "ok", "Valores e cores do DPI sincronizados com o mouse"
         if self._fail:
             tone, text = "error", "Falha: " + self._fail
         self.state_pill.setText(text)
@@ -707,14 +711,15 @@ class MousePanel(QWidget):
             repolish(self.state_pill)
         self.write_btn.setEnabled(can and not busy)
         restorable = (self._base_img is not None and self._backup_img is not None
+                      and self._base_profile == self.draft.active
                       and bool(mouse_mem.plan_restore(self._base_img, self._backup_img)))
         self.restore_btn.setEnabled(restorable and not busy)
 
     def _write(self) -> None:
-        if self._base_img is None or self._diag_busy:
+        if self._base_img is None or self._diag_busy or self._base_profile != self.draft.active:
             return
-        stages = self._dpi_stages()
-        ops, problem = mouse_mem.plan_dpi(self._base_img, stages)
+        base, stages = self._base_img, self._dpi_stages()
+        ops, problem = mouse_mem.plan_dpi(base, stages)
         if problem or not ops:
             return
         ask = QMessageBox.question(
@@ -725,18 +730,23 @@ class MousePanel(QWidget):
         if ask != QMessageBox.Yes:
             return
 
+        def plan(img: bytes):
+            if not mouse_mem.same_blocks(img, base):   # só grava o que a pessoa viu e confirmou
+                return [], "o mouse mudou desde a leitura; leia de novo"
+            return mouse_mem.plan_dpi(img, stages)
+
         def work() -> str:
-            res = mouse_hid.write_and_verify(lambda img: mouse_mem.plan_dpi(img, stages))
+            res = mouse_hid.write_and_verify(plan)
             self._result = ("write", res)
             return res.message
 
         self._diag_start("Gravando…", work)
 
     def _restore_mouse(self) -> None:
-        if self._base_img is None or self._backup_img is None or self._diag_busy:
+        if self._base_img is None or self._backup_img is None or self._diag_busy or self._base_profile != self.draft.active:
             return
-        backup = self._backup_img
-        ops = mouse_mem.plan_restore(self._base_img, backup)
+        base, backup = self._base_img, self._backup_img
+        ops = mouse_mem.plan_restore(base, backup)
         if not ops:
             return
         ask = QMessageBox.question(self, "Restaurar o mouse",
@@ -746,7 +756,9 @@ class MousePanel(QWidget):
             return
 
         def work() -> str:
-            res = mouse_hid.write_and_verify(lambda img: (mouse_mem.plan_restore(img, backup), None))
+            res = mouse_hid.write_and_verify(
+                lambda img: ([], "o mouse mudou desde a leitura; leia de novo") if not mouse_mem.same_blocks(img, base)
+                else (mouse_mem.plan_restore(img, backup), None))
             self._result = ("restore", res)
             return res.message
 
@@ -768,7 +780,8 @@ class MousePanel(QWidget):
     def _diag_read(self) -> None:
         ask = QMessageBox.question(
             self, "Ler memória do mouse",
-            "O Syntra vai enviar ao mouse só comandos de LEITURA da memória (nada é gravado) e mostrar o que ele responder.\n\n"
+            "O Syntra vai enviar ao mouse só comandos de LEITURA da memória (nada é gravado) e mostrar o que ele responder. "
+            "O DPI da tela passa a ser o que o mouse guarda (alterações de DPI ainda não gravadas, nesta tela, são trocadas).\n\n"
             "Feche o software do fabricante antes, e deixe o mouse ligado (cabo ou receptor).\n\nContinuar?")
         if ask != QMessageBox.Yes:
             return

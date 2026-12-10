@@ -50,7 +50,7 @@ class WriteMouse:
 
 def run(m, stages, **kw):
     send, recv = (mh.Collection("s", 0x25A7, 0xFA34, 0xFF02, 2, 0, 0, 17), mh.Collection("r", 0x25A7, 0xFA34, 0xFF01, 0, 17, 0, 0))
-    return mh.write_and_verify(lambda img: mem.plan_dpi(img, stages), lambda s, r: m, lambda: [send, recv], timeout_ms=20, **kw)
+    return mh.write_and_verify(lambda img: mem.plan_dpi(img, stages), lambda s, r: m, lambda: [send, recv], timeout_ms=20, ack_ms=20, **kw)
 
 
 def test_write_changes_only_what_differs_and_verifies_by_rereading():
@@ -82,6 +82,7 @@ def test_no_ack_is_a_failure_but_the_memory_is_reread():
     m = WriteMouse(mode="silent")
     res = run(m, [(True, 3000, "#ff0000")] + STAGES[1:])
     assert not res.ok and "não confirmou" in res.message and res.after is not None
+    assert len(m.writes) == 3 and len(set(m.writes)) == 1            # reenviou o mesmo bloco, como o software oficial
 
 
 def test_ack_without_change_in_memory_is_caught_by_the_reread():
@@ -106,7 +107,7 @@ def test_only_whitelisted_blocks_can_be_sent():
     for addr, data in ((0x60, bytes([1, 1, 0, 0x53])), (0xA0, bytes([0, 0xFF, 0, 0, 0x13, 0xFF, 0x44])),
                        (0x0C, bytes([0x0B, 0x0B, 0, 0x00])), (0x0C, bytes([0x01, 0x01, 0, 0x52])), (0x02, bytes([9, 0x4C]))):
         assert not mem.allowed(addr, data)
-        assert mh._write_one(m, mem.Op(addr, data, "x"), 20).endswith("nada foi enviado") and not m.writes
+        assert mh._write_one(m, mem.Op(addr, data, "x"), 20, 1).endswith("nada foi enviado") and not m.writes
     assert mem.allowed(0x0C, bytes([0x0B, 0x0B, 0, 0x3F])) and mem.allowed(0x2C, bytes([0xFF, 0, 0, 0x56])) and mem.allowed(0x02, bytes([5, 0x50]))
 
 
@@ -118,3 +119,24 @@ def test_restore_plan_brings_the_blocks_back_and_the_write_frame_is_the_official
     assert [(o.addr, o.data) for o in ops] == [(0x10, base[0x10:0x14])]
     f = mp.build_write(0x0C, bytes([0x0B, 0x0B, 0, 0x3F]))
     assert f[:10] == bytes([8, 7, 0, 0, 0x0C, 4, 0x0B, 0x0B, 0, 0x3F]) and f[16] == mp.checksum(f[:16])
+
+
+def test_a_missing_ack_is_retried_and_a_late_ack_still_counts():
+    class LateAck(WriteMouse):
+        def send(self, report):
+            r = super().send(report)
+            if len(self.writes) == 1 and report[1] == mp.CMD_WRITE:
+                self.queue.pop()                      # a primeira confirmação se perde
+            return r
+    m = LateAck()
+    res = run(m, [(True, 3000, "#ff0000")] + STAGES[1:])
+    assert res.ok and len(m.writes) == 2 and len(set(m.writes)) == 1
+
+
+def test_same_blocks_compares_only_what_syntra_can_write():
+    a = real_memory()
+    b = bytearray(a)
+    b[0xA0] ^= 0xFF                      # luz mudou: não importa
+    assert mem.same_blocks(a, bytes(b))
+    b[0x10] ^= 0x01
+    assert not mem.same_blocks(a, bytes(b))
