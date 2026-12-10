@@ -1277,7 +1277,7 @@ def test_mouse_and_headset_cards_appear_in_strip_and_home(qapp, window, monkeypa
     mouse = next(p for p in found if p.ids == "25A7:FA35")
     win.go(f"periph:{mouse.key}")
     assert win.current == f"periph:{mouse.key}" and win.strip.isVisibleTo(win)
-    assert "ainda não grava nada no mouse" in " ".join(w.text() for w in win.periph_page.findChildren(type(win.dev_empty)))
+    assert "Ler do mouse" in " ".join(w.text() for w in win.periph_page.findChildren(type(win.dev_empty)))
     # o aparelho sumiu da lista do Windows: a tela volta para Todos
     win._periph_done([])
     assert win.current == "all" and not any(k.startswith("periph:") for k in win.nav_items)
@@ -1329,7 +1329,7 @@ def test_mouse_page_has_windows_settings_and_planned_features(qapp, window, monk
     page._wm_reset()
     assert ("reset", 0) in fake.calls and page._wm_rows[0][0].value() == 10
     text = " ".join(w.text() for w in page.findChildren(type(win.dev_empty)))
-    assert "DPI" in text and "Taxa de polling" in text and "Rascunho" in text
+    assert "DPI" in text and "Taxa de polling" in text and "rascunho" in text.lower()
     assert hasattr(page, "panel") and fake.calls[-1][0] == "reset"          # a página do mouse traz o painel de rascunho
 
 
@@ -1475,3 +1475,58 @@ def test_mouse_panel_shows_battery_slot_even_without_reading(qapp, window):
     assert panel.battery.text() == "Bateria: 90%"
     panel.set_battery(None)
     assert "sem leitura" in panel.battery.text()
+
+
+def test_mouse_dpi_read_adopts_the_mouse_then_writes_checks_and_restores(qapp, window, monkeypatch, tmp_path):
+    import time
+    from PySide6.QtWidgets import QMessageBox
+    from syntra_studio import config, inventory, mouse_hid
+    from tests.test_inventory import RAW
+    from tests.test_mouse_write import WriteMouse
+
+    win = window
+    found = inventory.parse(RAW).peripherals
+    win._periph_done(found)
+    win.go(f"periph:{next(p for p in found if p.kind == 'mouse').key}")
+    panel = win.periph_page.panel
+    fake = WriteMouse()
+    cols = [mouse_hid.Collection("x", 0x25A7, 0xFA34, 0xFF02, 2, 0, 0, 17),
+            mouse_hid.Collection("y", 0x25A7, 0xFA34, 0xFF01, 0, 17, 0, 0)]
+    monkeypatch.setattr(config, "config_dir", lambda: tmp_path)
+    monkeypatch.setattr(mouse_hid, "list_collections", lambda vids=mouse_hid.MOUSE_VIDS: cols)
+    monkeypatch.setattr(mouse_hid, "WinTransport", lambda s, r: fake)
+    real_dump, real_write = mouse_hid.dump, mouse_hid.write_and_verify
+    monkeypatch.setattr(mouse_hid, "read_memory",
+                        lambda **_k: (real_dump(fake, timeout_ms=20), "ok"))
+    monkeypatch.setattr(mouse_hid, "write_and_verify",
+                        lambda plan, **k: real_write(plan, open_transport=lambda s, r: fake, collections=lambda: cols, timeout_ms=20))
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.Yes)
+
+    def wait():
+        for _ in range(300):
+            qapp.processEvents()
+            if not panel._diag_busy:
+                return
+            time.sleep(0.01)
+
+    assert not panel.write_btn.isEnabled()                        # sem leitura não grava
+    panel.diag_read.click()
+    wait()
+    assert [r["sl"].value() for r in panel.dpi_rows] == [1000, 2000, 4000, 8000, 16000]   # o mouse manda, não o padrão do Syntra
+    assert panel.state_pill.property("tone") == "ok" and not panel.write_btn.isEnabled()
+    assert list(tmp_path.glob("mouse-backup-*.txt")) and not fake.writes
+    panel.dpi_rows[1]["sl"].setValue(2500)
+    assert panel.state_pill.property("tone") == "info" and panel.write_btn.isEnabled()
+    panel.write_btn.click()
+    wait()
+    assert {a for a, _ in fake.writes} == {0x10} and panel.state_pill.property("tone") == "ok"
+    assert "sincronizado" in panel.state_pill.text() and panel.restore_btn.isEnabled()
+    panel.restore_btn.click()
+    wait()
+    assert panel.dpi_rows[1]["sl"].value() == 2000 and not panel.restore_btn.isEnabled()
+    assert fake.mem == bytearray(__import__("tests.test_mouse_write", fromlist=["x"]).real_memory())
+    fake.mode = "refuse"
+    panel.dpi_rows[0]["sl"].setValue(3000)
+    panel.write_btn.click()
+    wait()
+    assert panel.state_pill.property("tone") == "error" and "recusou" in panel.state_pill.text()

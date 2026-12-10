@@ -162,4 +162,16 @@ luz "Streaming" no brilho máximo) comparadas com a leitura real e com o `OemDrv
 - Endereço 0x02 recebe uma contagem de estágios de DPI (0x40B2D4–0x40B32F) e o endereço 0x00 um valor de 1 byte (1, 2 ou 8); o que eles
   significam exatamente (estágios ativos? taxa de polling?) ainda é hipótese.
 
-**Bateria:** a tela mostra "Battery 80%", mas nenhum código do `OemDrv.exe` v3.1 traz o nível; a origem segue desconhecida.
+**Bateria:** a tela do software instalado do usuário mostra "Battery 80%", então o software lê o nível de algum lugar. A análise
+anterior (sem a palavra "battery" no exe, eventos só de DPI/perfil) não achou de onde; o rótulo pode ser imagem do skin. Ainda não
+exploradas: as coleções 0xFF03 (Input de 8 bytes) e 0xFF04 (Feature de 8 bytes) que o mouse lista. O Syntra não envia nada para
+descobrir isso: mostra "sem leitura".
+
+## Gravação do DPI no Syntra (implementada, não testada no mouse)
+
+`mouse_proto.build_write` monta `07 00 hi lo len dados` (como a rotina 0x440620). `mouse_mem.allowed` é a lista branca: entradas de DPI
+(0x0C+4i, i<5, `[b, b, 0, chk]` com b da tabela do sensor), cores (0x2C+4i) e a contagem em 0x02 (1 a 5). `mouse_hid.write_and_verify`
+lê tudo e recusa se algum checksum não confere, calcula só o que mudou, envia bloco a bloco esperando o ACK (comando 7, status 0) e
+relê para comparar; se um bloco falha, para e mesmo assim relê para dizer o que ficou. Estágios desligados só são aceitos do último para trás
+(o mouse guarda a *quantidade*; que ela signifique "estágios ativos" é hipótese corroborada pelo 0x02=5 da leitura). O ACK de gravação
+nunca foi observado: se o mouse responder de outro jeito, o Syntra acusa falha (e relê para mostrar o estado real).

@@ -1,8 +1,8 @@
-"""HID do Redragon Vampire Elite M686 no Windows: listar as interfaces e **ler** a memória do mouse.
+"""HID do Redragon Vampire Elite M686 no Windows: listar as interfaces, **ler** a memória do mouse e gravar o DPI.
 
-Somente leitura: o único comando enviado é o de leitura (``mouse_proto.build_read``). Nada aqui grava no mouse nem é
-chamado sozinho; a tela de diagnóstico só chama quando a pessoa aperta o botão e confirma. A lógica da leitura fica separada
-do transporte (``Transport``) para ser testada com um mouse falso.
+Nada aqui roda sozinho: a leitura e a gravação só começam quando a pessoa aperta o botão e confirma. A gravação só envia
+blocos da lista branca de ``mouse_mem`` (``allowed``), um de cada vez, exige a confirmação do mouse em cada um e depois lê
+tudo de novo para comparar. A lógica fica separada do transporte (``Transport``) para ser testada com um mouse falso.
 """
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Callable, Protocol
 
-from . import mouse_proto as mp
+from . import mouse_mem, mouse_proto as mp
 
 log = logging.getLogger(__name__)
 
@@ -190,5 +190,88 @@ def read_memory(open_transport: Callable[[Collection, Collection], Transport] = 
         return None, str(e)
     try:
         return dump(t, progress=progress), "ok"
+    finally:
+        t.close()
+
+
+# --- gravação ---------------------------------------------------------------------------------------------------
+@dataclass
+class WriteResult:
+    ok: bool
+    message: str
+    done: list = field(default_factory=list)     # Ops confirmadas pelo mouse
+    before: bytes | None = None                  # imagem 0x00..0xAF lida antes de gravar
+    after: bytes | None = None                   # imagem lida depois
+
+
+def _write_one(t: Transport, op, timeout_ms: int) -> str | None:
+    """Envia um bloco e espera a confirmação do mouse. Devolve o motivo da falha, ou ``None`` se confirmou."""
+    if not mouse_mem.allowed(op.addr, op.data):
+        return f"bloco {op.addr:04x} fora da lista permitida; nada foi enviado"
+    for _ in range(DRAIN_LIMIT):
+        if t.recv(1) is None:
+            break
+    if not t.send(mp.build_write(op.addr, op.data)):
+        return f"o Windows recusou o envio em {op.addr:04x}"
+    deadline = time.monotonic() + timeout_ms / 1000
+    while time.monotonic() < deadline:
+        raw = t.recv(max(1, int((deadline - time.monotonic()) * 1000)))
+        rep = mp.parse_reply(raw) if raw else None
+        if rep is None or rep.is_event or rep.cmd != mp.CMD_WRITE:
+            continue
+        return None if mp.write_acked(rep) else f"o mouse recusou o bloco {op.addr:04x} (status diferente de 0)"
+    return f"o mouse não confirmou o bloco {op.addr:04x}"
+
+
+def _read_image(t: Transport) -> tuple[bytes | None, str]:
+    d = dump(t)
+    img = mouse_mem.image_from_blocks(d.blocks)
+    if img is None:
+        return None, "leitura incompleta do mouse"
+    if not all(b.ok for b in mouse_mem.decode(img)):
+        return None, "a memória lida tem blocos com checksum errado; nada foi gravado"
+    return img, "ok"
+
+
+def write_and_verify(plan: Callable[[bytes], tuple[list, str | None]],
+                     open_transport: Callable[[Collection, Collection], Transport] = WinTransport,
+                     collections: Callable[[], list[Collection]] = list_collections, timeout_ms: int = 300) -> WriteResult:
+    """Lê o mouse, deixa ``plan`` dizer o que gravar, grava bloco a bloco e confere relendo.
+
+    ``plan(imagem) -> (ops, problema)``. Para no primeiro bloco que o mouse não confirma e mesmo assim relê, para dizer o que
+    de fato ficou na memória."""
+    send, recv = pick(collections())
+    if send is None or recv is None:
+        return WriteResult(False, "Não achei as interfaces do mouse; nada foi enviado.")
+    try:
+        t = open_transport(send, recv)
+    except OSError as e:
+        return WriteResult(False, str(e))
+    try:
+        before, why = _read_image(t)
+        if before is None:
+            return WriteResult(False, why)
+        ops, problem = plan(before)
+        if problem:
+            return WriteResult(False, problem, before=before)
+        if not ops:
+            return WriteResult(True, "O mouse já está com esses valores; nada a gravar.", before=before, after=before)
+        done, failure = [], None
+        for op in ops:
+            failure = _write_one(t, op, timeout_ms)
+            if failure:
+                break
+            done.append(op)
+        after, why = _read_image(t)
+        if after is None:
+            return WriteResult(False, (failure or "") + " Não consegui reler para conferir: " + why, done, before)
+        wrong = [o for o in ops if bytes(after[o.addr:o.addr + len(o.data)]) != o.data]
+        if failure:
+            return WriteResult(False, f"Gravação interrompida: {failure}. {len(done)} de {len(ops)} bloco(s) confirmados.",
+                               done, before, after)
+        if wrong:
+            return WriteResult(False, f"O mouse confirmou, mas a releitura difere em {len(wrong)} bloco(s) "
+                               f"(primeiro: {wrong[0].addr:04x}).", done, before, after)
+        return WriteResult(True, f"{len(done)} bloco(s) gravados e conferidos relendo o mouse.", done, before, after)
     finally:
         t.close()

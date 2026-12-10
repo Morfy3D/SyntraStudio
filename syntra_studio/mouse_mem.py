@@ -127,3 +127,93 @@ def report(blocks: dict[int, bytes | None]) -> str:
     head = (f"Blocos conferidos: {good} de {len(decoded)} com checksum 0x55 − soma correto "
             "(estrutura confirmada; o significado de cada bloco ainda é hipótese).")
     return "\n".join([head, "Estágios de DPI lidos (pela tabela do sensor):"] + summary(img) + [b.line() for b in decoded])
+
+
+# --- gravação (só DPI: valores, cores e quantos estágios ficam ligados) --------------------------------------------
+STAGES = 5                       # estágios que a tela do software oficial e o Syntra mostram (a memória tem 8 vagas)
+DPI_ADDR, COLOR_ADDR, COUNT_ADDR = 0x0C, 0x2C, 0x02
+
+
+@dataclass(frozen=True)
+class Op:
+    addr: int
+    data: bytes
+    label: str
+
+
+def _pair(n: int) -> bytes:
+    return bytes([n & 0xFF, checksum(bytes([n & 0xFF]))])
+
+
+def _entry(b0: int, b1: int, b2: int) -> bytes:
+    body = bytes([b0, b1, b2])
+    return body + bytes([checksum(body)])
+
+
+def allowed(addr: int, data: bytes) -> bool:
+    """Lista branca: só estes blocos podem ser gravados, e sempre com o checksum certo."""
+    if not data or data[-1] != checksum(data[:-1]):
+        return False
+    if len(data) == 4 and addr in range(DPI_ADDR, DPI_ADDR + 4 * STAGES, 4):
+        return data[2] == 0 and data[0] == data[1] and byte_to_dpi(data[0]) is not None
+    if len(data) == 4 and addr in range(COLOR_ADDR, COLOR_ADDR + 4 * STAGES, 4):
+        return True
+    return addr == COUNT_ADDR and len(data) == 2 and 1 <= data[0] <= STAGES
+
+
+def _rgb(color: str) -> tuple[int, int, int]:
+    c = color.lstrip("#")
+    return int(c[0:2], 16), int(c[2:4], 16), int(c[4:6], 16)
+
+
+def adopt_dpi(img: bytes) -> list[tuple[bool, int, str]] | None:
+    """Estágios (ligado, DPI, cor) que o mouse guarda; ``None`` se a memória não está num formato conhecido."""
+    count = img[COUNT_ADDR]
+    if img[COUNT_ADDR + 1] != checksum(bytes([count])) or not 1 <= count <= STAGES:
+        return None
+    out = []
+    for i in range(STAGES):
+        d = img[DPI_ADDR + 4 * i: DPI_ADDR + 4 * i + 4]
+        c = img[COLOR_ADDR + 4 * i: COLOR_ADDR + 4 * i + 4]
+        dpi = byte_to_dpi(d[0])
+        if dpi is None or d[3] != checksum(d[:3]) or c[3] != checksum(c[:3]):
+            return None
+        out.append((i < count, dpi, "#%02x%02x%02x" % (c[0], c[1], c[2])))
+    return out
+
+
+def plan_dpi(img: bytes, stages: list[tuple[bool, int, str]]) -> tuple[list[Op], str | None]:
+    """Gravações que levam a memória ``img`` aos ``stages`` desejados (só o que mudou). Devolve (ops, problema)."""
+    if len(stages) != STAGES:
+        return [], "o mouse tem 5 estágios de DPI"
+    on = [s[0] for s in stages]
+    count = sum(on)
+    if count < 1 or on != [True] * count + [False] * (STAGES - count):
+        return [], "o mouse só aceita os estágios ligados em sequência, a partir do primeiro"
+    ops: list[Op] = []
+    want_count = _pair(count)
+    if img[COUNT_ADDR:COUNT_ADDR + 2] != want_count:
+        ops.append(Op(COUNT_ADDR, want_count, f"estágios ligados: {count}"))
+    for i, (_, dpi, color) in enumerate(stages):
+        b = dpi_to_byte(dpi)
+        entry = _entry(b, b, 0)
+        a = DPI_ADDR + 4 * i
+        if img[a:a + 4] != entry:
+            ops.append(Op(a, entry, f"estágio {i + 1}: {byte_to_dpi(img[a]) or '?'} → {byte_to_dpi(b)} DPI"))
+        rgb = _entry(*_rgb(color))
+        a = COLOR_ADDR + 4 * i
+        if img[a:a + 4] != rgb:
+            ops.append(Op(a, rgb, f"estágio {i + 1}: cor #%02x%02x%02x → {color}" % tuple(img[a:a + 3])))
+    bad = [o for o in ops if not allowed(o.addr, o.data)]
+    return ([], "bloco fora da lista permitida") if bad else (ops, None)
+
+
+def plan_restore(img: bytes, backup: bytes) -> list[Op]:
+    """Gravações que devolvem os blocos permitidos ao que estava na leitura ``backup``."""
+    ops = []
+    addrs = [COUNT_ADDR] + [DPI_ADDR + 4 * i for i in range(STAGES)] + [COLOR_ADDR + 4 * i for i in range(STAGES)]
+    for a in addrs:
+        n = 2 if a == COUNT_ADDR else 4
+        if img[a:a + n] != backup[a:a + n] and allowed(a, bytes(backup[a:a + n])):
+            ops.append(Op(a, bytes(backup[a:a + n]), "restaurar bloco %04x" % a))
+    return ops

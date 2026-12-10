@@ -23,8 +23,17 @@ def test_build_read_rejects_out_of_range(addr, length):
         mp.build_read(addr, length)
 
 
-def test_no_write_builder_exists():
-    assert not hasattr(mp, "build_write") and mp.CMD_READ == 0x08
+@pytest.mark.parametrize("addr,data", [(-1, b"\1"), (0x10000, b"\1"), (0, b""), (0, bytes(11))])
+def test_build_write_rejects_out_of_range(addr, data):
+    with pytest.raises(ValueError):
+        mp.build_write(addr, data)
+
+
+def test_write_ack_needs_command_7_and_status_0():
+    ok = mp.parse_reply(bytes([9, 7, 0]) + bytes(14))
+    assert mp.write_acked(ok)
+    assert not mp.write_acked(mp.parse_reply(bytes([9, 7, 1]) + bytes(14)))
+    assert not mp.write_acked(mp.parse_reply(bytes([9, 8, 0]) + bytes(14)))
 
 
 def test_parse_reply_and_read_data():

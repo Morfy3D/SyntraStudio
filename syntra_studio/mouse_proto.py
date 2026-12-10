@@ -3,6 +3,7 @@
 Tudo vem da leitura estática do ``OemDrv.exe`` do software oficial v3.1 (nada executado); ver
 ``docs/hardware/redragon-m686-mouse.md``. **Só há montagem de comandos de leitura**: não existe construtor de escrita
 aqui de propósito, até o mapa de memória estar confirmado e o usuário concordar com gravações.
+(Atualização 10/12/2026: ``build_write`` existe, mas só os blocos da lista branca de ``mouse_mem`` podem ser enviados.)
 
 - Comando: Feature Report de 17 bytes, ``ID 0x08`` + 16 bytes; o último é ``(0x55 − soma(bytes 0..15)) & 0xFF``.
 - Resposta: Input Report de 17 bytes, ``ID 0x09`` + 16 bytes; o primeiro dos 16 repete o comando.
@@ -16,6 +17,7 @@ OUT_REPORT_ID = 0x08
 IN_REPORT_ID = 0x09
 REPORT_LEN = 17
 CMD_READ = 0x08          # "ReadEEPROM" do software oficial
+CMD_WRITE = 0x07         # "WriteEEPROM": [07, 00, endHi, endLo, tam, dados<=10] (rotina 0x440620 do OemDrv.exe)
 EVENT = 0x0A
 READ_CHUNK = 10          # o software lê/escreve em blocos de 10 bytes
 USAGE_PAGE_FEATURE, USAGE_FEATURE = 0xFF02, 0x02    # coleção por onde o software envia
@@ -44,6 +46,13 @@ def build_read(addr: int, length: int) -> bytes:
     if not 0 <= addr <= 0xFFFF or not 1 <= length <= READ_CHUNK:
         raise ValueError("endereço ou tamanho fora do que o software oficial usa")
     return build_command(CMD_READ, bytes([0, addr >> 8, addr & 0xFF, length]))
+
+
+def build_write(addr: int, data: bytes) -> bytes:
+    """Gravação na memória do mouse: ``[08] 07 00 hi lo len dados…`` (``data`` de 1 a 10 bytes)."""
+    if not 0 <= addr <= 0xFFFF or not 1 <= len(data) <= READ_CHUNK:
+        raise ValueError("endereço ou tamanho fora do que o software oficial usa")
+    return build_command(CMD_WRITE, bytes([0, addr >> 8, addr & 0xFF, len(data)]) + bytes(data))
 
 
 @dataclass
@@ -86,3 +95,8 @@ def sensor_from_version(word: int) -> int | None:
 
 def hexdump(base: int, data: bytes) -> str:
     return " ".join(f"{b:02x}" for b in data) if not base else f"{base:04x}: " + " ".join(f"{b:02x}" for b in data)
+
+
+def write_acked(reply: Reply) -> bool:
+    """Confirmação de uma gravação: resposta do comando 7 com status 0 (como o software oficial confere)."""
+    return reply.cmd == CMD_WRITE and reply.ok
