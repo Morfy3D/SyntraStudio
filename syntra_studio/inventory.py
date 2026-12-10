@@ -23,6 +23,8 @@ from dataclasses import dataclass, field
 # (VID, PID) -> (tipo, nome, de onde vem a informação)
 KNOWN_USB: dict[tuple[str, str], tuple[str, str, str]] = {
     ("04D9", "FC5D"): ("mouse", "Redragon Vampire Elite M686", "ID usado pelo software oficial do mouse"),
+    ("3554", "FA09"): ("mouse", "Redragon Vampire Elite M686", "ID confirmado pelo usuário (os dois IDs são do mesmo mouse)"),
+    ("25A7", "FA34"): ("mouse", "Redragon Vampire Elite M686", "ID confirmado pelo usuário (os dois IDs são do mesmo mouse)"),
     ("0ECB", "205C"): ("headset", "JBL Quantum 610", "ID da lista USB do usuário; o driver da JBL lista 0ECB:205C como Quantum 610"),
 }
 # trechos do nome que identificam o aparelho mesmo sem ID conhecido: (trecho, tipo, nome mostrado)
@@ -41,9 +43,20 @@ $ErrorActionPreference = 'SilentlyContinue'
 $disks = @(Get-PhysicalDisk | Select-Object FriendlyName, MediaType, BusType, Size, HealthStatus, SerialNumber)
 $ram = @(Get-CimInstance Win32_PhysicalMemory | Select-Object Manufacturer, PartNumber, Capacity, Speed, ConfiguredClockSpeed, DeviceLocator, SerialNumber)
 $pnp = @(Get-PnpDevice -PresentOnly | Where-Object {
-    $_.InstanceId -match 'VID_[0-9A-F]{4}&PID_[0-9A-F]{4}' -or $_.Class -eq 'AudioEndpoint' -or $_.FriendlyName -match 'M686|Quantum'
+    $_.InstanceId -match 'VID_[0-9A-F]{4}&PID_[0-9A-F]{4}' -or $_.FriendlyName -match 'M686|Quantum'
 } | Select-Object FriendlyName, InstanceId, Class)
-@{ disks = $disks; ram = $ram; pnp = $pnp } | ConvertTo-Json -Depth 4 -Compress
+# estado de cada entrada de áudio (1 ativa, 2 desativada, 4 ausente, 8 desconectada): fone sem fio desligado não fica ativo
+$ep = @(Get-PnpDevice -Class AudioEndpoint | ForEach-Object {
+    $g = ''
+    if ($_.InstanceId -match '\}\.(\{[0-9a-fA-F-]+\})$') { $g = $Matches[1] }
+    $st = $null
+    foreach ($k in 'Render', 'Capture') {
+        $v = (Get-ItemProperty -LiteralPath "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\$k\$g").DeviceState
+        if ($null -ne $v) { $st = [int]$v }
+    }
+    [pscustomobject]@{ FriendlyName = $_.FriendlyName; InstanceId = $_.InstanceId; Class = 'AudioEndpoint'; State = $st }
+})
+@{ disks = $disks; ram = $ram; pnp = @($pnp + $ep) } | ConvertTo-Json -Depth 4 -Compress
 """
 
 
@@ -74,16 +87,20 @@ class Peripheral:
     name: str
     ids: str  # "04D9:FC5D" ou ""
     note: str = ""
+    known: bool = False  # nome vindo da tabela (não do nome genérico do Windows): a chave não depende do ID
 
     @property
     def key(self) -> str:
-        """Identificador estável para a lateral/Início (ID USB quando há, senão o nome)."""
-        return f"{self.kind}-{self.ids.replace(':', '-') or re.sub(r'[^a-z0-9]+', '-', self.name.lower()).strip('-')}"
+        """Identificador estável para a lateral/Início: o nome (aparelho conhecido) ou o ID USB."""
+        slug = re.sub(r"[^a-z0-9]+", "-", self.name.lower()).strip("-")
+        if self.known or not self.ids:
+            return f"{self.kind}-{slug}"
+        return f"{self.kind}-{self.ids.replace(':', '-')}"
 
     @property
     def location(self) -> str:
-        """No formato que a biblioteca de fotos entende para os vínculos ``usb:VVVV:PPPP``."""
-        return f"vid_{self.ids[:4].lower()}&pid_{self.ids[5:].lower()}" if self.ids else ""
+        """No formato que a biblioteca de fotos entende para os vínculos ``usb:VVVV:PPPP`` (todos os IDs do aparelho)."""
+        return " ".join(f"vid_{i[:4].lower()}&pid_{i[5:].lower()}" for i in self.ids.split(", ") if i)
 
 
 @dataclass
@@ -179,45 +196,62 @@ def parse_ram(rows) -> list[Stick]:
 
 
 def parse_peripherals(rows) -> list[Peripheral]:
-    """Mouse (por classe ou ID conhecido) e fone (por nome). O que não é conhecido vem só com VID:PID."""
-    entries = _list(rows)
-    out: list[Peripheral] = []
-    seen: set[str] = set()
+    """Mouse (por classe ou ID conhecido) e fone (por nome). O que não é conhecido vem só com VID:PID.
 
-    def add(p: Peripheral) -> None:
-        key = f"{p.kind}|{p.name.lower()}|{p.ids}"
-        if key not in seen:
-            seen.add(key)
-            out.append(p)
+    Vários IDs do mesmo aparelho viram um card só. Fone sem fio desligado some: o receptor USB continua plugado, mas as
+    entradas de áudio dele deixam de estar ativas (``State`` != 1)."""
+    entries = _list(rows)
+    endpoints = [e for e in entries if _text(e.get("Class")).lower() == "audioendpoint"]
+    others = [e for e in entries if e not in endpoints]
+    found: list[Peripheral] = []
 
     by_id: dict[tuple[str, str], list[dict]] = {}
-    for e in entries:
+    for e in others:
         m = ID_RE.search(_text(e.get("InstanceId")))
         if m:
             by_id.setdefault((m.group(1).upper(), m.group(2).upper()), []).append(e)
     for key, group in by_id.items():
+        ids = f"{key[0]}:{key[1]}"
         names = [_text(e.get("FriendlyName")) for e in group if _text(e.get("FriendlyName"))]
         is_mouse = any(_text(e.get("Class")).lower() == "mouse" for e in group)
         if key in KNOWN_USB:
             kind, name, note = KNOWN_USB[key]
-            add(Peripheral(kind, name, f"{key[0]}:{key[1]}", note))
-        else:
-            rule = next(((k, shown, n) for n in names for frag, k, shown in NAME_RULES if _has(n, frag)), None)
-            if rule:
-                add(Peripheral(rule[0], rule[1], f"{key[0]}:{key[1]}", f"pelo nome no Windows: {rule[2]}"))
-            elif is_mouse:
-                add(Peripheral("mouse", names[0] if names else "Mouse", f"{key[0]}:{key[1]}",
-                               "ID ainda sem nome conhecido"))
-    for e in entries:
+            found.append(Peripheral(kind, name, ids, note, known=True))
+            continue
+        rule = next(((k, shown, n) for n in names for frag, k, shown in NAME_RULES if _has(n, frag)), None)
+        if rule:
+            found.append(Peripheral(rule[0], rule[1], ids, f"pelo nome no Windows: {rule[2]}", known=True))
+        elif is_mouse:
+            found.append(Peripheral("mouse", names[0] if names else "Mouse", ids, "ID ainda sem nome conhecido"))
+    # entradas sem VID:PID (Bluetooth, áudio) reconhecidas só pelo nome; áudio só vale se ainda estiver ativo
+    for e in others + [x for x in endpoints if x.get("State") in (None, 1)]:
         name = _text(e.get("FriendlyName"))
         if ID_RE.search(_text(e.get("InstanceId"))):
             continue  # os que têm VID:PID já foram tratados acima
         for frag, kind, shown in NAME_RULES:
             if _has(name, frag):
-                add(Peripheral(kind, shown, "", f"pelo nome no Windows: {name}"))
-    # o mesmo mouse chega por dois caminhos (ID conhecido e nome): fica o que tem ID
-    named = {p.name for p in out if p.ids}
-    return [p for p in out if p.ids or p.name not in named]
+                found.append(Peripheral(kind, shown, "", f"pelo nome no Windows: {name}", known=True))
+
+    # junta o que é o mesmo aparelho (mesmo tipo e nome): os IDs viram uma lista
+    merged: dict[tuple[str, str], Peripheral] = {}
+    for p in found:
+        cur = merged.get((p.kind, p.name.lower()))
+        if cur is None:
+            merged[(p.kind, p.name.lower())] = Peripheral(p.kind, p.name, p.ids, p.note, p.known)
+            continue
+        ids = [i for i in (cur.ids.split(", ") + p.ids.split(", ")) if i]
+        cur.ids = ", ".join(sorted(set(ids)))
+        cur.known = cur.known or p.known
+    out = list(merged.values())
+
+    # fone desligado: o receptor USB segue plugado, mas as entradas de áudio dele não estão ativas
+    def powered(p: Peripheral) -> bool:
+        frags = [f for f, k, shown in NAME_RULES if k == p.kind and shown == p.name]
+        states = [e.get("State") for e in endpoints if e.get("State") is not None
+                  and any(_has(_text(e.get("FriendlyName")), f) for f in frags)]
+        return not (p.kind == "headset" and states and 1 not in states)
+
+    return [p for p in out if powered(p)]
 
 
 def parse(raw: dict) -> Inventory:

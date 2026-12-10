@@ -104,3 +104,30 @@ def test_headset_known_id_from_the_users_usb_list():
     p = inventory.parse(raw).peripherals
     assert [(x.kind, x.name, x.ids) for x in p] == [("headset", "JBL Quantum 610", "0ECB:205C")]
     assert p[0].location == "vid_0ecb&pid_205c"
+
+
+def _dongle(state):
+    return {"pnp": [
+        {"FriendlyName": "JBL Quantum610 Wireless Chat", "InstanceId": "USB\\VID_0ECB&PID_205C&MI_02\\6&1", "Class": "MEDIA"},
+        {"FriendlyName": "Headset (JBL Quantum610 Wireless Chat)", "InstanceId": "SWD\\MMDEVAPI\\{0.0.1.0}.{AAA}", "Class": "AudioEndpoint", "State": state},
+        {"FriendlyName": "Speakers (JBL Quantum610 Wireless Game)", "InstanceId": "SWD\\MMDEVAPI\\{0.0.0.0}.{BBB}", "Class": "AudioEndpoint", "State": state}]}
+
+
+def test_two_usb_ids_of_the_same_mouse_become_one_card():
+    raw = {"pnp": [{"FriendlyName": "HID-compliant consumer control device", "InstanceId": "HID\\VID_3554&PID_FA09&MI_01\\7", "Class": "Mouse"},
+                   {"FriendlyName": "Dispositivo definido pelo fornecedor", "InstanceId": "HID\\VID_25A7&PID_FA34&MI_00\\8", "Class": "Mouse"}]}
+    mice = inventory.parse(raw).peripherals
+    assert len(mice) == 1 and mice[0].name == "Redragon Vampire Elite M686"
+    assert mice[0].ids == "25A7:FA34, 3554:FA09"
+    assert "vid_3554&pid_fa09" in mice[0].location and "vid_25a7&pid_fa34" in mice[0].location
+    only_cable = inventory.parse({"pnp": raw["pnp"][:1]}).peripherals[0]
+    assert only_cable.key == mice[0].key          # trocar de modo de conexão não troca a foto/nome guardados
+
+
+def test_headset_disappears_when_its_audio_endpoints_are_not_active():
+    assert [p.name for p in inventory.parse(_dongle(1)).peripherals] == ["JBL Quantum 610"]      # ativo
+    for state in (4, 8, 2):                                                                    # ausente, desconectado, desativado
+        assert inventory.parse(_dongle(state)).peripherals == []
+    # sem informação de estado (leitura antiga) o fone continua aparecendo
+    raw = _dongle(None)
+    assert [p.name for p in inventory.parse(raw).peripherals] == ["JBL Quantum 610"]

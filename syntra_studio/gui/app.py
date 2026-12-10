@@ -641,10 +641,10 @@ class MainWindow(QMainWindow):
         self.dev_empty.setVisible(not self.devices and not self.peripherals and not self.gamepads.pads()
                                   and not self.isengard.status().detected)
 
-    def refresh_peripherals(self, force: bool = False) -> None:  # noqa: FBT001, FBT002
+    def refresh_peripherals(self, force: bool = False, gap: float = 5.0) -> None:  # noqa: FBT001, FBT002
         """Lê em segundo plano o que o Windows diz do mouse e do fone (PowerShell: leva alguns segundos)."""
         now = time.monotonic()
-        if self._periph_busy or (not force and now - self._periph_at < 5.0):
+        if self._periph_busy or (not force and now - self._periph_at < gap):
             return
         self._periph_busy = True
         self._periph_at = now
@@ -824,6 +824,7 @@ class MainWindow(QMainWindow):
         if ev.type() == QEvent.ActivationChange and hasattr(self, "_preview") and self.isActiveWindow():
             self._preview.setInterval(PREVIEW_MS)  # voltou ao foco: animação cheia na hora
             self.ucal_sync.on_activate()  # o Ucal pode ter mudado com Fn + teclas: relê (só leitura)
+            self.refresh_peripherals()  # mouse/fone ligados ou desligados enquanto a janela estava em segundo plano
         if ev.type() == QEvent.WindowStateChange:
             self._schedule_release()
             self._apply_edges()
@@ -1464,6 +1465,8 @@ class MainWindow(QMainWindow):
             self.go("all")
 
     def _watch_state(self) -> None:
+        if self.isVisible() and not self.isMinimized():  # janela aberta: acompanha mouse/fone que ligam e desligam
+            self.refresh_peripherals(gap=20.0)
         hidden = not self.isVisible() or self.isMinimized()
         self.fans.background = hidden and not self.overlay.enabled
         self._update_isengard_nav()

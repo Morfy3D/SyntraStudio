@@ -31,6 +31,11 @@ Origem: instalador de software enviado pelo usuário ("M720-RGB Gaming Mouse", I
   aparecem na lista USB do usuário e são receptores sem fio de fabricantes comuns em mouses; **não** se sabe qual é o do
   M686 (nenhum dos dois está no instalador analisado: as ocorrências de `3554`/`25A7` nos binários são coincidências de bytes).
 
+## Confirmado pelo usuário (10/12/2026)
+- `3554:FA09` e `25A7:FA34` são do mesmo mouse M686 (os dois funcionam nele; o Syntra mostrava dois cards).
+- Desligar o mouse não o tira da lista do Windows quando o receptor continua plugado: só o protocolo do mouse diria se
+  ele está ligado.
+
 ## Hipótese (não verificada)
 - O software é da família M720 e o usuário diz que é o do M686: não há prova no pacote de que o dongle 2,4 GHz ou o
   Bluetooth do M686 tri-mode usem o PID `FC5D`. Por isso o Syntra também reconhece o mouse pelo nome ("M686") e lista
