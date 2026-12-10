@@ -2070,7 +2070,7 @@ def test_rapoo_page_is_a_draft_that_never_writes_and_follows_the_variant(qapp, w
     panel.button_rows[13]["act"].setCurrentIndex(ix)
     panel.dpi_rows[0]["on"].setChecked(False)
     window.go("all")
-    saved = rm.Draft.from_dict(window.prefs.devices[found[0].key]["rapoo"], panel.variant)
+    saved = rm.Library.from_dict(window.prefs.devices[found[0].key]["rapoo"], panel.variant).draft
     assert saved.polling == 8000 and saved.dpi[1].x == 1250 and not saved.dpi[0].enabled
     assert saved.buttons[13] == rm.MACRO_FUNC and saved.macro_of[13] == 0 and len(saved.macros) == 1
     window.go(f"periph:{found[0].key}")
@@ -2102,3 +2102,175 @@ def test_rapoo_classic_variant_has_only_1000_hz_and_restore_resets_the_draft(qap
     panel._restore()
     assert panel.draft.to_dict() == rm.Draft.defaults(panel.variant).to_dict() and not panel.straight.isChecked()
     panel.flush()
+
+
+def _rapoo_panel(window, pid="1200"):
+    found = _rapoo_found(pid)
+    window._periph_done(found)
+    window.go(f"periph:{found[0].key}")
+    return found[0], window.periph_page.panel
+
+
+def test_rapoo_view_hotspots_select_the_button_and_the_bottom_side_has_only_diy(qapp, window):
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtTest import QTest
+
+    from syntra_studio.gui import rapoo_view as rv
+
+    _p, panel = _rapoo_panel(window)
+    view = panel.view
+    view.resize(380, 640)
+    for key in rv.TOP_ORDER:                      # cada área acerta a si mesma e nenhuma outra
+        assert view.hit(view.anchor(key)) == key, key
+    assert view.hit(QPoint(2, 2)) is None
+    QTest.mouseClick(view, Qt.LeftButton, Qt.NoModifier, view.anchor(rv.SIDE_FWD).toPoint())
+    assert panel.sel_key == rv.SIDE_FWD and view.sel == rv.SIDE_FWD and "Avançar" in panel.sel_title.text()
+    panel._side("bottom")                         # embaixo só existe o botão DIY
+    assert view.side == "bottom" and panel.sel_key == 13 and view.hit(view.anchor(13)) == 13
+    assert view.hit(QPoint(40, 300)) is None
+    panel._select(0)                              # escolher um botão de cima volta à vista de cima
+    assert view.side == "top" and panel.side.buttons["top"].isChecked()
+
+
+def test_rapoo_test_mode_lights_buttons_but_never_selects_or_writes(qapp, window):
+    from PySide6.QtCore import QPoint, QPointF, Qt
+    from PySide6.QtGui import QWheelEvent
+    from PySide6.QtTest import QTest
+
+    from syntra_studio.gui import rapoo_view as rv
+
+    _p, panel = _rapoo_panel(window)
+    view = panel.view
+    view.resize(380, 640)
+    before = panel.draft.to_dict()
+    panel.test.setChecked(True)
+    assert view.testing and not panel.test_note.isHidden()
+    pt = view.anchor(rv.LEFT).toPoint()
+    QTest.mousePress(view, Qt.LeftButton, Qt.NoModifier, pt)
+    assert rv.LEFT in view.pressed and view.sel != rv.LEFT          # no teste clicar não escolhe o botão
+    QTest.mouseRelease(view, Qt.LeftButton, Qt.NoModifier, pt)
+    assert not view.pressed and rv.LEFT in view.seen
+    QTest.mousePress(view, Qt.BackButton, Qt.NoModifier, QPoint(5, 5))   # lateral: vem de qualquer ponto do widget
+    assert rv.SIDE_BACK in view.pressed
+    QTest.mouseRelease(view, Qt.BackButton, Qt.NoModifier, QPoint(5, 5))
+    ev = QWheelEvent(QPointF(50, 50), QPointF(50, 50), QPoint(0, 0), QPoint(0, 120), Qt.NoButton, Qt.NoModifier,
+                     Qt.NoScrollPhase, False)
+    view.wheelEvent(ev)
+    assert rv.WHEEL_UP in view.seen and rv.WHEEL_UP in view._flash
+    panel.test.setChecked(False)
+    assert not view.testing and not view.seen and panel.draft.to_dict() == before
+
+
+def test_rapoo_animation_timer_stops_when_hidden_or_idle_and_view_follows_the_draft(qapp, window):
+    from syntra_studio.gui import rapoo_view as rv
+
+    _p, panel = _rapoo_panel(window)
+    view = panel.view
+    view.hide()
+    assert not view._timer.isActive()                     # escondido: sem temporizador
+    view.show()
+    view.select(0)
+    view._glow = {k: view._target(k) for k in rv.NAMES}   # sem transição pendente
+    view._tick()
+    assert view._timer.isActive() == view._pulse_ok()     # só pulsa com a janela ativa
+    panel.polling.buttons["8000"].click()
+    panel.dpi_rows[3]["x"].setValue(2000)
+    assert view.polling == 8000 and view.stages[3] == (True, 2000) and panel.dpi_bars.stages[3] == (True, 2000)
+    panel._set_func(rv.LEFT, panel.draft.buttons[rv.RIGHT])
+    assert view.functions[rv.LEFT] == "Botão direito"
+
+
+def test_rapoo_combo_disable_macros_and_profiles(qapp, window):
+    from syntra_studio import rapoo_model as rm
+
+    found, panel = _rapoo_panel(window)
+    # combinação de teclas: capturada, gravada na função do botão e mostrada no desenho
+    panel._select(1)
+    panel._combo_captured("Ctrl+Shift+X")
+    assert panel.draft.buttons[1] == rm.COMBO_FUNC and panel.draft.combo_of[1] == "Ctrl+Shift+X"
+    assert panel.view.functions[1] == "Combinação: Ctrl+Shift+X"
+    panel._set_func(1, rm.OFF_FUNC)                         # desativar
+    assert panel.draft.buttons[1] == rm.OFF_FUNC and panel.view.functions[1] == "Botão desativado"
+    panel._factory()
+    assert panel.draft.buttons[1] == 11 and 1 not in panel.draft.combo_of
+    # macro: nomes únicos, eventos gravados, modos de repetição
+    panel._macro_new()
+    panel._macro_new()
+    assert [m.name for m in panel.draft.macros] == ["Macro 1", "Macro 2"]
+    panel.macro_list.setCurrentRow(0)
+    panel._record("Shift", True, 0)
+    panel._record("A", True, 35)
+    panel._record("A", False, 50)
+    m = panel.draft.macros[0]
+    assert [(e.key, e.down, e.delay) for e in m.events] == [("Shift", True, 0), ("A", True, 35), ("A", False, 50)]
+    assert panel.event_list.count() == 3 and "3 de 200" in panel.event_count.text()
+    panel.repeat.buttons["toggle"].click()
+    assert m.repeat == "toggle" and not panel.times.isEnabled()
+    panel.repeat.buttons["times"].click()
+    assert panel.times.isEnabled()
+    panel.ignore_ev.setChecked(True)
+    panel.first_delay.setValue(120)
+    assert m.ignore_event_delay and m.first_delay == 120
+    panel.event_list.setCurrentRow(1)
+    panel._event_remove()
+    assert len(m.events) == 2
+    panel._events_clear()
+    assert not m.events
+    # perfis: o ativo é o que se edita; apagar mantém pelo menos um
+    panel.polling.buttons["8000"].click()
+    panel._profile_copy()
+    assert len(panel.library.profiles) == 2 and panel.library.active == 1 and panel.draft.polling == 8000
+    panel.polling.buttons["500"].click()
+    panel.profile_list.setCurrentRow(0)
+    assert panel.library.active == 0 and panel.draft.polling == 8000
+    panel.profile_list.setCurrentRow(1)
+    assert panel.draft.polling == 500 and panel.polling.buttons["500"].isChecked()
+    panel._profile_delete()
+    assert len(panel.library.profiles) == 1 and panel.draft.polling == 8000
+    panel._profile_delete()                                   # o último não sai
+    assert len(panel.library.profiles) == 1
+    panel.flush()
+    again = rm.Library.from_dict(window.prefs.devices[found.key]["rapoo"], panel.variant)
+    assert again.draft.polling == 8000 and len(again.profiles) == 1
+    # o formato antigo (um rascunho solto) continua abrindo
+    window.prefs.devices[found.key]["rapoo"] = rm.Draft.defaults(panel.variant).to_dict()
+    window.go("all")
+    window.go(f"periph:{found.key}")
+    assert window.periph_page.panel.library.names == ["Padrão"]
+    window.periph_page.panel.flush()
+
+
+def test_rapoo_key_capture_and_recorder_widgets(qapp):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
+    from syntra_studio.gui.rapoo_widgets import KeyCapture, RecordButton, combo_name, key_name
+
+    assert key_name(Qt.Key_Shift) == "" and key_name(Qt.Key_A) == "A" and key_name(Qt.Key_F5) == "F5"
+    assert combo_name(Qt.ControlModifier | Qt.ShiftModifier, Qt.Key_X) == "Ctrl+Shift+X"
+    assert combo_name(Qt.ControlModifier, Qt.Key_Control) == ""
+    cap = KeyCapture()
+    got = []
+    cap.captured.connect(got.append)
+    cap.show()
+    QTest.keyClick(cap, Qt.Key_A)                              # sem armar, nada é capturado
+    assert not got
+    cap.arm()
+    QTest.keyClick(cap, Qt.Key_Shift)                          # só modificadora: continua esperando
+    assert cap.armed
+    QTest.keyClick(cap, Qt.Key_C, Qt.ControlModifier)
+    assert got == ["Ctrl+C"] and not cap.armed
+    cap.arm()
+    QTest.keyClick(cap, Qt.Key_Escape)
+    assert not cap.armed and got == ["Ctrl+C"]
+    rec = RecordButton()
+    ev = []
+    rec.recorded.connect(lambda k, d, ms: ev.append((k, d)))
+    rec.show()
+    QTest.keyClick(rec, Qt.Key_B)
+    assert not ev
+    rec.setChecked(True)
+    QTest.keyClick(rec, Qt.Key_B)
+    assert ev == [("B", True), ("B", False)]
+    QTest.keyClick(rec, Qt.Key_Escape)
+    assert not rec.isChecked()

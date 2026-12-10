@@ -72,6 +72,16 @@ def variant_for(ids: str) -> Variant:
     return VARIANTS["classic"]
 
 
+def connections(ids: str) -> list[str]:
+    """Como cada ID do card se conecta, segundo a tabela do software oficial (ex.: "receptor 2.4G")."""
+    out = []
+    for part in (ids or "").split(","):
+        vid, _, pid = part.strip().upper().partition(":")
+        if vid == VID and pid in PIDS:
+            out.append(f"{PIDS[pid][1]} ({VARIANTS[PIDS[pid][0]].label})")
+    return out
+
+
 # -- DPI ------------------------------------------------------------------------------------------------------
 DPI_MIN, DPI_MAX, DPI_STEP = 50, 26000, 50
 DPI_STAGES = 7
@@ -99,6 +109,7 @@ SPECIAL_FUNCS = (MACRO_FUNC, COMBO_FUNC, OFF_FUNC)
 # modos de repetição, com os textos do software oficial: ciclos N vezes, clicar para ligar/desligar, repetir enquanto segura
 REPEAT_MODES = (("once", "Uma vez"), ("times", "Repetir N vezes"), ("until_release", "Enquanto segurar o botão"),
                 ("toggle", "Clique liga, outro clique desliga"))
+DIY_BUTTON = 13   # botão de baixo do mouse (``isBack`` no Layout.json)
 MAX_PROFILES = 10
 MAX_EVENTS = 200
 MAX_MACROS = 20
@@ -191,7 +202,6 @@ class Draft:
     macro_of: dict[int, int] = field(default_factory=dict)   # botão -> índice em ``macros`` (quando a função é macro)
     macros: list[Macro] = field(default_factory=list)
     combo_of: dict[int, str] = field(default_factory=dict)   # botão -> combinação ("Ctrl+C") quando a função é COMBO_FUNC
-    ota_8k: bool = False       # "OTA type 8000Hz" (só receptor 4K; hipótese, ver docs)
 
     @classmethod
     def defaults(cls, variant: Variant) -> "Draft":
@@ -238,8 +248,7 @@ class Draft:
             down_delay=_clamp(d.get("down_delay"), *DELAY_RANGE, 3), up_delay=_clamp(d.get("up_delay"), *DELAY_RANGE, 3),
             straight_line=bool(d.get("straight_line", False)), corrugation=bool(d.get("corrugation", False)),
             motion_sync=bool(d.get("motion_sync", True)), sensor_angle=_clamp(d.get("sensor_angle"), *ANGLE_RANGE, 0),
-            buttons=buttons, macro_of=macro_of, macros=macros, combo_of=combo_of,
-            ota_8k=bool(d.get("ota_8k", False)) and variant.key == "4k")
+            buttons=buttons, macro_of=macro_of, macros=macros, combo_of=combo_of)
 
     def to_dict(self) -> dict:
         from dataclasses import asdict

@@ -140,21 +140,20 @@ def test_library_reads_the_old_single_draft_and_keeps_one_profile():
     assert rm.Library.from_dict({"profiles": [{"draft": {}}], "active": 99}, v).active == 0
 
 
-def test_new_actions_events_and_ota_flag_are_validated():
+def test_new_actions_and_macro_events_are_validated():
     from syntra_studio import rapoo_model as rm
 
-    v4, vc = rm.VARIANTS["4k"], rm.VARIANTS["classic"]
-    raw = {"ota_8k": True, "buttons": {"0": rm.COMBO_FUNC, "1": rm.OFF_FUNC, "2": rm.COMBO_FUNC, "7": -9},
+    v4 = rm.VARIANTS["4k"]
+    raw = {"buttons": {"0": rm.COMBO_FUNC, "1": rm.OFF_FUNC, "2": rm.COMBO_FUNC, "7": -9},
            "combo_of": {"0": "Ctrl+C", "2": "  "},
            "macros": [{"name": "m", "repeat": "toggle", "first_delay": 99999999, "ignore_event_delay": 1,
                        "events": [{"key": "A", "down": False, "delay": -5}] + [{}] * 500}]}
     d = rm.Draft.from_dict(raw, v4)
-    assert d.ota_8k and d.buttons[0] == rm.COMBO_FUNC and d.combo_of == {0: "Ctrl+C"}
+    assert d.buttons[0] == rm.COMBO_FUNC and d.combo_of == {0: "Ctrl+C"}
     assert d.buttons[1] == rm.OFF_FUNC
     assert d.buttons[2] == 10 and 2 not in d.combo_of          # combinação vazia volta à função de fábrica
     assert d.buttons[7] == 12                                   # função desconhecida volta à de fábrica
     m = d.macros[0]
     assert m.repeat == "toggle" and len(m.events) == rm.MAX_EVENTS and m.events[0].delay == 0 and not m.events[0].down
     assert m.first_delay == 60000 and m.ignore_event_delay
-    assert not rm.Draft.from_dict(raw, vc).ota_8k               # OTA 8K só existe no receptor 4K
     assert rm.Draft.from_dict(d.to_dict(), v4).to_dict() == d.to_dict()

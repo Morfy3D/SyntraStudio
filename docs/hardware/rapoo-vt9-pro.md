@@ -45,4 +45,16 @@ O executável usa `HidD_SetFeature`, `HidD_GetFeature`, `HidD_SetOutputReport` e
 
 ## No Syntra
 
-`syntra_studio/rapoo_model.py` (sem Qt: IDs, variantes, rascunho) e `syntra_studio/gui/rapoo_panel.py` (abas DPI, Botões, Desempenho, Macros; botão "Gravar no mouse" desligado). Foto: `assets/devices/rapoo-vt9-pro.png` (da foto enviada, recortada), ligada por `usb:24AE:<PID>` e `contem:VT9 PRO`. O rascunho fica em `ui.json` (`devices["periph:..."]["rapoo"]`) e pode ser exportado/importado.
+`syntra_studio/rapoo_model.py` (sem Qt: IDs, variantes, `Draft` de um perfil, `Library` com até 10 perfis, macros com eventos), `syntra_studio/gui/rapoo_view.py` (o mouse desenhado), `rapoo_widgets.py` (barras de DPI, captura de combinação, gravador de macro) e `rapoo_panel.py` (a página). Foto: `assets/devices/rapoo-vt9-pro.png` (da foto enviada, recortada), ligada por `usb:24AE:<PID>` e `contem:VT9 PRO`.
+
+A página segue o estilo da do controle: desenho à esquerda, abas à direita (DPI, Botões, Desempenho, Macros, Perfis, Dispositivo); em janela estreita (< 860 px) o desenho vai para cima e as abas para baixo.
+
+- **Desenho**: a foto com áreas clicáveis em coordenadas normalizadas (esquerdo, direito, roda em três zonas — subir/meio/descer —, DPI +/−, dois laterais). Clicar numa área escolhe o botão na aba Botões. A **vista de baixo** é um esquema ilustrativo (o software não traz foto nem a posição do botão DIY). **Presunção:** o lateral de cima (mais perto dos dedos) é Avançar e o de baixo Voltar; o modo de teste ajuda a conferir.
+- **Animação**: transição de brilho ao passar o mouse, anel que pulsa no botão escolhido, ponto que pulsa na taxa de polling (decoração: o Syntra não lê a taxa real) e barras de DPI que crescem. O temporizador para sozinho com a janela inativa, minimizada ou a página escondida.
+- **Testar botões**: usa só os eventos do Qt dentro do desenho (esquerdo, direito, meio, lateral Voltar/Avançar, roda). DPI +/− e o botão DIY o mouse trata sozinho e nunca chegam ao Windows, então não acendem. Não há leitura em segundo plano.
+- **Botões**: funções do software + "Combinação de teclas" (captura Ctrl/Shift/Alt/Win + tecla) + "Botão desativado" + macro.
+- **Macros** (textos do software): repetir N vezes, enquanto segurar, clique liga/outro desliga; ignorar atraso entre eventos/repetições; atraso inicial; nomes únicos. A gravação capta só as teclas apertadas dentro do Syntra. O codec de bytes dos macros no mouse é desconhecido: a tela mostra a **contagem de eventos** (limite 200 do Syntra), não bytes usados.
+- **Perfis**: o rascunho antigo (um só) vira o perfil "Padrão"; o ativo é o que se edita.
+- **Dispositivo**: mostra só a conexão deduzida do ID USB. Bateria, firmware do mouse/receptor e quilometragem aparecem como "não lido"; parear, acordar e restaurar de fábrica ficam desligados (mexem no firmware/memória). O "OTA 8000 Hz" do software é atualização de firmware e o Syntra não a oferece.
+
+O rascunho fica em `ui.json` (`devices["periph:..."]["rapoo"]` = `{"profiles": [{"name", "draft"}], "active"}`) e o perfil ativo pode ser exportado/importado. **Nada é enviado ao mouse.**
