@@ -75,5 +75,10 @@
     "usb:3554:FA09",
     "contem:M686",
     "contem:Vampire Elite"
+  ],
+  "jbl-quantum-610.png": [
+    "usb:0ECB:205C",
+    "contem:Quantum 610",
+    "contem:Quantum610"
   ]
 }

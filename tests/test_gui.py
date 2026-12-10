@@ -971,6 +971,8 @@ def test_device_photo_library_links():
     assert got("Nollie 8CH") == got("Nollie 12CH") == "nollie.png"
     assert got("Corsair Dominator Platinum RGB") == "corsair-dominator.png"
     assert got("Corsair Vengeance RGB PRO") == ""
+    assert got("JBL Quantum 610") == got("Fone", r"HID: \\?\hid#vid_0ecb&pid_205c#x") == "jbl-quantum-610.png"
+    assert got("Redragon Vampire Elite M686") == "redragon-vampire-elite-m686.png"
 
 
 def test_device_photo_from_github_library(qapp, window, tmp_path, monkeypatch):
