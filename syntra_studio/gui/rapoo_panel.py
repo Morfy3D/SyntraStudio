@@ -464,13 +464,15 @@ class RapooPanel(QWidget):
             self._busy = False
             self.win.toast("Escolha a combinação em 'Clique e aperte a combinação' acima da lista.")
             self._select(key)
-            self.combo_btn.arm()
+            QTimer.singleShot(0, self.combo_btn.arm)   # depois que o menu do combo devolve o foco
         else:
             self.draft.buttons[key] = func
             if func == rm.MACRO_FUNC:
                 self.draft.macro_of[key] = max(0, row["mac"].currentIndex())
             else:
                 self.draft.macro_of.pop(key, None)
+            if func != rm.COMBO_FUNC:
+                self.draft.combo_of.pop(key, None)
             row["mac"].setVisible(func == rm.MACRO_FUNC)
         self._changed()
 

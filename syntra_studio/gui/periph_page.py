@@ -61,7 +61,7 @@ class PeriphPage(QWidget):
         il.addWidget(photo, 0, Qt.AlignLeft)
         lay.addWidget(info)
 
-        if periph.kind == "mouse" and winmouse.supported():
+        if periph.kind == "mouse" and winmouse.supported() and not periph.rapoo:   # no Rapoo vai depois do painel
             lay.addWidget(self._windows_section())
         if periph.kind == "keyboard":
             from .keyboard_boxes import AutoClickBox, MacrosBox, StickyLocksBox
@@ -92,6 +92,8 @@ class PeriphPage(QWidget):
         elif periph.rapoo:
             self.panel = RapooPanel(win, self.dev_id, periph.ids)
             lay.addWidget(self.panel)
+            if winmouse.supported():   # o desenho do mouse vem primeiro; os ajustes do Windows ficam abaixo
+                lay.addWidget(self._windows_section())
         elif periph.kind == "mouse":
             plain, pl = section("Recursos do aparelho", "O que o Syntra controla neste mouse.")
             pl.addWidget(label("O Syntra só controla DPI, bateria e luz do <b>Redragon Vampire Elite M686</b>. Neste mouse valem "
