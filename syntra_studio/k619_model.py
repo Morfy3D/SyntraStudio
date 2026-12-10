@@ -6,8 +6,8 @@ escolheu e desenha uma APROXIMAÇÃO na tela. Quando o formato for confirmado co
 com lista branca, releitura e backup.
 
 * Os 22 modos e a ordem vêm do ``text.xml`` (Portuguese) do software oficial K619-RGB v1.6.6.
-* O desenho do teclado (ABNT2, 106 teclas com LED; G1-G5, M1-M5 e as teclas de mídia só aparecem no desenho) segue a imagem ``skins/keyimg.png`` do
-  mesmo software e a foto do aparelho. As posições são em "unidades de tecla".
+* O desenho do teclado (ANSI, como na imagem enviada pelo usuário: G1-G5 e M1-M4/MR redondos, Enter largo, numérico, botões de mídia,
+  indicadores e roda de volume) segue essa imagem e o ``skins/keyimg.png`` do software oficial. As posições são em "unidades de tecla".
 * A animação dos modos 1-18 reaproveita a prévia do Ucal Pro (``ucal_preview``), porque os nomes e a ordem são os
   mesmos; é só uma aproximação visual, não a coreografia real do firmware. Colisão e Perfeito não têm desenho próprio.
 """
@@ -56,35 +56,67 @@ def _row(y, start, keys):
     return out
 
 
-# G1-G5, M1-M5 e as 3 teclas de mídia são botões redondos sem LED: nenhuma lista de teclas acesas do software oficial
-# (``ET/*.txt``, ``Cartoon/*.txt``) os cita e a foto não mostra brilho neles. Ficam só no desenho (não pintáveis).
-UNLIT = ([(0.5 + 1.1 * i, 0.0, 1.0, 0.8) for i in range(5)] + [(12.6 + 1.1 * i, 0.0, 1.0, 0.8) for i in range(5)]
-         + [(18.5 + i, 1.1, 1.0, 1.0) for i in range(3)])
+# Desenho conferido com a imagem do teclado enviada pelo usuário (ANSI, 22,7 x 7,35 "unidades de tecla" de ~46 px):
+# G1-G5 e M1-M4/MR são botões REDONDOS com anel aceso (entram como teclas pintáveis); os 4 botões redondos de mídia
+# (volume/mudo, anterior, play, próxima), os 4 indicadores, a roda de volume e a plaqueta REDRAGON não têm anel e ficam só
+# no desenho (``DECOR``). Se no teclado real G/M não acenderem, é só tirar de ``ROUND`` e ``GEOMETRY``.
+ROUND = {f"G{i}" for i in range(1, 6)} | {"M1", "M2", "M3", "M4", "MR"}
+SUB = {"1": "BT1", "2": "BT2", "3": "BT3", "4": "2.4G", "5": "USB", "Up Arrow": "W", "Left Arrow": "A",
+       "Down Arrow": "S", "Right Arrow": "D"}
+NUM_SUB = {"Num 7": "Home", "Num 8": "↑", "Num 9": "PgUp", "Num 4": "←", "Num 6": "→", "Num 1": "End", "Num 2": "↓",
+           "Num 3": "PgDn", "Num 0": "Ins", "Num .": "Del"}
+NAV = 15.37   # onde começa o bloco de navegação (Ins/Home/PgUp)
+NUM = 18.72   # onde começa o teclado numérico
 
+
+def _k(name, x, y, w=1.0, h=1.0):
+    return (name, round(x, 3), y, w, h)
+
+
+def _seq(names, x, y, w=1.0):
+    return [_k(n, x + i * w, y) for i, n in enumerate(names)]
+
+
+Y_F, Y_1, Y_T, Y_C, Y_S, Y_B = 1.05, 2.15, 3.2, 4.25, 5.3, 6.35
+_G = [_k(f"G{i + 1}", 1.34 + 0.97 * i - 0.39, 0.04, 0.78, 0.78) for i in range(5)]
+_M = [_k(n, 13.28 + 0.97 * i - 0.39, 0.04, 0.78, 0.78) for i, n in enumerate(["M1", "M2", "M3", "M4", "MR"])]
 GEOMETRY = [
-    _row(1.1, 0, ["Escape", ("+", 1), "F1", "F2", "F3", "F4", ("+", .5), "F5", "F6", "F7", "F8", ("+", .5),
-                  "F9", "F10", "F11", "F12", ("+", .25), "PrtSc", "Scroll Lock", "Pause"]),
-    _row(2.35, 0, ["'", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "-", "=", ("Backspace", 2),
-                   ("+", .25), "Insert", "Home", "Page Up", ("+", .25), "Num Lock", "Num /", "Num *", "Num -"]),
-    _row(3.35, 0, [("Tab", 1.5), "Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P", "´", "[",
-                   ("+", .25), ("Enter", 1.25, 2), ("+", .25), "Delete", "End", "Page Down", ("+", .25),
-                   "Num 7", "Num 8", "Num 9", ("Num +", 1, 2)]),
-    _row(4.35, 0, [("Caps Lock", 1.75), "A", "S", "D", "F", "G", "H", "J", "K", "L", "Ç", "~", "]",
-                   ("+", 4.75), "Num 4", "Num 5", "Num 6"]),
-    _row(5.35, 0, [("Left Shift", 1.25), "\\", "Z", "X", "C", "V", "B", "N", "M", ",", ".", ";", "/",
-                   ("Right Shift", 1.75), ("+", 1.25), "Up Arrow", ("+", 1.25), "Num 1", "Num 2", "Num 3", ("Num Enter", 1, 2)]),
-    _row(6.35, 0, [("Left Control", 1.25), ("Left Windows", 1.25), ("Left Alt", 1.25), ("Space", 6.25),
-                   ("Right Alt", 1.25), ("Fn", 1.25), ("Menu", 1.25), ("Right Control", 1.25), ("+", .25), "Left Arrow", "Down Arrow", "Right Arrow",
-                   ("+", .25), ("Num 0", 2), "Num ."]),
+    _G + _M,
+    [_k("Escape", 0, Y_F)] + _seq(["F1", "F2", "F3", "F4"], 1.85, Y_F) + _seq(["F5", "F6", "F7", "F8"], 6.3, Y_F)
+    + _seq(["F9", "F10", "F11", "F12"], 10.85, Y_F) + _seq(["PrtSc", "Scroll Lock", "Pause"], NAV, Y_F),
+    _seq(["`", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "-", "="], 0, Y_1) + [_k("Backspace", 13, Y_1, 2)]
+    + _seq(["Insert", "Home", "Page Up"], NAV, Y_1) + _seq(["Num Lock", "Num /", "Num *", "Num -"], NUM, Y_1),
+    [_k("Tab", 0, Y_T, 1.5)] + _seq(["Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P", "[", "]"], 1.5, Y_T)
+    + [_k("\\", 13.5, Y_T, 1.5)] + _seq(["Delete", "End", "Page Down"], NAV, Y_T)
+    + _seq(["Num 7", "Num 8", "Num 9"], NUM, Y_T) + [_k("Num +", NUM + 3, Y_T, 1, 2)],
+    [_k("Caps Lock", 0, Y_C, 1.75)] + _seq(["A", "S", "D", "F", "G", "H", "J", "K", "L", ";", "'"], 1.75, Y_C)
+    + [_k("Enter", 12.75, Y_C, 2.25)] + _seq(["Num 4", "Num 5", "Num 6"], NUM, Y_C),
+    [_k("Left Shift", 0, Y_S, 2.25)] + _seq(["Z", "X", "C", "V", "B", "N", "M", ",", ".", "/"], 2.25, Y_S)
+    + [_k("Right Shift", 12.25, Y_S, 2.75), _k("Up Arrow", NAV + 1, Y_S)]
+    + _seq(["Num 1", "Num 2", "Num 3"], NUM, Y_S) + [_k("Num Enter", NUM + 3, Y_S, 1, 2)],
+    [_k("Left Control", 0, Y_B, 1.25), _k("Left Windows", 1.25, Y_B, 1.25), _k("Left Alt", 2.5, Y_B, 1.25),
+     _k("Space", 3.75, Y_B, 6.25), _k("Right Alt", 10, Y_B, 1.25), _k("Fn", 11.25, Y_B, 1.25),
+     _k("Menu", 12.5, Y_B, 1.25), _k("Right Control", 13.75, Y_B, 1.25)]
+    + _seq(["Left Arrow", "Down Arrow", "Right Arrow"], NAV, Y_B) + [_k("Num 0", NUM, Y_B, 2), _k("Num .", NUM + 2, Y_B)],
 ]
+# Só desenho (sem LED): (tipo, x, y, largura, altura, texto) em unidades de tecla.
+DECOR = [("plate", 8.47, 0.15, 1.55, 0.6, "REDRAGON"), ("wheel", 20.2, 0.0, 1.9, 0.72, "")] \
+    + [("dot", 18.19 + 0.52 * i - 0.1, 0.28, 0.2, 0.2, t) for i, t in enumerate(["1", "A", "•", "M"])] \
+    + [("round", 19.14 + 0.97 * i - 0.37, 1.18, 0.74, 0.74, t) for i, t in enumerate(["Vol", "⏮", "⏯", "⏭"])]
 SHORT = {"Escape": "Esc", "Insert": "Ins", "Delete": "Del", "Backspace": "Bksp", "Page Up": "PgUp", "Page Down": "PgDn",
-         "Caps Lock": "Caps", "Left Shift": "Shift", "Right Shift": "Shift", "Left Control": "Ctrl", "Right Control": "Ctrl",
-         "Left Windows": "Win", "Left Alt": "Alt", "Right Alt": "AltGr", "Up Arrow": "↑", "Down Arrow": "↓",
-         "Left Arrow": "←", "Right Arrow": "→", "Space": "", "Scroll Lock": "ScrLk", "Num Lock": "Num",
-         "Num Enter": "Ent", "Menu": "☰"}
+         "Caps Lock": "Caps", "Left Shift": "Shift", "Right Shift": "Shift", "Left Control": "Ctrl",
+         "Right Control": "Ctrl", "Left Windows": "Win", "Left Alt": "Alt", "Right Alt": "Alt", "Up Arrow": "↑",
+         "Down Arrow": "↓", "Left Arrow": "←", "Right Arrow": "→", "Space": "", "Scroll Lock": "ScrLk",
+         "Num Lock": "Num", "Num Enter": "Enter", "Menu": "☰", "`": "~\n`", "\\": "\\ |"}
 for _n in range(10):
     SHORT[f"Num {_n}"] = str(_n)
 SHORT.update({"Num /": "/", "Num *": "*", "Num -": "-", "Num +": "+", "Num .": "."})
+
+
+def _label(key: str) -> str:
+    base = SHORT.get(key, key)
+    sub = SUB.get(key) or NUM_SUB.get(key)
+    return f"{base}\n{sub}" if sub and not key.endswith("Arrow") else base
 
 
 def layout_zone() -> Zone:
@@ -96,9 +128,10 @@ def layout_zone() -> Zone:
             k = r[i] if i < len(r) else None
             keys.append(k[0] if k else "")
             geo.append(tuple(k[1:]) if k else None)
-    labels = [SHORT.get(k, k) for k in keys]
+    labels = [_label(k) if k else "" for k in keys]
     z = Zone("Teclado", len(keys), (len(GEOMETRY), cols), labels, keys, geo)
-    z.knobs = list(UNLIT)  # type: ignore[attr-defined]  # só no desenho, sem LED
+    z.decor = list(DECOR)  # type: ignore[attr-defined]  # só no desenho, sem LED
+    z.round = set(ROUND)   # type: ignore[attr-defined]  # teclas desenhadas como círculo
     return z
 
 

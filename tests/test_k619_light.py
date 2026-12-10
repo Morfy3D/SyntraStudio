@@ -11,13 +11,17 @@ from syntra_studio.color import RGB
 def test_layout_has_every_key_once_inside_the_board():
     z = km.layout_zone()
     names = [k for k in z.keys if k]
-    assert len(names) == len(set(names)) == len(km.key_names()) == 106
-    for name in ("Escape", "F12", "Num 0", "Num Enter", "Ç", "Right Shift", "Space", "Menu"):
+    assert len(names) == len(set(names)) == len(km.key_names()) == 114
+    for name in ("G1", "M4", "MR", "Escape", "F12", "Num 0", "Num Enter", "Right Shift", "Space", "Menu", "\\"):
         assert name in names
-    assert not {"G1", "M1", "Anterior"} & set(names)       # sem LED: só desenho
-    assert len(z.knobs) == 13
+    assert "Ç" not in names and "Anterior" not in names     # ANSI, como na imagem; mídia fica só no desenho
+    assert z.round == {f"G{i}" for i in range(1, 6)} | {"M1", "M2", "M3", "M4", "MR"}
+    assert [d[0] for d in z.decor].count("round") == 4 and {d[0] for d in z.decor} >= {"plate", "wheel", "dot"}
+    # Enter largo (2,25), Shift direito 2,75, numérico com + e Enter altos, como na imagem
+    geo = dict(zip(z.keys, z.geometry))
+    assert geo["Enter"][2] == 2.25 and geo["Right Shift"][2] == 2.75 and geo["Num +"][3] == 2 and geo["Num Enter"][3] == 2
     geo = [g for g in z.geometry if g]
-    assert max(g[0] + g[2] for g in geo) == pytest.approx(22.5)
+    assert max(g[0] + g[2] for g in geo) == pytest.approx(22.72)
     # nenhuma tecla em cima da outra (margem de 1 cm de tolerância em unidades de tecla)
     for i, a in enumerate(geo):
         for b in geo[i + 1:]:

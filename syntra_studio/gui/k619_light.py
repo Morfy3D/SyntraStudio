@@ -9,15 +9,15 @@ from __future__ import annotations
 
 import dataclasses
 
-from PySide6.QtCore import QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QPainter, QPen
+from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QFont, QLinearGradient, QPainter, QPen
 from PySide6.QtWidgets import QHBoxLayout, QSlider, QVBoxLayout, QWidget
 
 from .. import k619_model as km
 from ..color import RGB
 from .effect_tiles import EffectTiles
 from .pages import section
-from .widgets import ColorButton, KeyMap, button, label
+from .widgets import ColorButton, KeyMap, button, label, readable_on
 
 FRAME_MS = 50
 
@@ -48,7 +48,7 @@ class Pills(QWidget):
 
 
 class SelectableKeys(KeyMap):
-    """Teclado grande: as teclas selecionadas ganham contorno de destaque (a cor da tecla não muda)."""
+    """Teclado grande, desenhado como o K619 (ANSI, G/M redondos, mídia, roda): selecionadas ganham contorno de destaque."""
 
     def __init__(self, zone) -> None:
         super().__init__(zone)
@@ -76,19 +76,99 @@ class SelectableKeys(KeyMap):
         self._last = i
         self.painted.emit(i)
 
+    def _decor(self, g: QPainter, x0: float, u: float) -> None:
+        """Peças sem LED do desenho: plaqueta, roda de volume, indicadores e botões redondos de mídia."""
+        p = self.palette_
+        font = QFont(self.font())
+        for kind, x, y, w, h, text in getattr(self.zone, "decor", []):
+            r = QRectF(x0 + x * u + 2, 2 + y * u + 2, w * u - 4, h * u - 4)
+            if kind == "dot":
+                r = QRectF(x0 + x * u, 2 + y * u, w * u, h * u)
+                lit = text == "1"
+                g.setPen(Qt.NoPen)
+                g.setBrush(QColor(230, 60, 60) if lit else QColor(p.line))
+                g.drawEllipse(r.translated(0, u * 0.28))
+                font.setPixelSize(max(6, int(u * 0.2)))
+                g.setFont(font)
+                g.setPen(QColor(p.muted))
+                g.drawText(r.adjusted(-6, -u * 0.34, 6, -u * 0.12), Qt.AlignCenter, text)
+                continue
+            g.setPen(QPen(QColor(p.line), 1))
+            g.setBrush(QColor(p.raised).darker(130))
+            if kind == "plate":
+                g.setBrush(QColor(40, 12, 16))
+                g.drawRoundedRect(r, 3, 3)
+                font.setPixelSize(max(7, int(u * 0.2)))
+                font.setBold(True)
+                g.setFont(font)
+                g.setPen(QColor(230, 60, 60))
+                g.drawText(r, Qt.AlignCenter, text)
+                font.setBold(False)
+            elif kind == "wheel":
+                g.drawRoundedRect(r, 5, 5)
+                g.setPen(QPen(QColor(p.muted), 1))
+                for k in range(1, 9):
+                    xx = r.left() + r.width() * k / 9
+                    g.drawLine(QPointF(xx, r.top() + 3), QPointF(xx, r.bottom() - 3))
+            else:  # botão redondo de mídia
+                g.drawEllipse(r)
+                font.setPixelSize(max(7, int(u * 0.24)))
+                g.setFont(font)
+                g.setPen(QColor(p.muted))
+                g.drawText(r, Qt.AlignCenter, text)
+
     def paintEvent(self, ev) -> None:  # noqa: N802
-        super().paintEvent(ev)
-        if not self.selected:
-            return
+        p = self.palette_
         g = QPainter(self)
         g.setRenderHint(QPainter.Antialiasing)
+        u = self._unit()
+        uw, _uh = self._units()
+        x0 = (self.width() - uw * u) / 2
+        self._decor(g, x0, u)
+        font = QFont(self.font())
+        font.setPixelSize(max(7, int(u * 0.24)))
+        g.setFont(font)
+        rounds = getattr(self.zone, "round", set())
+        radius = max(3.0, u * 0.16)
+        for i, rect in self._cells():
+            if self._empty(i):
+                continue
+            name = self.zone.keys[i]
+            circle = name in rounds
+            r = min(rect.width(), rect.height()) / 2 if circle else radius
+            c = self.colors[i] if i < len(self.colors) else None
+            lit = c is not None and c.r + c.g + c.b > 12
+            base = QColor(c.r, c.g, c.b) if lit else QColor(p.raised)
+            if lit:
+                halo = QColor(base)
+                halo.setAlpha(70)
+                g.setPen(Qt.NoPen)
+                g.setBrush(halo)
+                g.drawRoundedRect(rect.adjusted(-2.5, -2.5, 2.5, 2.5), r + 2, r + 2)
+            grad = QLinearGradient(rect.topLeft(), rect.bottomLeft())
+            grad.setColorAt(0, base.lighter(118))
+            grad.setColorAt(1, base.darker(106))
+            edge = QColor(p.accent) if i == self._hover else (base.lighter(135) if lit else QColor(p.line))
+            if not lit and i != self._hover:
+                edge.setAlphaF(0.6)
+            g.setPen(QPen(edge, 1))
+            g.setBrush(grad)
+            g.drawRoundedRect(rect, r, r)
+            label = self.zone.labels[i] if i < len(self.zone.labels) else ""
+            if label and rect.width() > 16:
+                f2 = QFont(font)
+                if "\n" in label:
+                    f2.setPixelSize(max(6, int(u * 0.2)))
+                g.setFont(f2)
+                g.setPen(readable_on(base) if lit else QColor(p.muted))
+                g.drawText(rect, Qt.AlignCenter, label)
         g.setBrush(Qt.NoBrush)
-        pen = QPen(QColor(self.palette_.accent), 2.2)
-        g.setPen(pen)
-        radius = max(3.0, self._unit() * 0.16)
+        g.setPen(QPen(QColor(p.accent), 2.2))
         for i, rect in self._cells():
             if i in self.selected and not self._empty(i):
-                g.drawRoundedRect(QRectF(rect).adjusted(-1.5, -1.5, 1.5, 1.5), radius, radius)
+                circle = self.zone.keys[i] in rounds
+                r = min(rect.width(), rect.height()) / 2 + 1.5 if circle else radius
+                g.drawRoundedRect(QRectF(rect).adjusted(-1.5, -1.5, 1.5, 1.5), r, r)
         g.end()
 
 
