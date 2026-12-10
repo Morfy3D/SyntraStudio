@@ -14,14 +14,11 @@ from PySide6.QtWidgets import (
 )
 
 from .. import __version__, autostart, canvas_fx, elevation, updater
-from ..color import RGB
 from ..config import DeviceSettings
 from ..devices.base import Device
-from ..effects import EffectState
 from . import art
 from .device_photos import photo_menu
-from .editor import LightingEditor, Target, mode_info, norm_mode, preview_frame, settings_target
-from .ucal_preview import DEFAULT_PALETTE
+from .editor import LightingEditor, Target, mode_info, norm_mode, settings_target
 from .effect_tiles import EffectTiles, SyncPreview
 from .store import Profile
 from .widgets import (
@@ -873,7 +870,7 @@ class DevicePage(QWidget):
             from .ucal_macros_page import UcalMacroPanel
 
             self.ucal = UcalCalibration(win, d, editable_sections=self._ucal_edit_sections,
-                                         on_store=self._store_ucal_memory)
+                                         on_store=self._store_ucal_memory, on_read=self._read_ucal_memory)
             # Personalização, macros e calibração ficam no próprio painel do teclado.
             lay.insertWidget(lay.indexOf(self.main), self.ucal.memory_box)
             self.ucal_macros = UcalMacroPanel(win, d)
@@ -896,12 +893,9 @@ class DevicePage(QWidget):
             lay.addWidget(dsec)
         lay.addStretch()
         self._hw = mode_info(d, win.manager.settings(d).mode)["hw"]
-        self._palette_loaded: str | None = None   # efeito cuja paleta já foi trazida (ou está sendo lida)
-        self._palette_for: str | None = None      # efeito dono da paleta que está nas configurações agora
-        self._palette_drafts: dict[str, tuple[list[str], int]] = {}
-        self._palette_error_shown = False
-        if getattr(d, "kind", "") == "ucal":
-            QTimer.singleShot(0, self._sync_ucal_palette)
+        if self.ucal is not None:
+            win.ucal_sync.attach(d)  # perfil/Todos podem ter mexido nas configurações: isso também é rascunho
+            self.sync_changed(False)
         self.refresh()
 
     def _arrange(self, narrow: bool) -> None:
@@ -920,94 +914,33 @@ class DevicePage(QWidget):
         self._arrange(self.width() < 1100)
         self.art.setVisible(self.width() >= 960)
 
-    def _sync_ucal_palette(self) -> None:
-        """Mostra as 7 cores do efeito nativo escolhido: o rascunho da pessoa ou, na 1ª vez, as do teclado.
-
-        A leitura só lê (nada é gravado). Cada efeito tem a própria paleta; trocar de efeito guarda o que
-        foi editado e traz a do novo, para uma cor mexida num efeito não vazar para o outro."""
-        d = self.device
-        settings = self.win.manager.settings(d)
-        info = mode_info(d, settings.mode)
-        effect = str(info["effect"])
-        if (not info["hw"] or not info["colors"] or not effect.startswith("native_")
-                or effect == self._palette_loaded or not getattr(d, "macro_supported", False)):
-            return
-        if self._palette_for and len(settings.palette) == 7:
-            self._palette_drafts[self._palette_for] = (list(settings.palette), int(settings.color_slot))
-        self._palette_loaded = effect
-        effect_id = int(effect.removeprefix("native_"))
-
-        def show(colors: list[RGB], slot: int) -> None:
-            self._palette_for = effect
-            settings.palette = [c.to_hex() for c in colors]
-            settings.color_slot = slot
-            active = colors[slot] if slot < len(colors) else colors[0]
-            settings.colors = [active.to_hex(), *settings.colors[1:2]]
-            self.editor.refresh()
-
-        if effect in self._palette_drafts:
-            palette, slot = self._palette_drafts[effect]
-            show([RGB.from_hex(c) for c in palette], slot)
-            return
-
-        def done(result, exc):
-            if self.win.manager.settings(d).mode != settings.mode or str(mode_info(d, settings.mode)["effect"]) != effect:
-                return  # a pessoa trocou de efeito enquanto lia
-            if exc is not None or result is None:
-                self._palette_loaded = None
-                show(list(DEFAULT_PALETTE), 0)  # sem a leitura, as cores de fábrica; nada foi gravado
-                if not self._palette_error_shown:
-                    self._palette_error_shown = True
-                    self.win.toast(f"Não foi possível ler as cores do teclado: {exc}", "error")
-                return
-            colors, slot = result
-            if not any(c.r or c.g or c.b for c in colors):
-                colors = list(DEFAULT_PALETTE)  # bloco sem cores gravadas: mostra as de fábrica (só grava no botão)
-            show(colors, slot)
-
-        self.win.worker.submit(lambda: d.read_effect_palette(effect_id), done)
-
     def _store_ucal_memory(self) -> None:
-        """Grava a configuração atual uma única vez, mediante confirmação explícita."""
-        settings = self.win.manager.settings(self.device)
-        info = mode_info(self.device, settings.mode)
-        if info["hw"] and info["effect"] == "global":
-            colors = list(settings.colors) or ["#ffffff"]
-            color = RGB.from_hex(colors[0])
-            job = lambda: self.device.store_global(color)
-            success = "Cor única gravada na memória do Ucal Pro."
-        elif info["hw"]:
-            effect_id = int(str(info["effect"]).removeprefix("native_"))
-            colors = list(settings.colors) or ["#ffffff"]
-            color = RGB.from_hex(colors[0]) if info["colors"] else None
-            palette = ([RGB.from_hex(c) for c in settings.palette]
-                       if len(settings.palette) == getattr(self.device, "palette_slots", 0) and info["colors"] else None)
-            slot = int(settings.color_slot) if palette is not None else None
-            job = lambda: self.device.store_native_effect(
-                effect_id, color, brightness=float(settings.brightness), speed=float(settings.speed),
-                palette=palette, color_slot=slot
-            )
-            success = f"Modo RGB nativo {info['name']} gravado na memória do Ucal Pro."
-        else:
-            frame = preview_frame(settings, self.device, 0.0, EffectState(), self.win.manager.canvas)
-            if info["effect"] == "custom":
-                job = lambda: self.device.store_custom_frame(frame)
-                success = "Personalização por tecla gravada na memória do Ucal Pro."
-            else:
-                job = lambda: self.device.store_frame(frame)
-                success = "Imagem estática do efeito gravada na memória do Ucal Pro."
-        if self.ucal is not None:
-            self.ucal.set_saving()
-        def done(result, exc):
-            if exc is not None:
-                if self.ucal is not None:
-                    self.ucal.set_save_error(str(exc))
-                self.win.toast(f"Falha ao gravar no Ucal Pro: {exc}", "error")
-                return
-            if self.ucal is not None:
-                self.ucal.mark_saved()
-            self.win.toast(success)
-        self.win.worker.submit(job, done)
+        """Grava o rascunho uma única vez (botão explícito); o controlador lê de volta e confere antes de dar sucesso."""
+        self.win.ucal_sync.save(self.device)
+
+    def _read_ucal_memory(self) -> None:
+        """Lê a memória do teclado (só leitura). Com rascunho não gravado, pergunta antes de descartá-lo."""
+        sync = self.win.ucal_sync
+        rec = sync.record(self.device)
+        discard = rec.edited
+        if rec.edited and (rec.drafts or sync.differs(self.device)) and not confirm(
+                self, "Ler do teclado",
+                "Há alterações que ainda não foram gravadas. Ler o teclado descarta esse rascunho e mostra o que "
+                "está gravado nele.", "Descartar e ler"):
+            return
+        sync.read(self.device, "botão Ler do teclado", discard=discard)
+
+    def sync_changed(self, values: bool = False) -> None:
+        """O estado de sincronização do teclado mudou. ``values``: as configurações foram trocadas pelo teclado
+        ou por uma troca de efeito (o editor precisa redesenhar)."""
+        if self.ucal is None:
+            return
+        sync = self.win.ucal_sync
+        if values:
+            self.editor.refresh()
+            self._paint_state()
+        self.ucal.set_sync(sync.info(self.device))
+        self.editor.set_palette_note(sync.palette_note(self.device))
 
     def _set_icon(self, icon: str | None) -> None:
         self.win.prefs.set_device(self.device.id, icon=icon)
@@ -1026,10 +959,8 @@ class DevicePage(QWidget):
 
     def _changed(self, final: bool) -> None:
         if getattr(self.device, "kind", "") == "ucal":
-            self._sync_ucal_palette()
             self.win._save_timer.start()
-            if self.ucal is not None:
-                self.ucal.mark_pending()
+            self.win.ucal_sync.edited(self.device)  # só rascunho: troca de efeito traz os valores dele do teclado
         else:
             self.win.request_apply([self.device], f"dev:{self.device.id}", final, quiet=True)
         hw = mode_info(self.device, self.win.manager.settings(self.device).mode)["hw"]
@@ -1063,8 +994,7 @@ class DevicePage(QWidget):
             custom[led] = s.colors[0]
             if getattr(self.device, "kind", "") == "ucal":
                 self.win._save_timer.start()
-                if self.ucal is not None:
-                    self.ucal.mark_pending()
+                self.win.ucal_sync.edited(self.device)
             else:
                 self.win.request_apply([self.device], f"paint:{self.device.id}", final=False, quiet=True)
 
@@ -1073,8 +1003,7 @@ class DevicePage(QWidget):
         s.custom = [s.colors[0]] * len(self._custom())
         if getattr(self.device, "kind", "") == "ucal":
             self.win._save_timer.start()
-            if self.ucal is not None:
-                self.ucal.mark_pending()
+            self.win.ucal_sync.edited(self.device)
         else:
             self.win.request_apply([self.device], f"paint:{self.device.id}", final=True, quiet=True)
 
@@ -1082,8 +1011,7 @@ class DevicePage(QWidget):
         self.win.manager.settings(self.device).custom = ["#000000"] * len(self._custom())
         if getattr(self.device, "kind", "") == "ucal":
             self.win._save_timer.start()
-            if self.ucal is not None:
-                self.ucal.mark_pending()
+            self.win.ucal_sync.edited(self.device)
         else:
             self.win.request_apply([self.device], f"paint:{self.device.id}", final=True, quiet=True)
 

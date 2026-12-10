@@ -140,6 +140,32 @@ def decode_per_key(per_key: bytes) -> list[RGB]:
     return [RGB(per_key[n], per_key[0x7E + n], per_key[0xFC + n]) for n in range(SLOTS)]
 
 
+def native_signature(effect_id: int, level: int, speed_level: int, nibble: int,
+                     palette: tuple[RGB, ...] | None) -> tuple:
+    """O que identifica um efeito nativo guardado: só entram os campos que valem para ele.
+
+    Desligado não tem parâmetros; Fixo e Desligado não têm velocidade; o seletor de cor só vale nos efeitos com cor;
+    a paleta (7 cores) só nos efeitos que usam a tabela de cores. Rascunho e teclado passam pela mesma regra."""
+    _name, offset, has_color = NATIVE_EFFECTS[effect_id]
+    if offset is None:
+        return (effect_id,)
+    sig: list = [effect_id, level]
+    if effect_id not in (0, 1):
+        sig.append(speed_level)
+    if has_color:
+        sig.append(nibble)
+    if effect_id in USER_COLOR_EFFECTS and palette is not None:
+        sig.append(tuple(palette))
+    return tuple(sig)
+
+
+def draft_signature(effect_id: int, brightness: float, speed: float, color_slot: int | None,
+                    palette: list[RGB] | None) -> tuple:
+    """Assinatura do que a gravação escreveria para este rascunho (mesmos arredondamentos da gravação)."""
+    level, speed_level, nibble = effect_levels(effect_id, brightness, speed, color_slot)
+    return native_signature(effect_id, level, speed_level, nibble, None if palette is None else tuple(palette))
+
+
 @dataclass(frozen=True)
 class EffectSetting:
     """Parâmetros que o teclado guarda para um efeito nativo."""
@@ -167,6 +193,13 @@ class UcalState:
     @property
     def is_native(self) -> bool:
         return self.effect in NATIVE_EFFECTS
+
+    def signature(self, effect_id: int) -> tuple:
+        """Assinatura do efeito como o teclado o guarda (ver native_signature)."""
+        if NATIVE_EFFECTS[effect_id][1] is None:
+            return (effect_id,)
+        e = self.effects[effect_id]
+        return native_signature(effect_id, e.brightness, e.speed, e.color, self.palettes.get(effect_id))
 
     def palette_recorded(self, effect_id: int) -> bool:
         """False quando o bloco do efeito está zerado: o teclado não tem cores gravadas para ele."""
@@ -691,12 +724,14 @@ class UcalProDevice(Device):
         return [planes[n] if n is not None and 0 <= n < SLOTS else RGB(0, 0, 0) for n in self._key_slots()]
 
     def image_matches(self, frame: list[RGB], per_key: bytes) -> bool:
-        """A imagem que seria gravada (com o mesmo arredondamento da gravação) é a que está no teclado?
+        """A imagem que seria gravada é a que está no teclado?
 
-        Só compara os slots que a gravação escreve; o que o teclado tem em slots sem tecla não conta."""
+        Os dois lados passam pelo arredondamento da gravação (degraus de 8): uma imagem gravada por outro programa,
+        com valores quebrados, é a mesma que o Syntra gravaria. Só compara os slots que a gravação escreve; o que o
+        teclado tem em slots sem tecla não conta."""
         planes = decode_per_key(per_key)
         wanted = {n: _quant(c) for n, c in self.slots_for(frame).items()}
-        return all(planes[n] == c for n, c in wanted.items())
+        return all(_quant(planes[n]) == c for n, c in wanted.items())
 
     def store_native_effect(self, effect_id: int, color: RGB | None = None,
                             brightness: float = 1.0, speed: float = 1.0,

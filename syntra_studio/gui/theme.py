@@ -242,7 +242,19 @@ QMenu::item:selected {{ background: {t(.14)}; }}
 QMenu::icon {{ padding-left: 8px; }}
 QMenu::separator {{ height: 1px; background: {p.line}; margin: 4px 6px; }}
 {_round5_rules(p)}
+{_sync_rules(p)}
 """
+
+
+def _sync_rules(p: Palette) -> str:
+    """Pílula com o estado de sincronização do teclado (Ucal): mesmo desenho da pílula do ROUND5, uma cor por tom."""
+    t = p.tint
+    rules = [f"QLabel#syncPill {{ background: {p.raised}; border: 1px solid {p.line}; border-radius: 11px; "
+             f"padding: 3px 12px; color: {p.muted}; font-size: 12px; font-weight: 600; }}"]
+    for tone, color in (("ok", p.ok), ("warn", p.warn), ("error", p.error), ("info", p.accent)):
+        rules.append(f'QLabel#syncPill[tone="{tone}"] {{ background: {t(.16, color)}; border: 1px solid {t(.6, color)}; '
+                     f"color: {color}; }}")
+    return "\n".join(rules)
 
 
 def _round5_rules(p: Palette) -> str:

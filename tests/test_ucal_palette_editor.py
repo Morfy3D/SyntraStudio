@@ -52,7 +52,7 @@ def test_palette_is_hidden_for_effects_without_color(qapp):
 
 
 def test_palette_swatches_keep_their_real_color_while_the_editor_is_locked(qapp):
-    """Com "Personalizar iluminação" desligado o editor fica travado, mas as cores do efeito têm que aparecer."""
+    """Com o editor travado (gravando ou conferindo na memória do teclado) as cores do efeito têm que aparecer."""
     from PySide6.QtCore import QSize
     from PySide6.QtGui import QIcon
 

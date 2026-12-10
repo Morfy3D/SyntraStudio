@@ -1,0 +1,133 @@
+"""Janela real com um Ucal Pro simulado: a página mostra o que o teclado tem e o estado de sincronização."""
+
+import os
+import time
+
+import pytest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+from PySide6.QtCore import QEventLoop  # noqa: E402
+from PySide6.QtWidgets import QApplication  # noqa: E402
+
+from syntra_studio.config import Config  # noqa: E402
+from syntra_studio.devices import ucal  # noqa: E402
+from syntra_studio.devices.openrgb_fake import FakeBackend  # noqa: E402
+from syntra_studio.manager import Manager  # noqa: E402
+from tests.test_ucal import VENDOR_PALETTE, _native_io, _set_effect  # noqa: E402
+
+
+@pytest.fixture(scope="module")
+def qapp():
+    yield QApplication.instance() or QApplication([])
+
+
+def _wait(qapp, cond, ms=4000):
+    t0 = time.monotonic()
+    while time.monotonic() - t0 < ms / 1000:
+        qapp.processEvents(QEventLoop.AllEvents, 20)
+        if cond():
+            return True
+        time.sleep(0.01)
+    return False
+
+
+@pytest.fixture
+def keyboard(qapp, tmp_path, monkeypatch):
+    """Janela com o Ucal simulado: cada busca cria um objeto novo sobre o mesmo teclado (como o detect real)."""
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    monkeypatch.setattr(ucal, "config_dir", lambda: tmp_path)
+    io = _native_io(marker=False)
+    _set_effect(io, 6, 3, 2, 7)
+
+    def fake_detect(mapping):
+        device = ucal.UcalProDevice(io, mapping)
+        device.signature, device.macro_supported = ucal.UCAL_PRO_SIGNATURE, True
+        return device
+
+    monkeypatch.setattr(ucal, "detect", fake_detect)
+    monkeypatch.setattr(ucal.UcalProDevice, "read_all_keymaps", lambda self: [bytes(504)] * 3)  # painel de macros
+    from syntra_studio.gui import app as gui
+
+    m = Manager(Config(), config_path=tmp_path / "config.json", openrgb_backend=FakeBackend())
+    win = gui.MainWindow(m)
+    win.tray = None
+    win.show()
+    win.scan()
+    assert _wait(qapp, lambda: not win.scanning and any(getattr(d, "kind", "") == "ucal" for d in win.devices))
+    kb = next(d for d in win.devices if getattr(d, "kind", "") == "ucal")
+    assert _wait(qapp, lambda: win.ucal_sync.state(kb) == "synced")
+    yield qapp, win, kb, io
+    win._quitting = True
+    win.close()
+
+
+def _open(qapp, win, kb):
+    win.go(f"dev:{kb.id}")
+    qapp.processEvents()
+    return win.device_page
+
+
+def test_page_shows_what_the_keyboard_has_with_its_sync_state(keyboard):
+    qapp, win, kb, io = keyboard
+    page = _open(qapp, win, kb)
+    assert page.ucal.state_pill.text() == "Sincronizado"
+    assert page.editor.hw.currentData() == "hw:native_6"           # o efeito que o teclado está rodando
+    assert [b.color for b in page.editor.pal_buttons] == [c.to_hex() for c in VENDOR_PALETTE]
+    assert page.editor.slot_chips.value() == "7"
+    assert not page.ucal.save_button.isEnabled() and page.ucal.read_button.isEnabled()
+    assert io.sent == []                                             # abrir e ler nunca grava
+
+
+def test_editing_is_a_pending_draft_and_the_button_writes_once_and_confirms(keyboard):
+    qapp, win, kb, io = keyboard
+    page = _open(qapp, win, kb)
+    page.editor.bright.setValue(25)                                  # brilho 25% = nível 1
+    assert page.ucal.state_pill.text() == "Alterações pendentes" and page.ucal.save_button.isEnabled()
+    assert io.sent == []                                             # editar nunca grava
+    page.ucal.save_button.click()
+    assert _wait(qapp, lambda: page.ucal.state_pill.text() == "Sincronizado")
+    assert io.sent == [0x04]                                         # uma gravação (a tabela de cores não mudou)
+    assert io.config[0x38 + 2 * 6] == 1
+    assert not page.ucal.save_button.isEnabled()
+
+
+def test_read_button_picks_up_a_change_made_on_the_keyboard(keyboard):
+    qapp, win, kb, io = keyboard
+    page = _open(qapp, win, kb)
+    _set_effect(io, 3, 4, 1, 7)                                      # Fn + teclas: Arco-íris, brilho máximo
+    page.ucal.read_button.click()
+    assert _wait(qapp, lambda: page.editor.hw.currentData() == "hw:native_3")
+    assert page.ucal.state_pill.text() == "Sincronizado" and page.editor.bright.value() == 100
+    assert io.sent == []
+
+
+def test_page_reopened_keeps_the_unsaved_draft_and_a_new_scan_does_not_overwrite_it(keyboard):
+    qapp, win, kb, io = keyboard
+    page = _open(qapp, win, kb)
+    page.editor.bright.setValue(25)
+    win.go("all")
+    page = _open(qapp, win, kb)                                      # a página é recriada a cada visita
+    assert page.ucal.state_pill.text() == "Alterações pendentes" and page.editor.bright.value() == 25
+    win.scan(rescan=True)                                            # o objeto do teclado é trocado
+    assert _wait(qapp, lambda: not win.scanning)
+    assert _wait(qapp, lambda: win.worker.pending == 0)
+    page = win.device_page
+    assert page.ucal.state_pill.text() == "Alterações pendentes" and page.editor.bright.value() == 25
+    assert io.sent == []
+
+
+def test_read_failure_is_shown_and_the_page_stays_usable(keyboard):
+    qapp, win, kb, io = keyboard
+    page = _open(qapp, win, kb)
+    original = io.read_feature
+
+    def unreadable(request):
+        raise OSError("sem resposta do teclado")
+    io.read_feature = unreadable
+    page.ucal.read_button.click()
+    assert _wait(qapp, lambda: page.ucal.state_pill.text() == "Falha de leitura")
+    assert "Sem resposta do teclado." in page.ucal.memory_status.text() and not page.ucal.save_button.isEnabled()
+    io.read_feature = original
+    page.ucal.read_button.click()
+    assert _wait(qapp, lambda: page.ucal.state_pill.text() == "Sincronizado")

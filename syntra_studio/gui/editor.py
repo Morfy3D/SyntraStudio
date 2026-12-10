@@ -19,7 +19,7 @@ from ..effects import EFFECTS_BY_ID, EffectState, render
 from ..layers import apply_layers, key_input, parse_layers
 from .effect_tiles import SWATCHES, EffectTiles, HueStrip, Swatch
 from .ucal_preview import DEFAULT_PALETTE, native_preview
-from .widgets import ChipGroup, ColorButton, Section, icon_pixmap, label
+from .widgets import ChipGroup, ColorButton, Section, button, icon_pixmap, label
 
 if TYPE_CHECKING:
     from .app import MainWindow
@@ -282,6 +282,14 @@ class LightingEditor(QWidget):
             pv.addWidget(self.slot_chips)
             pv.addWidget(label("As 7 cores são gravadas no teclado junto com o efeito, como no software do fabricante.",
                                "small", wrap=True))
+            # o teclado pode não ter cores gravadas para um efeito: aviso e atalho para as cores padrão (nada é inventado)
+            self.palette_note = label("", "warn", wrap=True)
+            self.palette_note.setVisible(False)
+            pv.addWidget(self.palette_note)
+            self.palette_defaults = button("Usar cores padrão", "quiet")
+            self.palette_defaults.setVisible(False)
+            self.palette_defaults.clicked.connect(self._use_default_palette)
+            pv.addWidget(self.palette_defaults, 0, Qt.AlignLeft)
 
         self.bright_label = label("Brilho", "field")
         self.bright, self.bright_value, bright_row = self._slider("Brilho", 0, 100)
@@ -476,6 +484,18 @@ class LightingEditor(QWidget):
         n = len(self.pal_buttons)
         pal = (list(d.get("palette") or []) + ["#ffffff"] * n)[:n]
         self._put(self._palette_changes(pal, slot), True)
+
+    def set_palette_note(self, text: str) -> None:
+        """Aviso sob as 7 cores (ex.: o teclado não tem cores gravadas para este efeito)."""
+        if self.palette_box is None:
+            return
+        self.palette_note.setText(text)
+        self.palette_note.setVisible(bool(text))
+        self.palette_defaults.setVisible(bool(text))
+
+    def _use_default_palette(self) -> None:
+        d = self.target.get()
+        self._put(self._palette_changes([c.to_hex() for c in DEFAULT_PALETTE], int(d.get("color_slot", 0) or 0)), True)
 
     def _slid(self, final: bool) -> None:
         self.bright_value.setText(f"{self.bright.value()}%")

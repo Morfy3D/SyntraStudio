@@ -4,12 +4,12 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from PySide6.QtWidgets import QCheckBox, QHBoxLayout
+from PySide6.QtWidgets import QHBoxLayout
 
 from ..color import RGB
 from ..devices.ucal import SLOTS
 from .pages import section
-from .widgets import KeyMap, button, label
+from .widgets import KeyMap, button, label, repolish
 
 if TYPE_CHECKING:
     from .app import MainWindow
@@ -19,36 +19,39 @@ PROBE = RGB(255, 255, 255)
 
 
 class UcalCalibration:
-    """Painel de edição em rascunho, gravação explícita e calibração tecla -> slot."""
+    """Estado de sincronização com a memória do teclado, gravação explícita e calibração tecla -> slot."""
 
-    def __init__(self, win: "MainWindow", device, editable_sections=None, on_store=None) -> None:
+    def __init__(self, win: "MainWindow", device, editable_sections=None, on_store=None, on_read=None) -> None:
         self.win, self.d = win, device
         self.editable_sections = list(editable_sections or [])
         self.on_store = on_store
-        self._dirty = False
-        self._saving = False
+        self.on_read = on_read
 
         self.memory_box, ml = section(
             "Memória do teclado",
-            "Edite as cores e as teclas acima sem enviar nada ao USB. Quando terminar, grave uma única vez no "
-            "controlador. O padrão gravado continua no teclado mesmo depois de fechar o Syntra.",
+            "O Syntra lê o que o teclado já tem gravado e mostra aqui. Edite à vontade: nada é enviado ao USB até "
+            "você gravar, uma única vez. O padrão gravado continua no teclado mesmo depois de fechar o Syntra.",
         )
+        self.state_pill = label("Conectado", "syncPill")
+        self.state_pill.setProperty("tone", "info")
+        self.state_pill.setAccessibleName("Estado da sincronização com o teclado")
+        pill_row = QHBoxLayout()
+        pill_row.addWidget(self.state_pill)
+        pill_row.addStretch()
+        ml.addLayout(pill_row)
+        self.memory_status = label("", "muted", wrap=True)
+        ml.addWidget(self.memory_status)
         controls = QHBoxLayout()
-        self.customize = QCheckBox("Personalizar iluminação")
-        self.customize.setAccessibleName("Ativar personalização do Ucal Pro")
-        self.customize.toggled.connect(self._set_customization)
-        controls.addWidget(self.customize)
         self.save_button = button("Gravar na memória do teclado", "primary")
         self.save_button.setEnabled(False)
         self.save_button.clicked.connect(self._store)
         controls.addWidget(self.save_button)
+        self.read_button = button("Ler do teclado")
+        self.read_button.setToolTip("Lê de novo a memória do teclado (só leitura) e mostra o que está gravado nele.")
+        self.read_button.clicked.connect(self._read)
+        controls.addWidget(self.read_button)
         controls.addStretch()
         ml.addLayout(controls)
-        self.memory_status = label(
-            "Modo de edição desligado. Ative Personalizar iluminação para editar o rascunho.",
-            "muted", wrap=True,
-        )
-        ml.addWidget(self.memory_status)
         self.calibration_box, lay = section(
             "Calibrar teclas",
             "O teclado não informa qual LED é qual tecla. Clique em Começar: um LED acende em branco; clique no "
@@ -79,53 +82,27 @@ class UcalCalibration:
         self.slot = self._next_free(0)
         self.active = False
         self._restore_snapshot_ready = False
-        for widget in self.editable_sections:
-            widget.setEnabled(False)
         self._refresh()
 
-    def _set_customization(self, enabled: bool) -> None:
+    def set_sync(self, info) -> None:
+        """Mostra o estado de sincronização (``ucal_sync.SyncInfo``); o editor só trava enquanto grava ou confere."""
+        self.state_pill.setText(info.title)
+        if self.state_pill.property("tone") != info.tone:
+            self.state_pill.setProperty("tone", info.tone)
+            repolish(self.state_pill)
+        self.memory_status.setText(info.detail)
+        self.save_button.setEnabled(info.can_save)
+        self.read_button.setEnabled(info.can_read)
         for widget in self.editable_sections:
-            widget.setEnabled(enabled)
-        if enabled:
-            self.mark_pending()
-        else:
-            self.memory_status.setText(
-                "Edição pausada. As alterações feitas anteriormente continuam salvas no rascunho local."
-                if self._dirty else "Modo de edição desligado."
-            )
-            self.save_button.setEnabled(False)
-
-    def mark_pending(self) -> None:
-        self._dirty = True
-        if self.customize.isChecked():
-            self.memory_status.setText(
-                "Alterações pendentes. Nada foi enviado ao teclado ainda. Clique em Gravar na memória quando terminar."
-            )
-            self.save_button.setEnabled(not self._saving)
-
-    def set_saving(self) -> None:
-        self._saving = True
-        self.save_button.setEnabled(False)
-        self.memory_status.setText("Gravando a personalização na memória do controlador…")
-
-    def set_save_error(self, error: str) -> None:
-        self._saving = False
-        self._dirty = True
-        self.memory_status.setText(f"Falha ao gravar: {error}")
-        self.save_button.setEnabled(self.customize.isChecked())
-
-    def mark_saved(self) -> None:
-        self._saving = False
-        self._dirty = False
-        self.memory_status.setText(
-            "Personalização gravada na memória do teclado. O Syntra não precisa ficar aberto para manter essas cores."
-        )
-        self.save_button.setEnabled(False)
+            widget.setEnabled(not info.busy)
 
     def _store(self) -> None:
-        if not self.customize.isChecked() or self._saving or self.on_store is None:
-            return
-        self.on_store()
+        if self.on_store is not None and self.save_button.isEnabled():
+            self.on_store()
+
+    def _read(self) -> None:
+        if self.on_read is not None and self.read_button.isEnabled():
+            self.on_read()
 
     def _next_free(self, n: int) -> int:
         used = set(self.d.mapping.values())

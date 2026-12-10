@@ -49,6 +49,7 @@ from .round5_page import Round5Page
 from .games_page import GamesPage
 from .pages import AllPage, DevicePage, NameDialog, ProfilesPage, SettingsPage
 from .store import ProfileStore, UiPrefs
+from .ucal_sync import UcalSync
 from .update_ui import UpdateController
 from .widgets import (
     DeviceTile, HudBackdrop,
@@ -347,6 +348,8 @@ class MainWindow(QMainWindow):
         self._quitting = False
         self._t0 = time.monotonic()
         self.worker = HardwareWorker(self)
+        # estado de sincronização do Ucal Pro com a memória do teclado (a página do aparelho é recriada a cada visita)
+        self.ucal_sync = UcalSync(self, notify=self._ucal_changed)
         self.throttle = Throttle(self, 70)
 
         self.setWindowFlags(Qt.FramelessWindowHint | Qt.Window)
@@ -981,6 +984,7 @@ class MainWindow(QMainWindow):
         self.canvas_page.rebuild()
         self.profiles_page.rebuild()
         self.home_page.rebuild()
+        self.ucal_sync.on_scan(self.devices)  # lê a memória do teclado (só leitura) antes de a página abrir
         if self.current.startswith("dev:"):
             self.go(self.current)  # recria com o objeto novo (ou volta para Todos se sumiu)
         self._update_status()
@@ -990,6 +994,15 @@ class MainWindow(QMainWindow):
         if self._rescan_again is not None:
             again, self._rescan_again = self._rescan_again, None
             self.scan(rescan=again)
+
+    def _ucal_changed(self, device_id: str, values: bool = False) -> None:
+        """O estado de sincronização do Ucal mudou: atualiza a página dele, se for a que está aberta."""
+        page = self.device_page
+        if page is None or getattr(page, "ucal", None) is None or page.device.id != device_id:
+            return
+        if not any(d is page.device for d in self.devices):
+            return  # página de um objeto de teclado que já foi substituído por uma nova busca
+        page.sync_changed(values)
 
     def included_devices(self) -> list[Device]:
         """Os que seguem "Todos": marcados e não liberados para o software do fabricante."""
