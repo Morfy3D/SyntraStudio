@@ -16,7 +16,7 @@ from .. import rapoo_model as rm
 from .pages import page_scroll, section
 from .rapoo_view import MouseView
 from .rapoo_widgets import DpiBars, KeyCapture, RecordButton
-from .widgets import ChipGroup, SegmentedTabs, ToggleSwitch, button, label
+from .widgets import ChipGroup, FlowLayout, SegmentedTabs, ToggleSwitch, button, label
 
 NOTE = ("O Syntra reconhece o mouse e reproduz as funções do software oficial da Rapoo, mas <b>ainda não envia nada ao mouse</b>: "
         "o protocolo dele não foi decifrado e o Syntra não grava palpite no aparelho. Tudo abaixo fica guardado aqui como rascunho "
@@ -489,10 +489,14 @@ class RapooPanel(QWidget):
         return f"{v / 10:.1f} mm".replace(".", ",")
 
     def _opt(self, bl: QVBoxLayout, title: str, desc: str, *widgets) -> None:
-        bl.addWidget(label(title, "field"))
-        bl.addWidget(label(desc, "small", wrap=True))
+        """Opção com título e explicação; sem título (interruptor, que já tem o nome) a explicação vem depois dele."""
+        if title:
+            bl.addWidget(label(title, "field"))
+            bl.addWidget(label(desc, "small", wrap=True))
         for w in widgets:
             bl.addWidget(w) if isinstance(w, QWidget) else bl.addLayout(w)
+        if not title:
+            bl.addWidget(label(desc, "small", wrap=True))
 
     def _build_perf(self) -> QWidget:
         box, bl = section("Desempenho do sensor", "As opções que o software oficial oferece para este modelo.", icon="settings")
@@ -519,9 +523,9 @@ class RapooPanel(QWidget):
         self.corrug = ToggleSwitch("Controle de ondulação", False)
         self.straight = ToggleSwitch("Correção de linha reta", False)
         self.motion = ToggleSwitch("Sincronização de movimento", True)
-        self._opt(bl, "Ondulação", "Ajusta a tremedeira do mouse em DPI alto para controlar a velocidade com suavidade.", self.corrug)
-        self._opt(bl, "Linha reta", "Corrige o desvio da trajetória e a tremedeira ao mover o mouse em linha reta.", self.straight)
-        self._opt(bl, "Sincronização de movimento", "Correção de trajetória por algoritmo; desligada, o rastreamento fica mais "
+        self._opt(bl, "", "Ajusta a tremedeira do mouse em DPI alto para controlar a velocidade com suavidade.", self.corrug)
+        self._opt(bl, "", "Corrige o desvio da trajetória e a tremedeira ao mover o mouse em linha reta.", self.straight)
+        self._opt(bl, "", "Correção de trajetória por algoritmo; desligada, o rastreamento fica mais "
                   "preciso.", self.motion)
         for sw, attr in ((self.straight, "straight_line"), (self.corrug, "corrugation"), (self.motion, "motion_sync")):
             sw.toggled.connect(lambda v, a=attr: self._flag(a, v))
@@ -859,15 +863,17 @@ class RapooPanel(QWidget):
             line.addWidget(value)
             bl.addLayout(line)
             self.device_rows[key] = value
-        row = QHBoxLayout()
+        flow = QWidget()
+        flow.setObjectName("clear")
+        fl = FlowLayout(8)
+        flow.setLayout(fl)
         for key, text in (("pair", "Parear receptor"), ("wake", "Acordar o mouse"), ("factory", "Restaurar de fábrica")):
             b = button(text, "quiet")
             b.setEnabled(False)
             b.setToolTip(NOT_READ)
-            row.addWidget(b)
+            fl.addWidget(b)
             self.device_rows[key] = b
-        row.addStretch(1)
-        bl.addLayout(row)
+        bl.addWidget(flow)
         bl.addWidget(label(NOT_READ + " Pareamento e restauração de fábrica ficam de fora de propósito: mexem no firmware/memória "
                            "do mouse.", "small", wrap=True))
         return box
