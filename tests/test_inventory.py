@@ -1,0 +1,87 @@
+"""Inventário de hardware (SSD, pentes de RAM, mouse, fone): só a interpretação, com dados simulados do Windows."""
+
+from syntra_studio import inventory
+
+RAW = {
+    "disks": [
+        {"FriendlyName": "Samsung SSD 980 PRO 1TB", "MediaType": "SSD", "BusType": "NVMe", "Size": 1000204886016,
+         "HealthStatus": "Healthy", "SerialNumber": "S5GXNX0T123456A"},
+        {"FriendlyName": "ST2000DM008", "MediaType": "HDD", "BusType": "SATA", "Size": 2000398934016,
+         "HealthStatus": "Healthy", "SerialNumber": "ZFL1ABCD"},
+    ],
+    "ram": [
+        {"Manufacturer": "Corsair", "PartNumber": "CMK32GX4M2B3200C16 ", "Capacity": 17179869184, "Speed": 3200,
+         "ConfiguredClockSpeed": 3200, "DeviceLocator": "DIMM_B2", "SerialNumber": "0000A2"},
+        {"Manufacturer": "029E", "PartNumber": "CMK16GX4M2D3600C18", "Capacity": 8589934592, "Speed": 3600,
+         "ConfiguredClockSpeed": 3200, "DeviceLocator": "DIMM_A1", "SerialNumber": "0000B1"},
+        {"Manufacturer": "Corsair", "PartNumber": "CMK32GX4M2B3200C16", "Capacity": 17179869184, "Speed": 3200,
+         "ConfiguredClockSpeed": 3200, "DeviceLocator": "DIMM_B1", "SerialNumber": "0000A1"},
+        {"Manufacturer": "Corsair", "PartNumber": "CMK16GX4M2D3600C18", "Capacity": 8589934592, "Speed": 3600,
+         "ConfiguredClockSpeed": 3200, "DeviceLocator": "DIMM_A2", "SerialNumber": "0000B2"},
+    ],
+    "pnp": [
+        {"FriendlyName": "HID-compliant mouse", "InstanceId": "HID\\VID_04D9&PID_FC5D&MI_00\\7&1", "Class": "Mouse"},
+        {"FriendlyName": "USB Input Device", "InstanceId": "USB\\VID_04D9&PID_FC5D\\5&2", "Class": "USB"},
+        {"FriendlyName": "HID-compliant mouse", "InstanceId": "HID\\VID_046D&PID_C077\\7&9", "Class": "Mouse"},
+        {"FriendlyName": "Headset (JBL Quantum 610 Wireless)", "InstanceId": "SWD\\MMDEVAPI\\{0.0.0}", "Class": "AudioEndpoint"},
+        {"FriendlyName": "Speakers (JBL Quantum 610 Wireless)", "InstanceId": "SWD\\MMDEVAPI\\{0.0.1}", "Class": "AudioEndpoint"},
+        {"FriendlyName": "Speakers (Realtek Audio)", "InstanceId": "SWD\\MMDEVAPI\\{0.0.2}", "Class": "AudioEndpoint"},
+    ],
+}
+
+
+def test_disks_are_identified_by_kind_and_size():
+    inv = inventory.parse(RAW)
+    assert [(d.name, d.kind, d.size_gb) for d in inv.disks] == [
+        ("Samsung SSD 980 PRO 1TB", "SSD NVMe", 1000), ("ST2000DM008", "HD", 2000)]
+    assert inv.disks[0].serial_tail == "456A"
+
+
+def test_ram_sticks_are_listed_one_by_one_and_grouped_in_two_kits():
+    inv = inventory.parse(RAW)
+    assert [s.slot for s in inv.sticks] == ["DIMM_A1", "DIMM_A2", "DIMM_B1", "DIMM_B2"]
+    kits = inv.kits()
+    assert sorted(kits) == ["Kit A", "Kit B"]
+    # pentes do mesmo produto ficam juntos; o código JEDEC do fabricante vira o nome
+    assert [s.slot for s in kits["Kit A"]] == ["DIMM_A1", "DIMM_A2"]
+    assert [s.slot for s in kits["Kit B"]] == ["DIMM_B1", "DIMM_B2"]
+    assert {s.maker for s in inv.sticks} == {"Corsair"}
+    assert [s.gb for s in inv.sticks] == [8, 8, 16, 16]
+    assert inv.sticks[2].part == "CMK32GX4M2B3200C16" and inv.sticks[3].part == "CMK32GX4M2B3200C16"
+
+
+def test_mouse_by_known_id_and_other_mice_listed_with_their_ids():
+    inv = inventory.parse(RAW)
+    mice = {p.ids: p for p in inv.peripherals if p.kind == "mouse"}
+    assert mice["04D9:FC5D"].name == "Redragon Vampire Elite M686"
+    assert "046D:C077" in mice and "sem nome conhecido" in mice["046D:C077"].note
+    # a interface "USB Input Device" do mesmo ID não vira um segundo mouse
+    assert sum(1 for p in inv.peripherals if p.ids == "04D9:FC5D") == 1
+
+
+def test_headset_found_by_name_once_even_with_two_endpoints():
+    heads = [p for p in inventory.parse(RAW).peripherals if p.kind == "headset"]
+    assert [p.name for p in heads] == ["JBL Quantum 610"]
+
+
+def test_mouse_recognised_by_name_when_its_id_is_unknown():
+    raw = {"pnp": [{"FriendlyName": "Redragon M686 Mouse", "InstanceId": "USB\\VID_258A&PID_0001\\1", "Class": "Mouse"}]}
+    p = inventory.parse(raw).peripherals
+    assert [(x.name, x.ids) for x in p] == [("Redragon Vampire Elite M686", "258A:0001")]
+
+
+def test_empty_and_single_item_results_do_not_break():
+    inv = inventory.parse({"disks": {"FriendlyName": "X", "Size": 0}, "ram": None})  # PowerShell dá objeto, não lista
+    assert len(inv.disks) == 1 and inv.sticks == [] and inv.peripherals == []
+    assert "nenhum encontrado" in inventory.as_text(inventory.Inventory())
+
+
+def test_as_text_lists_kits_and_devices():
+    text = inventory.as_text(inventory.parse(RAW))
+    assert "Kit A · DIMM_A1" in text and "Kit B · DIMM_B2" in text
+    assert "Redragon Vampire Elite M686 [04D9:FC5D]" in text and "JBL Quantum 610" in text
+
+
+def test_query_is_empty_off_windows(monkeypatch):
+    monkeypatch.setattr(inventory.sys, "platform", "linux")
+    assert inventory.query() == inventory.Inventory()

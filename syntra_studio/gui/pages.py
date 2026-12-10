@@ -1399,7 +1399,25 @@ class SettingsPage(QWidget):
         self._usb_text = ""
         self._usb_bridge = _Bridge()
         self._usb_bridge.done.connect(self._usb_done)
-        panel("devices", [found], [usb])
+
+        hw, hl = _card("Hardware do PC", "monitor")
+        hl.addWidget(label("Mostra o que o Windows informa: SSD/HD, cada pente de memória (com o kit a que pertence), "
+                           "mouse e fone. Só leitura: nada é gravado nos aparelhos.", "small", wrap=True))
+        self.hw_btn = button("Identificar hardware")
+        self.hw_btn.clicked.connect(self._scan_hardware)
+        self.hw_copy = button("Copiar lista", "quiet")
+        self.hw_copy.clicked.connect(lambda: QApplication.clipboard().setText(self._hw_text) or win.toast("Lista copiada"))
+        self.hw_copy.setVisible(False)
+        hl.addLayout(_buttons(self.hw_btn, self.hw_copy))
+        self.hw_list = label("", "small", wrap=True)
+        self.hw_list.setTextFormat(Qt.RichText)
+        self.hw_list.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        hl.addWidget(self.hw_list)
+        hl.addStretch()
+        self._hw_text = ""
+        self._hw_bridge = _Bridge()
+        self._hw_bridge.done.connect(self._hw_done)
+        panel("devices", [found], [usb, hw])
 
         # ------------------------------------------------------------ Integrações
         drv, sl = _card("Drivers e programas", "link")
@@ -1613,6 +1631,66 @@ class SettingsPage(QWidget):
                 self._usb_bridge.done.emit(exc)
 
         threading.Thread(target=job, name="busca-usb", daemon=True).start()
+
+    def _scan_hardware(self) -> None:
+        import threading
+
+        from .. import inventory
+
+        self.hw_btn.setEnabled(False)
+        self.hw_btn.setText("Lendo…")
+
+        def job():
+            try:
+                self._hw_bridge.done.emit(inventory.query())
+            except Exception as exc:
+                self._hw_bridge.done.emit(exc)
+
+        threading.Thread(target=job, name="inventario", daemon=True).start()
+
+    def _hw_done(self, result) -> None:
+        from html import escape
+
+        from .. import inventory
+
+        self.hw_btn.setEnabled(True)
+        self.hw_btn.setText("Identificar de novo")
+        if isinstance(result, Exception):
+            self.hw_list.setText(f"Não foi possível ler o hardware: {escape(str(result))}")
+            return
+        self.hw_list.setText(self._hw_html(result))
+        self._hw_text = inventory.as_text(result)
+        self.hw_copy.setVisible(True)
+
+    def _hw_html(self, inv) -> str:
+        from html import escape
+
+        muted = self.win.palette.muted
+
+        def head(t: str) -> str:
+            return f"<b>{t}</b>"
+
+        def dim(t: str) -> str:
+            return f"<span style='color:{muted}'>{escape(t)}</span>"
+
+        rows = [head("Armazenamento")]
+        for d in inv.disks:
+            info = f"{d.kind or 'tipo ?'} · {d.size_gb} GB" + (f" · {d.health}" if d.health else "")
+            rows.append(f"{escape(d.name)} {dim(info)}")
+        if not inv.disks:
+            rows.append(dim("Nenhum disco encontrado."))
+        rows.append(head("Memória RAM"))
+        for kit, sticks in inv.kits().items():
+            for s in sticks:
+                rows.append(f"{escape(kit)} · {escape(s.slot)}: {escape(s.maker or '?')} {escape(s.part or '')} "
+                            + dim(f"{s.gb} GB" + (f" · {s.mhz} MHz" if s.mhz else "")
+                                  + (f" · final {s.serial_tail}" if s.serial_tail else "")))
+        if not inv.sticks:
+            rows.append(dim("Nenhum pente encontrado."))
+        rows.append(head("Mouse e fone"))
+        rows += [f"{escape(p.name)} " + dim((f"[{p.ids}] " if p.ids else "") + p.note) for p in inv.peripherals] or [
+            dim("Mouse e fone não reconhecidos (ligue-os e tente de novo).")]
+        return "<br>".join(rows)
 
     def _usb_done(self, result) -> None:
         from html import escape

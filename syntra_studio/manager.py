@@ -206,6 +206,10 @@ class Manager:
 
         group = RamGroup(sticks)
         log.info("memórias: %s juntas em um dispositivo", [s.name for s in sticks])
+        # diagnóstico: o OpenRGB não diz em que slot cada pente está; estes campos servem para estudar o casamento
+        # com a lista do Windows (Ajustes > Dispositivos > Hardware do PC)
+        for s in sticks:
+            log.info("  pente %s: local=%r serial=%r", s.name, getattr(s.ctrl, "location", ""), getattr(s.ctrl, "serial", ""))
         first = next(i for i, d in enumerate(devices) if d is sticks[0])
         rest = [d for d in devices if all(d is not s for s in sticks)]
         return rest[:first] + [group] + rest[first:]

@@ -1243,3 +1243,21 @@ def test_optimize_page_and_game_mode_notice(qapp, window, monkeypatch):
     assert "Jogo de teste" in page.last.text()
     window.boost.shutdown()  # devolve os atalhos como estavam
     assert not window.boost.booster._restore
+
+
+def test_settings_hardware_card_lists_sticks_by_kit_and_peripherals(qapp, window, monkeypatch):
+    from syntra_studio import inventory
+    from tests.test_inventory import RAW
+
+    win = window
+    win.go("settings")
+    page = win.settings_page
+    page.show_tab("devices")
+    monkeypatch.setattr(inventory, "query", lambda: inventory.parse(RAW))
+    page._hw_done(inventory.parse(RAW))
+    text = page.hw_list.text()
+    assert "Kit A" in text and "Kit B" in text and "DIMM_B2" in text
+    assert "Redragon Vampire Elite M686" in text and "JBL Quantum 610" in text and "SSD NVMe" in text
+    assert page.hw_copy.isVisibleTo(page) and "Kit B · DIMM_B2" in page._hw_text
+    page._hw_done(RuntimeError("falhou"))
+    assert "falhou" in page.hw_list.text()

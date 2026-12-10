@@ -1,0 +1,222 @@
+"""Identifica, só por leitura, o que o Windows sabe do hardware do PC: SSD/HD, pentes de RAM um a um, mouse e fone.
+
+Nada aqui escreve em aparelho nem abre o USB: é a lista do próprio Windows (``Get-PhysicalDisk``,
+``Win32_PhysicalMemory`` e ``Get-PnpDevice``). A parte que interpreta os dados (``parse``) é pura e testada com
+dados simulados; só ``query`` chama o PowerShell (no Windows).
+
+Evidência dos IDs conhecidos (``KNOWN_USB``): o software oficial do mouse (instalador "M720-RGB Gaming Mouse",
+da família Redragon/Holtek) procura o aparelho com VID 04D9 e PID FC5D (constantes lidas do ``hid.exe`` dele, sem
+executá-lo). Nada diz que o dongle ou o Bluetooth do M686 tri-mode usem o mesmo PID: por isso o mouse também é
+reconhecido pelo nome ("M686"), e qualquer outro mouse vem na lista com o VID:PID dele.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import subprocess
+import sys
+from dataclasses import dataclass, field
+
+# (VID, PID) -> (nome, de onde vem a informação)
+KNOWN_USB: dict[tuple[str, str], tuple[str, str]] = {
+    ("04D9", "FC5D"): ("Redragon Vampire Elite M686", "ID usado pelo software oficial do mouse"),
+}
+# trechos do nome que identificam o aparelho mesmo sem ID conhecido: (trecho, tipo, nome mostrado)
+NAME_RULES: tuple[tuple[str, str, str], ...] = (
+    ("m686", "mouse", "Redragon Vampire Elite M686"),
+    ("quantum 610", "headset", "JBL Quantum 610"),
+)
+# fabricante da memória pelo código JEDEC, quando o Windows devolve só o código
+JEDEC = {"029E": "Corsair", "04CD": "G.Skill", "859B": "Crucial", "802C": "Micron", "80AD": "SK hynix",
+         "80CE": "Samsung", "0198": "Kingston", "9801": "Kingston"}
+ID_RE = re.compile(r"VID_([0-9A-F]{4})&PID_([0-9A-F]{4})", re.I)
+
+PS = r"""
+$ErrorActionPreference = 'SilentlyContinue'
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
+$disks = @(Get-PhysicalDisk | Select-Object FriendlyName, MediaType, BusType, Size, HealthStatus, SerialNumber)
+$ram = @(Get-CimInstance Win32_PhysicalMemory | Select-Object Manufacturer, PartNumber, Capacity, Speed, ConfiguredClockSpeed, DeviceLocator, SerialNumber)
+$pnp = @(Get-PnpDevice -PresentOnly | Where-Object {
+    $_.InstanceId -match 'VID_[0-9A-F]{4}&PID_[0-9A-F]{4}' -or $_.Class -eq 'AudioEndpoint' -or $_.FriendlyName -match 'M686|Quantum'
+} | Select-Object FriendlyName, InstanceId, Class)
+@{ disks = $disks; ram = $ram; pnp = $pnp } | ConvertTo-Json -Depth 4 -Compress
+"""
+
+
+@dataclass
+class Disk:
+    name: str
+    kind: str  # "SSD", "HD", "SSD NVMe" ou ""
+    bus: str
+    size_gb: int
+    health: str
+    serial_tail: str  # só o fim do serial, para distinguir dois iguais
+
+
+@dataclass
+class Stick:
+    slot: str
+    maker: str
+    part: str
+    gb: int
+    mhz: int
+    serial_tail: str
+    kit: str = ""  # "Kit A", "Kit B"…
+
+
+@dataclass
+class Peripheral:
+    kind: str  # "mouse" | "headset"
+    name: str
+    ids: str  # "04D9:FC5D" ou ""
+    note: str = ""
+
+
+@dataclass
+class Inventory:
+    disks: list[Disk] = field(default_factory=list)
+    sticks: list[Stick] = field(default_factory=list)
+    peripherals: list[Peripheral] = field(default_factory=list)
+
+    def kits(self) -> dict[str, list[Stick]]:
+        out: dict[str, list[Stick]] = {}
+        for s in self.sticks:
+            out.setdefault(s.kit, []).append(s)
+        return out
+
+
+def _list(value) -> list[dict]:
+    if value is None:
+        return []
+    return [x for x in (value if isinstance(value, list) else [value]) if isinstance(x, dict)]
+
+
+def _text(value) -> str:
+    return " ".join(str(value or "").split())
+
+
+def _tail(serial) -> str:
+    s = re.sub(r"[\s_.-]", "", _text(serial))
+    return s[-4:] if s else ""
+
+
+def _maker(raw: str) -> str:
+    raw = _text(raw)
+    key = raw.upper().replace("0X", "")
+    return JEDEC.get(key, raw if raw.lower() not in ("", "unknown", "undefined") else "")
+
+
+def _disk_kind(media, bus) -> str:
+    bus = _text(bus).lower()
+    media = _text(media).lower()
+    if bus == "nvme":
+        return "SSD NVMe"
+    if media == "ssd":
+        return "SSD"
+    if media == "hdd":
+        return "HD"
+    return ""
+
+
+def parse_disks(rows) -> list[Disk]:
+    out = []
+    for r in _list(rows):
+        size = r.get("Size")
+        gb = round(int(size) / 1e9) if isinstance(size, (int, float)) and size else 0
+        out.append(Disk(_text(r.get("FriendlyName")) or "Disco", _disk_kind(r.get("MediaType"), r.get("BusType")),
+                        _text(r.get("BusType")), gb, _text(r.get("HealthStatus")), _tail(r.get("SerialNumber"))))
+    return out
+
+
+def parse_ram(rows) -> list[Stick]:
+    """Um item por pente. Pentes com o mesmo fabricante e código do produto formam um kit (A, B…)."""
+    sticks = []
+    for r in _list(rows):
+        cap = r.get("Capacity")
+        gb = round(int(cap) / 2**30) if isinstance(cap, (int, float)) and cap else 0
+        mhz = int(r.get("ConfiguredClockSpeed") or r.get("Speed") or 0)
+        sticks.append(Stick(_text(r.get("DeviceLocator")) or "?", _maker(r.get("Manufacturer")),
+                            _text(r.get("PartNumber")), gb, mhz, _tail(r.get("SerialNumber"))))
+    sticks.sort(key=lambda s: s.slot)
+    names: dict[tuple[str, str], str] = {}
+    for s in sticks:
+        key = (s.maker.lower(), s.part.upper())
+        if key not in names:
+            names[key] = "Kit " + chr(ord("A") + len(names))
+        s.kit = names[key]
+    return sticks
+
+
+def parse_peripherals(rows) -> list[Peripheral]:
+    """Mouse (por classe ou ID conhecido) e fone (por nome). O que não é conhecido vem só com VID:PID."""
+    entries = _list(rows)
+    out: list[Peripheral] = []
+    seen: set[str] = set()
+
+    def add(p: Peripheral) -> None:
+        key = f"{p.kind}|{p.name.lower()}|{p.ids}"
+        if key not in seen:
+            seen.add(key)
+            out.append(p)
+
+    by_id: dict[tuple[str, str], list[dict]] = {}
+    for e in entries:
+        m = ID_RE.search(_text(e.get("InstanceId")))
+        if m:
+            by_id.setdefault((m.group(1).upper(), m.group(2).upper()), []).append(e)
+    for key, group in by_id.items():
+        names = [_text(e.get("FriendlyName")) for e in group if _text(e.get("FriendlyName"))]
+        is_mouse = any(_text(e.get("Class")).lower() == "mouse" for e in group)
+        if key in KNOWN_USB:
+            name, note = KNOWN_USB[key]
+            add(Peripheral("mouse", name, f"{key[0]}:{key[1]}", note))
+        else:
+            rule = next(((k, shown, n) for n in names for frag, k, shown in NAME_RULES if frag in n.lower()), None)
+            if rule:
+                add(Peripheral(rule[0], rule[1], f"{key[0]}:{key[1]}", f"pelo nome no Windows: {rule[2]}"))
+            elif is_mouse:
+                add(Peripheral("mouse", names[0] if names else "Mouse", f"{key[0]}:{key[1]}",
+                               "ID ainda sem nome conhecido"))
+    for e in entries:
+        name = _text(e.get("FriendlyName"))
+        if ID_RE.search(_text(e.get("InstanceId"))):
+            continue  # os que têm VID:PID já foram tratados acima
+        for frag, kind, shown in NAME_RULES:
+            if frag in name.lower():
+                add(Peripheral(kind, shown, "", f"pelo nome no Windows: {name}"))
+    # o mesmo mouse chega por dois caminhos (ID conhecido e nome): fica o que tem ID
+    named = {p.name for p in out if p.ids}
+    return [p for p in out if p.ids or p.name not in named]
+
+
+def parse(raw: dict) -> Inventory:
+    return Inventory(parse_disks(raw.get("disks")), parse_ram(raw.get("ram")), parse_peripherals(raw.get("pnp")))
+
+
+def query() -> Inventory:
+    """Lê o Windows (PowerShell, até uns segundos). Fora do Windows devolve vazio."""
+    if sys.platform != "win32":
+        return Inventory()
+    out = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", PS], capture_output=True,
+                         text=True, encoding="utf-8", errors="ignore", timeout=60, creationflags=0x08000000).stdout.strip()
+    return parse(json.loads(out)) if out else Inventory()
+
+
+def as_text(inv: Inventory) -> str:
+    lines = ["ARMAZENAMENTO"]
+    lines += [f"  {d.name} — {d.kind or 'tipo desconhecido'}, {d.size_gb} GB"
+              f"{', ' + d.health if d.health else ''}{' [..' + d.serial_tail + ']' if d.serial_tail else ''}"
+              for d in inv.disks] or ["  nenhum encontrado"]
+    lines.append("MEMÓRIA RAM")
+    for kit, sticks in inv.kits().items():
+        for s in sticks:
+            lines.append(f"  {kit} · {s.slot}: {s.maker or 'fabricante ?'} {s.part or '?'} — {s.gb} GB"
+                         f"{', ' + str(s.mhz) + ' MHz' if s.mhz else ''}{' [..' + s.serial_tail + ']' if s.serial_tail else ''}")
+    if not inv.sticks:
+        lines.append("  nenhum encontrado")
+    lines.append("MOUSE E FONE")
+    lines += [f"  {p.name}{' [' + p.ids + ']' if p.ids else ''} ({p.note})" if p.note else f"  {p.name}" for p in inv.peripherals]
+    if not inv.peripherals:
+        lines.append("  nenhum reconhecido")
+    return "\n".join(lines)
