@@ -2,7 +2,7 @@
 
 App próprio (Windows) para controlar o RGB dos periféricos do usuário. Comunicação com o usuário em **português (pt-BR)**, direto ao ponto.
 
-## Situação atual (código 0.7.4 em desenvolvimento)
+## Situação atual (código 0.9.20)
 
 - **Todos os dispositivos vêm do OpenRGB 1.1 embutido.** Decisão do usuário em 27/11/2026: os drivers próprios do Razer e da Nollie foram removidos.
 - **OpenRGB 1.1 embutido**: o núcleo do OpenRGB (detecção + ~200 famílias de drivers, sem Qt) é compilado como `prisma_openrgb.dll` (`native/`) e carregado via ctypes (`syntra_studio/devices/openrgb.py`). O usuário **não quer depender do OpenRGB instalado/aberto**: foi uma decisão explícita.
@@ -90,6 +90,13 @@ Feche o Razer Synapse e o software da Nollie antes de testar (disputam o USB).
 
 - **Otimização** (09/12/2026, pedido do usuário, estilo Razer Cortex): aba própria (`gui/optimize_page.py`, lógica sem Qt em `optimizer.py`). Limpeza de arquivos por categorias (temporários, relatórios de erro, miniaturas, Windows Update, cache de shaders, navegadores, lixeira): `scan` só mede, `clean` apaga e ignora arquivo em uso ou com menos de 10 min (só o que está nas pastas de `category_roots`; os testes usam pastas temporárias, nunca as reais). RAM: `EmptyWorkingSet` nos outros processos (pula o jogo aberto, o desktop do Windows e o próprio Syntra) + esvazia a lista de espera (precisa de administrador). Teclas de aderência/filtro/alternância: só o **atalho** (bit `HOTKEYACTIVE` 0x4 via `SystemParametersInfoW`), não o recurso. **Modo jogo**: `GameBooster.tick` (chamado a cada 1 s por `_watch_state`) detecta jogo novo em `GameService.snapshot().running`, roda numa thread e mostra o aviso `gui/boost_notice.py` no canto inferior direito ("Otimizando…" e depois o que liberou); não otimiza jogo que já estava aberto quando o Syntra abriu. Na otimização do jogo só entram temporários e relatórios de erro (cache de shaders não: causa engasgo); os atalhos das teclas voltam ao que eram quando o jogo fecha ou o app sai. Chamadas ctypes de handle usam DLLs privadas com `argtypes` (`optimizer._win`): sem isso o handle de 64 bits estoura. Cada coisa em um lugar: limpeza/otimização só nesta aba.
 - **Calibração de cor** (08/12/2026): `Config.calibration[<id>] = [r, g, b]` (0–1), do hardware, fora de `DeviceSettings` para perfis e "Todos" não mexerem. Aplicada só no envio (`EffectEngine._send` e as cores dos modos do aparelho em `Manager.apply`); a prévia na tela fica sem correção. Tela em `gui/calibration_box.py`, na página de cada aparelho, com cor de teste em todos (`engine.test_color`, encerrada ao sair do aparelho).
+
+## Revisão geral e otimização (0.9.20, 10/12/2026)
+
+- `color.RGB` usa `slots=True` e validação rápida; `RGB.hue(h)` equivale a `from_hsv(h)` com s=v=1 (mesmas operações do colorsys). `effects._positions_for` é cacheado (`lru_cache`), efeitos uniformes (`_UNIFORM`) com brilho < 1 escalam uma cor só, e `calibrate` devolve as cores sem mexer quando o ganho é 1,0/1,0/1,0. `tests/test_color_effects_equivalence.py` guarda cópias das versões antigas e exige saída idêntica: **qualquer mudança nos efeitos precisa continuar passando nele**.
+- Medido em Linux: quadro de efeito uniforme 0,18 ms -> 0,002 ms; arco-íris ~25% mais rápido. O custo real do app (17,7% de um núcleo na bandeja) é E/S USB e sensores, **não medível sem o PC do usuário**; nada que altere comportamento (pular quadros, deduplicar envio, baixar fps) foi aplicado.
+- Fotos de `assets/devices` recompactadas sem perda e limitadas a 1000 px (−360 KB).
+- `pyproject.toml` lê a versão de `syntra_studio.__version__` (antes estava parado em 0.8.7). Arquivos `*.whl` ficam fora do git. README reescrito com tudo que o app faz hoje.
 
 ## Ideias pendentes
 

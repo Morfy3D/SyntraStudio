@@ -193,7 +193,7 @@ def test_view_rotation_maps_the_mouse_back_to_logical_panel_coordinates(qapp, an
 
 @pytest.mark.parametrize("angle", [0, 90, 180, 270])
 def test_dragging_with_the_preview_rotated_moves_the_widget_by_the_logical_delta(qapp, angle):
-    from PySide6.QtCore import QPoint, QPointF, Qt
+    from PySide6.QtCore import QPoint, Qt
     from PySide6.QtTest import QTest
     from syntra_studio import round5_model as model
 

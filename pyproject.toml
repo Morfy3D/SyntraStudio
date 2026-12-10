@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "syntra-studio"
-version = "0.8.7"
+dynamic = ["version"]  # vem de syntra_studio/__init__.py (o workflow só mexe lá)
 description = "Controle de RGB para periféricos: núcleo do OpenRGB embutido"
 license = { text = "GPL-2.0-or-later" }
 readme = "README.md"
@@ -19,6 +19,9 @@ syntra-studio-cli = "syntra_studio.cli:main"
 
 [project.gui-scripts]
 syntra-studio = "syntra_studio.gui.app:main"
+
+[tool.setuptools.dynamic]
+version = { attr = "syntra_studio.__version__" }
 
 [tool.setuptools.packages.find]
 include = ["syntra_studio*"]

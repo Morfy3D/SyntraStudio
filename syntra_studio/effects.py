@@ -8,6 +8,7 @@ import random
 import threading
 import time
 from dataclasses import dataclass, field
+from functools import lru_cache
 from typing import Callable
 
 from .color import BLACK, RGB, calibrate
@@ -40,13 +41,29 @@ SOFTWARE_EFFECTS = [
 EFFECTS_BY_ID = {e.id: e for e in SOFTWARE_EFFECTS}
 
 
-def _positions(zone: Zone) -> list[float]:
-    """Posição horizontal normalizada (0-1) de cada LED, usada em ondas/gradientes."""
-    n = zone.led_count
-    if zone.matrix:
-        rows, cols = zone.matrix
-        return [((i % cols) / max(1, cols - 1)) for i in range(n)]
-    return [i / max(1, n - 1) for i in range(n)]
+@lru_cache(maxsize=256)
+def _positions_for(n: int, matrix: tuple[int, int] | None) -> tuple[float, ...]:
+    if matrix:
+        rows, cols = matrix
+        return tuple((i % cols) / max(1, cols - 1) for i in range(n))
+    return tuple(i / max(1, n - 1) for i in range(n))
+
+
+def _positions(zone: Zone) -> tuple[float, ...]:
+    """Posição horizontal normalizada (0-1) de cada LED, usada em ondas/gradientes (guardada: a zona não muda por quadro)."""
+    return _positions_for(zone.led_count, tuple(zone.matrix) if zone.matrix else None)
+
+
+def _lerp_all(c1: RGB, c2: RGB, ts) -> list[RGB]:
+    """``c1.lerp(c2, t)`` para cada ``t`` (mesmas contas, sem o custo de uma chamada por LED)."""
+    r1, g1, b1 = c1.r, c1.g, c1.b
+    dr, dg, db = c2.r - r1, c2.g - g1, c2.b - b1
+    return [RGB(round(r1 + dr * t), round(g1 + dg * t), round(b1 + db * t))
+            for t in (0.0 if t < 0.0 else 1.0 if t > 1.0 else t for t in ts)]
+
+
+# efeitos que pintam todos os LEDs da mesma cor: o brilho é aplicado uma vez só
+_UNIFORM = frozenset({"off", "static", "breathing", "spectrum", "canvas"})
 
 
 class EffectState:
@@ -83,16 +100,16 @@ def render(
         custom = custom or []
         out = [custom[i] if i < len(custom) else BLACK for i in range(n)]
     elif effect == "gradient":
-        out = [c1.lerp(c2, p) for p in pos]
+        out = _lerp_all(c1, c2, pos)
     elif effect == "breathing":
         level = (math.sin(t * s * 2.0) + 1) / 2
         out = [c1.scaled(level)] * n
     elif effect == "rainbow":
-        out = [RGB.from_hsv(p - t * 0.25 * s) for p in pos]
+        out = [RGB.hue(p - t * 0.25 * s) for p in pos]
     elif effect == "spectrum":
-        out = [RGB.from_hsv(t * 0.1 * s)] * n
+        out = [RGB.hue(t * 0.1 * s)] * n
     elif effect == "color_wave":
-        out = [c1.lerp(c2, (math.sin((p * 2 - t * 0.6 * s) * math.pi) + 1) / 2) for p in pos]
+        out = _lerp_all(c1, c2, [(math.sin((p * 2 - t * 0.6 * s) * math.pi) + 1) / 2 for p in pos])
     elif effect == "canvas":  # sem o canvas (prévia isolada): apagado
         out = [BLACK] * n
     elif effect == "starlight":
@@ -110,7 +127,10 @@ def render(
         raise ValueError(f"efeito desconhecido: {effect}")
 
     if brightness < 1.0:
-        out = [c.scaled(brightness) for c in out]
+        if effect in _UNIFORM:
+            out = [out[0].scaled(brightness)] * n
+        else:
+            out = [c.scaled(brightness) for c in out]
     return out
 
 

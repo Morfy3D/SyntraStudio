@@ -7,9 +7,9 @@
 <h1 align="center">Syntra Studio</h1>
 
 <p align="center">
-  Controle unificado de RGB, ventoinhas e iluminação reativa para Windows.
+  Controle unificado de RGB, ventoinhas, sensores e periféricos para Windows.
   <br>
-  Um único aplicativo para gerenciar periféricos, efeitos, Canvas, perfis e integrações com jogos.
+  Um único aplicativo para gerenciar iluminação, efeitos, Canvas, perfis, jogos, overlay, controles e otimização do PC.
 </p>
 
 <p align="center">
@@ -31,7 +31,9 @@ O OpenRGB não precisa estar instalado, aberto ou executando como servidor separ
 
 O foco de distribuição e suporte do projeto é **Windows 10 e Windows 11 (64 bits)**. A presença de caminhos internos para outros sistemas não significa que exista um fluxo oficial de build, instalação ou suporte para eles.
 
-> **Versão do código:** `0.8.7` (`syntra_studio/__init__.py` e `pyproject.toml`).
+> **Versão do código:** `0.9.20`, definida em `syntra_studio/__init__.py` (o `pyproject.toml` lê dali). Cada versão publicada gera a Release `vX.Y.Z` com o instalador.
+>
+> **Sobre o que foi testado:** a suíte automatizada roda no CI do Windows, mas boa parte do hardware (mouse Redragon M686, JBL Quantum 610, teclado genérico, controles, Isengard 360 mm) **ainda não foi validada em equipamento real**. As seções abaixo dizem o que está implementado e o que ainda é rascunho ou hipótese.
 
 ## Funcionalidades
 
@@ -79,6 +81,8 @@ A lista de modos disponíveis também depende das capacidades reportadas pelo fi
 - A iluminação é editada em rascunho e só é enviada ao controlador ao clicar em **Gravar na memória do teclado**. Não há gravação automática ao abrir o programa, alterar controles ou atualizar a prévia.
 - O comando de gravação grava uma imagem estática na memória do controlador; efeitos animados são convertidos em uma imagem. Para animações, use os efeitos internos do teclado.
 
+- **Sincronização com a memória**: a memória do teclado é a verdade e a tela é rascunho. O Syntra lê (só leitura) ao achar o aparelho, ao abrir a página, ao voltar à janela, após mudança de dispositivo USB e depois de acordar o PC; rascunho da sessão nunca é sobrescrito pela leitura. "Sincronizado" só aparece depois de gravar, reler e comparar. Nada disso foi testado em teclado real.
+
 > A integração Ucal Pro é específica para o protocolo/layout implementado no código. Não representa suporte genérico a todos os teclados Redragon.
 
 ### Camadas reativas de teclado
@@ -104,7 +108,7 @@ A disponibilidade e a fluidez dependem do número de LEDs, do dispositivo e da t
 
 ### Iluminação vinculada a jogos
 
-O aplicativo identifica jogos em execução e, quando existe uma integração de estado disponível, utiliza os dados recebidos para adaptar a iluminação. O projeto não depende de injeção de DLL ou leitura de memória dos processos dos jogos.
+O aplicativo identifica jogos em execução e, quando existe uma integração de estado disponível, utiliza os dados recebidos para adaptar a iluminação. Por padrão, o projeto não depende de injeção de DLL nem de leitura de memória dos processos dos jogos.
 
 | Jogo / integração | Fonte de dados / comportamento |
 |---|---|
@@ -122,11 +126,13 @@ O aplicativo identifica jogos em execução e, quando existe uma integração de
 
 **Importante:** detectar que um jogo está aberto não significa que o Syntra tenha acesso ao estado da partida. Nos jogos sem integração de estado, a aplicação pode reconhecer o processo e aplicar o perfil vinculado, sem receber eventos detalhados do jogo.
 
+**Método avançado (opt-in, risco de banimento):** no card do jogo é possível instalar uma `RzChromaSDK64.dll` do Syntra na pasta do jogo (`native/chroma_wrapper`), que repassa os efeitos por memória compartilhada. A DLL original é guardada como `.syntra-backup` e restaurada ao desinstalar. Só 64 bits; jogos que conferem a assinatura da Razer ignoram a DLL. Fora desse método, o projeto não injeta DLL nem lê memória dos jogos.
+
 A integração Razer Chroma usa uma interface local compatível com o protocolo Chroma. A comunicação depende da disponibilidade da porta local correspondente; outro software, como o Razer Synapse, pode disputar esse recurso.
 
 ### Ventoinhas, sensores e segurança térmica
 
-O monitoramento e o controle térmico são implementados por integração com **LibreHardwareMonitor**, carregada via pythonnet.
+O monitoramento e o controle térmico são implementados por integração com **LibreHardwareMonitor**, carregada via pythonnet em um processo separado (ver *Sensores e painel Fans*).
 
 - Leitura de temperaturas e rotações (RPM) expostas pelo hardware, incluindo módulos DIMM com sensor térmico acessível via SPD.
 - Painel de sensores personalizável: arraste cartões para agrupar componentes, separe grupos, minimize cartões, ajuste a largura e escolha uma cor independente por componente. O layout fica salvo localmente.
@@ -171,36 +177,95 @@ A integração ROUND5 é uma página nativa em PySide6 para o LCD do water coole
 
 A reprodução de vídeo usa Qt Multimedia e depende dos codecs disponíveis; MP4/H.264 é a opção mais compatível. O teste automatizado cobre montagem dos quadros, perfis regionais, orientação, compressão, fila de transmissão e editor visual. A validação final de taxa de quadros e orientação continua dependente do cooler físico conectado.
 
-### Correções de mídia ROUND5 (0.8.6)
+### Reprodução e perfis do LCD ROUND5
 
-- Mantém o modo de imagem ativo entre quadros e usa keepalive sem apagar o display.
-- MP4 e GIF repetem continuamente; Pausar mantém o último quadro e Parar encerra a transmissão.
-- Corrige crescimento infinito da prévia por meio de uma dimensão de widget independente do pixmap.
+- Imagem, GIF e MP4 repetem continuamente; **Pausar** mantém o último quadro e **Parar** encerra a transmissão. O modo de imagem fica ativo entre quadros e há keepalive sem apagar o display.
+- Três perfis de envio (25/30/até 60 FPS) com limites JPEG por região/firmware, seguindo o `region.json` do R5ync. A cadência é calculada pelo tamanho de cada quadro e pela largura de banda da serial.
+- Rotação automática (`defaultRotate`/ângulo do painel) ou manual (0°, 90°, 180°, 270°), aplicada ao quadro final composto, com rotação própria só para a prévia.
+- **Editor** visual com abas *Perfis* (galeria com miniaturas) e *Editor*: textos, dados de sensores, barras, arcos, blocos de cor, gráficos e mídia, com alças para redimensionar, girar e escolher faixa min/max, trilha e preenchimento (gradiente, segmentado ou cor única).
+- Perfis ficam em `config.round5.themes`; cada jogo pode ter um perfil ligado.
 
-### Melhorias ROUND5 (0.8.7)
+### Perfil do LCD por jogo (RGB ON GAME)
 
-- Três perfis de envio (25/30/até 60 FPS) com limites JPEG específicos de região/firmware, seguindo o `region.json` do R5ync.
-- Cadência adaptativa calculada pelo tamanho de cada quadro e a largura de banda serial 2 Mbps; remove `flush()` síncrono por quadro.
-- JPEG com qualidade adaptativa e poucas recompressões para reduzir o tempo no caminho de vídeo.
-- Rotação automática com `defaultRotate`/ângulo do painel e correção padrão para o Zephyro observado; rotação manual 0°, 90°, 180° e 270° disponível.
-- Editor visual Personalizar com sensores CPU/GPU, bomba/fans, texto livre, posição arrastável, cor, fonte, salvamento local e envio de layout puro ou sobre mídia.
-- Rotação aplicada ao quadro final composto, para manter fundo e widgets na mesma orientação.
+- Com o interruptor **Funcionar com RGB ON GAME** ligado no cabeçalho do LCD, o Syntra aplica o perfil do LCD ligado ao jogo aberto e, ao fechar o jogo, devolve o perfil/quadro/mídia de antes.
+- Se você trocar, pausar ou parar a mídia durante o jogo, o Syntra deixa de mexer até o jogo fechar.
+- A mídia padrão fica guardada enquanto uma mídia de jogo está no LCD, para recuperação caso o app caia.
+- A playlist por jogo antiga continua no modelo de dados, mas não tem mais tela.
+- Reproduzir vídeo no LCD físico precisa ser validado no hardware.
 
-### Mídia por jogo no LCD ROUND5 (RGB ON GAME)
+### Sensores e painel Fans (processo separado)
 
-- Em RGB ON GAME, a opção **Mídia do jogo no LCD ROUND5** (visível com o LCD conectado) liga a troca de mídia por jogo. Nas opções de cada jogo, o bloco **Mídia no LCD ROUND5** monta a playlist com itens da Biblioteca (imagens, GIFs e vídeos), com tempo na tela por item, ordem manual ou aleatória.
-- Com um jogo vinculado aberto, o LCD passa pelos itens da playlist em loop; ao fechar o jogo, volta à mídia de antes (e, se nada estava sendo enviado, deixa de transmitir).
-- Se você escolher outra mídia, pausar ou parar durante o jogo, a playlist deixa de mexer até o jogo fechar. Itens que saíram da Biblioteca são ignorados.
-- Teste automatizado cobre a ordem e o tempo dos itens, a volta à mídia padrão, a retomada pelo usuário, arquivos ausentes e a edição da playlist; reproduzir vídeo no LCD físico precisa ser validado no hardware.
+A leitura de sensores acontece em um **processo à parte** (`SyntraStudio.exe --lhm-worker`, protocolo JSON por linha). O motivo é que, em alguns PCs, a leitura da CPU pela LibreHardwareMonitor leva de 6 a 30 s e travava a interface inteira. Se o processo auxiliar não sobe, o app volta ao modo antigo dentro do processo (`SYNTRA_LHM_INPROC=1` força esse modo).
+
+Temperaturas de CPU, GPU, placa-mãe, memória (módulos com sensor SPD acessível) e SSD/NVMe entram no mesmo inventário usado pela página Fans e pelo Isengard. Com a janela escondida e o overlay desligado, a GPU NVIDIA é lida a cada 2 s para reduzir o consumo.
+
+### Overlay de FPS e sensores
+
+- Aba **Overlay** com FPS, tempo de quadro, 1% low, gráfico e leituras de GPU/CPU/RAM, com temas prontos, fonte, cores, posição, escolha do monitor, linhas e alertas; atalho `Ctrl+Shift+O`.
+- FPS medido por **ETW** (eventos de apresentação do DXGI/D3D9) em Python, sem injetar DLL nos jogos; exige administrador.
+- Janela transparente que deixa o clique passar e se reafirma no topo.
+- Com o **RTSS** aberto, o texto vai para a memória compartilhada documentada dele e aparece até em tela cheia exclusiva.
+- O MSI Afterburner e o RTSS não são usados como dependência: o Syntra funciona sem eles.
+
+### Otimização do PC
+
+Aba **Otimização** (lógica sem Qt em `optimizer.py`):
+
+- **Limpeza de arquivos** por categoria: temporários, relatórios de erro, miniaturas, cache do Windows Update, cache de shaders, navegadores e lixeira. Primeiro só mede; só apaga o que o usuário confirma e ignora arquivos em uso ou com menos de 10 minutos.
+- **Liberar RAM**: esvazia o working set dos outros processos e a lista de espera (precisa de administrador). Pula o jogo aberto, o desktop do Windows e o próprio Syntra.
+- **Atalhos de acessibilidade**: desliga só o *atalho* das teclas de aderência/filtro/alternância (não o recurso), e restaura quando o jogo fecha ou o app sai.
+- **Modo jogo**: ao detectar um jogo novo, roda uma otimização leve (apenas temporários e relatórios de erro; o cache de shaders fica de fora porque causa engasgo) e mostra um aviso no canto da tela. Jogos que já estavam abertos quando o Syntra iniciou não são otimizados.
+
+### Controles de videogame
+
+- **DualSense / DualSense Edge / DualShock 4 / Xbox / genéricos (HID)**: leitura por HID e XInput, página com desenho ao vivo do controle.
+- **Luz do controle**: barra de luz do DualSense entra em "Todos os dispositivos", com sincronização, cor própria, luzes de jogador e luz do botão de mudo.
+- **Funções do DualSense**: gatilhos adaptativos, giroscópio/acelerômetro, segundo dedo do touchpad, volumes de alto-falante/fone/microfone e microfone mudo. Hápticos/alto-falante pelo áudio USB de 4 canais (só USB). No Edge, botões Fn e pás viram tecla ou botão de controle.
+- **Correção de drift**: centro calibrado, zona morta radial com reescala, alcance e zona dos gatilhos, com calibração automática (analógico solto por 2,5 s).
+- **Controle virtual Xbox 360** (ViGEmBus) com a vibração do jogo devolvida ao controle real, e **HidHide** para esconder o físico. Regra do projeto: o controle virtual só existe com a correção de drift ligada. ViGEmBus e HidHide instalam por Ajustes > Drivers e programas (winget).
+- **Perfis por jogo** de ajustes do controle, escolhidos pelos jogos abertos.
+- Testado no Xbox Series X|S por Bluetooth; o restante (DualSense USB/BT, GameSir etc.) está implementado a partir do protocolo e dos testes simulados, e falta validar no hardware.
+
+### Calibração de cor
+
+Cada aparelho tem ganho R/G/B próprio (0–1) para compensar LEDs que "puxam" para uma cor. É aplicado só no envio ao hardware (a prévia na tela não muda), não entra nos perfis e não afeta "Todos".
+
+### Periféricos que o Syntra reconhece
+
+A aba **Dispositivos** mostra, além dos aparelhos controláveis, periféricos detectados pelo Windows (`inventory.py`, só leitura via PowerShell):
+
+| Periférico | Situação |
+|---|---|
+| **Teclado Genérico** (qualquer teclado USB que o Syntra não controla) | Página com Tecla de Aderência, Num/Scroll/Caps Lock, **macros** e **auto clique** (ver abaixo). Tudo é software no Windows; nada é enviado ao teclado. |
+| **Mouse Redragon Vampire Elite M686** | Página com abas Luz/DPI/Botões/Macros/Avançado. **Hoje só o DPI é gravado no mouse**, pelo botão "Gravar no mouse" (lê, confirma, grava bloco a bloco numa lista branca, relê e compara). Luz, polling, botões e macros ficam em rascunho até o mapa de memória ser confirmado. Escrita ainda não testada no mouse real. Ver [docs/hardware/redragon-m686-mouse.md](docs/hardware/redragon-m686-mouse.md). |
+| **Outros mouses** (ex.: Logitech M90) | Apenas os ajustes do Windows (velocidade do ponteiro, aceleração, rolagem, duplo clique). |
+| **Fone JBL Quantum 610** | Reconhecido pelo nome; o protocolo de luz ainda não foi encontrado. Ver [docs/hardware/jbl-quantum-610.md](docs/hardware/jbl-quantum-610.md). |
+| **Hardware do PC** | Card em Ajustes > Dispositivos com SSD/HD, cada pente de RAM, etc. |
+
+Mouse e fone **não** são `Device`: ficam fora de "Todos", do motor de efeitos e dos perfis.
+
+#### Teclado genérico: macros e auto clique
+
+- **Macros**: digitar um texto, enviar uma combinação ("Ctrl+C Ctrl+V") ou abrir programa, arquivo ou site, acionados por um atalho global (`RegisterHotKey`; o Syntra avisa se outro programa já usa a combinação). Combinação sozinha só vale para F1–F24, Insert, Delete, Home, End, PgUp, PgDn, Pause, PrtSc e teclado numérico; letras exigem Ctrl/Shift/Alt/Win.
+- **Auto clique**: escolhe a combinação, o botão (esquerdo/direito/meio) e o intervalo (10–60000 ms); a mesma combinação liga e desliga. Também aparece na página de todo teclado com luz.
+- **Windows**: Tecla de Aderência (só o ligar/desligar do recurso, sem alterar o atalho do Shift 5×) e Num/Scroll/Caps Lock.
+- Nada disso foi testado no Windows além de objetos simulados e do CI.
+
+### Suspensão e estado de energia
+
+Ao suspender o PC, o Syntra pausa o motor e manda preto (menos Ucal e aparelhos liberados); ao acordar, retoma. Isso evita RAM acesa com o PC suspenso. Fora de foco a prévia cai para 8 quadros/s e, minimizado, o app libera memória.
 
 ### Perfis e experiência de uso
 
 - Criação, aplicação, duplicação, renomeação e exclusão de perfis.
 - Configurações salvas localmente em JSON.
-- Tema claro, escuro e opção de acompanhar o tema do Windows.
-- Inicialização com o Windows.
-- Interface desktop nativa em PySide6.
-- Verificação de atualizações por GitHub Releases nas versões instaladas.
+- Três temas: **SYNTRA** (padrão, azul-noite), **Dark** e **Light**; o botão da barra de título mostra o tema atual.
+- Interface desktop nativa em Qt (PySide6), sem QtWebEngine; visual em vidro desenhado só com QPainter por desempenho.
+- Barra lateral: RGB ON GAME, Início, Dispositivos, Fans, Perfis, Overlay, Otimização, Ajustes e controles conectados; o Início resume aparelhos, jogos, sistema e fans.
+- Fotos dos aparelhos: biblioteca própria em `syntra_studio/assets/devices` (ligada por `vinculos.json`, também lida do GitHub a cada busca), fotos oficiais da Razer pelo VID:PID, ou uma imagem escolhida pelo usuário.
+- Inicialização com o Windows como tarefa agendada elevada (o app sempre abre como administrador).
+- Instância única e log em `%APPDATA%\syntra-studio\syntra-studio.log`.
+- Verificação e instalação de atualizações por GitHub Releases nas versões instaladas (aba Atualizações e sino da barra de título).
 
 ### Interface de linha de comando
 
@@ -324,7 +389,9 @@ O build nativo prepara a DLL do OpenRGB, bibliotecas auxiliares, módulos PawnIO
 python -m pytest -q
 ```
 
-A suíte cobre módulos como Canvas, efeitos, gerenciamento de dispositivos, ventoinhas, jogos, interface, OpenRGB, iCUE, Ucal Pro e atualização. O teste do núcleo nativo também usa dispositivos de depuração, sem depender de periféricos físicos no runner.
+A suíte (700+ testes) cobre Canvas, efeitos, gerenciamento de dispositivos, ventoinhas, jogos, interface, OpenRGB, iCUE, Ucal Pro, ROUND5, controles, mouse/teclado, inventário, otimizador e atualização. O teste do núcleo nativo usa só dispositivos de depuração, sem depender de periféricos físicos. Os testes não enviam entrada real ao sistema: no CI, o teclado/atalhos usam objetos falsos.
+
+Para rodar fora do Windows (apenas para desenvolvimento), a interface funciona com `QT_QPA_PLATFORM=offscreen`, mas partes que usam `ctypes.windll` precisam de um shim e dois testes específicos do Windows falham; o CI do Windows é a verificação de referência.
 
 ## Arquitetura
 
@@ -338,35 +405,45 @@ flowchart TD
     FX --> ORGB["Ponte C/C++"]
     ORGB --> LIB["OpenRGB 1.1 embarcado"]
     LIB --> DEV["Dispositivos RGB compatíveis"]
-    FX --> HID["Integração USB HID Ucal Pro"]
+    FX --> HID["USB HID: Ucal Pro e DualSense"]
     FX --> ICUE["Corsair iCUE SDK v4"]
-    FAN --> LHM["LibreHardwareMonitor"]
+    FAN --> WRK["Processo --lhm-worker"]
+    WRK --> LHM["LibreHardwareMonitor"]
+    FAN --> ISG["Display Isengard (serial CH340)"]
+    FAN --> LCD["LCD ROUND5 (serial)"]
+    UI --> KB["Teclado/mouse: macros, auto clique, ajustes do Windows"]
+    UI --> PAD["Controles: drift, ViGEmBus, HidHide"]
+    UI --> OPT["Otimização e overlay (ETW / RTSS)"]
 ```
 
 ## Estrutura do repositório
 
 ```text
 SyntraStudio/
-├── .github/workflows/       # Automação de build e publicação
+├── .github/workflows/       # Build, testes, tag e Release
+├── docs/                    # Análises de hardware (docs/hardware) e protocolo do Isengard
 ├── native/
 │   ├── bridge/              # Ponte C/C++ para o núcleo OpenRGB
+│   ├── chroma_wrapper/      # RzChromaSDK64.dll do Syntra (método avançado)
 │   ├── CMakeLists.txt       # Build da biblioteca nativa
 │   ├── fetch_openrgb.py     # Preparação do código OpenRGB
 │   └── fetch_lhm.py         # Obtenção da biblioteca de sensores
-├── packaging/
-│   └── windows/             # PyInstaller, launcher e Inno Setup
-├── scripts/
-│   └── build-windows.ps1    # Build Windows completo
+├── packaging/windows/       # PyInstaller, launcher, Inno Setup
+├── scripts/build-windows.ps1
 ├── syntra_studio/
-│   ├── devices/             # OpenRGB, iCUE e Ucal Pro
-│   ├── gui/                 # Interface PySide6
-│   ├── assets/              # Logo e ícones
-│   ├── canvas.py            # Composição e layout do Canvas
-│   ├── effects.py           # Motor de efeitos
-│   ├── fans.py              # Monitoramento e controle térmico
-│   ├── games.py             # Integrações com jogos
-│   ├── manager.py           # Gerenciamento de dispositivos
-│   ├── updater.py           # Atualização por GitHub Releases
+│   ├── devices/             # OpenRGB, iCUE, Ucal Pro, DualSense (luz)
+│   ├── gui/                 # Interface PySide6 (janela, páginas, editor, LCD)
+│   │   └── lcd/             # Editor e quadros do LCD ROUND5
+│   ├── assets/devices/      # Fotos dos aparelhos + vinculos.json
+│   ├── manager.py effects.py canvas.py color.py   # Motor RGB
+│   ├── fans.py fans_worker.py isengard.py         # Sensores e displays
+│   ├── round5*.py           # LCD do water cooler
+│   ├── games.py game_fx.py chroma_wrapper.py      # Jogos
+│   ├── gamepad*.py vpad.py pad_audio.py           # Controles
+│   ├── inventory.py mouse_*.py winmouse.py        # Periféricos
+│   ├── keyboard_*.py hotkeys.py                   # Teclado genérico
+│   ├── overlay.py fps.py rtss.py optimizer.py     # Overlay e otimização
+│   ├── updater.py autostart.py                    # Atualização e inicialização
 │   └── cli.py               # Interface de linha de comando
 ├── tests/                   # Testes automatizados
 ├── CLAUDE.md                # Contexto interno de desenvolvimento
@@ -390,6 +467,8 @@ SyntraStudio/
 | pythonnet | Interoperação com a biblioteca .NET |
 | PyInstaller | Empacotamento do aplicativo |
 | Inno Setup 6 | Instalador Windows |
+| Win32 via ctypes | SendInput, RegisterHotKey, HID, WASAPI, XInput, ETW |
+| ViGEmBus / HidHide | Controle virtual e ocultação do controle físico (opcionais, via winget) |
 | pytest | Testes automatizados |
 
 ## Solução de problemas
@@ -426,6 +505,13 @@ SyntraStudio/
 - Para League of Legends, os dados da Live Client Data API são disponibilizados durante uma partida.
 - Para integrações Chroma, confira a disponibilidade da interface/porta local e possíveis conflitos com outros softwares.
 
+**O mouse ou o teclado aparece como "Genérico" ou sem luz**
+- Mouse e teclado que o Syntra não controla só recebem funções de software (ajustes do Windows, macros, auto clique); nada é enviado ao aparelho.
+- O mouse M686 grava apenas o DPI; luz, botões e macros continuam em rascunho.
+
+**Uma macro ou o auto clique não dispara**
+- A combinação pode estar em uso por outro programa (o Syntra avisa). Letras sozinhas não são aceitas: use Ctrl/Shift/Alt/Win ou uma tecla F, Insert, Delete, etc.
+
 ### Logs e configurações
 
 No Windows, os dados persistentes são armazenados em:
@@ -442,9 +528,7 @@ O log principal da instalação fica em:
 
 ## CI e publicação
 
-O repositório contém um workflow em `.github/workflows/build.yml` para build Windows, testes, empacotamento e publicação de Releases. O fluxo de build local documentado e validado pelo projeto está em `scripts/build-windows.ps1`.
-
-**Nota de manutenção:** a revisão encontrou referências antigas no workflow de CI, incluindo caminhos `prisma_rgb/`, artefatos `PrismaRGB` e especificações antigas do PyInstaller. O código atual usa `syntra_studio/` e `packaging/windows/syntra-studio.spec`. Portanto, o status do badge de Actions deve ser conferido; o README não declara o CI como aprovado até que essas referências sejam alinhadas e o workflow execute com sucesso.
+`.github/workflows/build.yml` roda os testes no Windows, compila o núcleo nativo, empacota com PyInstaller e gera o instalador. **Publicar uma versão** é mudar `__version__` em `syntra_studio/__init__.py` e enviar para a `main`: o workflow cria a tag `vX.Y.Z` e a Release com `SyntraStudio-Setup-X.Y.Z.exe`, e os apps instalados se atualizam a partir dela. O fluxo de build local está em `scripts/build-windows.ps1`.
 
 ## Licença e componentes de terceiros
 

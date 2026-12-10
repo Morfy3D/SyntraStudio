@@ -8,7 +8,6 @@ from syntra_studio.round5 import (
     Round5SerialTransport,
     SerialCandidate,
     SUPPORTED_MODEL,
-    USB_PIDS,
     USB_VID,
     build_packet,
     candidate_matches,

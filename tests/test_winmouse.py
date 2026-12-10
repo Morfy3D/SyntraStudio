@@ -1,5 +1,4 @@
 """Ajustes de mouse do Windows (velocidade, precisão, rolagem, duplo clique) com uma user32 simulada."""
-import ctypes
 
 from syntra_studio import winmouse as wm
 

@@ -101,7 +101,7 @@ def native_preview(effect_id: int, zone: Zone, t: float, palette: list[RGB] | No
     active = pal[min(slot, 6)]
     lay = _layout(zone)
     a = t * max(0.3, float(speed))  # relógio da animação
-    xs, ys, valid = lay.x, lay.y, lay.valid
+    xs, ys, _valid = lay.x, lay.y, lay.valid
 
     def tint(phase: float) -> RGB:
         """Cor "da vez": a escolhida, ou a paleta inteira em movimento no multicolor."""

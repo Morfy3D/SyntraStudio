@@ -8,3 +8,4 @@ dist/
 native/third_party/
 native/build/
 native/out/
+*.whl
