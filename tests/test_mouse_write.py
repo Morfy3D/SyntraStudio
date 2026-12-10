@@ -21,12 +21,18 @@ class WriteMouse:
     def __init__(self, mem_: bytes | None = None, mode: str = "ok") -> None:
         self.mem = bytearray(mem_ or real_memory())
         self.mode, self.queue, self.writes, self.closed = mode, [], [], False
+        self.battery: int | None = 8
 
     def send(self, report: bytes) -> bool:
         assert len(report) == 17 and report[16] == mp.checksum(report[:16])
         cmd, hi, lo, n = report[1], report[3], report[4], report[5]
         addr = hi << 8 | lo
-        if cmd == mp.CMD_READ:
+        if cmd == mp.CMD_BATTERY:
+            assert report[2:16] == bytes(14)                        # sem argumentos
+            self.queue.append(bytes([9, 0x0A]) + bytes(15))         # evento solto no meio
+            if self.battery is not None:
+                self.queue.append(bytes([9, 4, 0, 0, 0, 0, self.battery]) + bytes(10))
+        elif cmd == mp.CMD_READ:
             self.queue.append(bytes([9, 8, 0, hi, lo, n]) + bytes(self.mem[addr:addr + n]) + bytes(11 - n))
         else:
             assert cmd == mp.CMD_WRITE
@@ -140,3 +146,22 @@ def test_same_blocks_compares_only_what_syntra_can_write():
     assert mem.same_blocks(a, bytes(b))
     b[0x10] ^= 0x01
     assert not mem.same_blocks(a, bytes(b))
+
+
+def test_battery_query_is_command_4_and_shows_level_times_ten():
+    assert mp.build_battery()[:3] == bytes([8, 4, 0]) and mp.build_battery()[16] == mp.checksum(mp.build_battery()[:16])
+    m = WriteMouse()
+    assert mh.query_battery(m, 50) == 80 and not m.writes
+    m.battery = 0
+    assert mh.query_battery(m, 50) == 10           # o software desenha o nível 0 como 1 (10 %)
+    m.battery = None
+    assert mh.query_battery(m, 20) is None          # sem resposta
+    m.battery = 11
+    assert mh.query_battery(m, 50) is None          # nível fora de 0..10 não vale
+
+
+def test_battery_reply_needs_command_4_status_0():
+    ok = mp.parse_reply(bytes([9, 4, 0, 0, 0, 0, 7]) + bytes(10))
+    assert mp.parse_battery(ok) == 70
+    assert mp.parse_battery(mp.parse_reply(bytes([9, 4, 1, 0, 0, 0, 7]) + bytes(10))) is None
+    assert mp.parse_battery(mp.parse_reply(bytes([9, 8, 0, 0, 0, 0, 7]) + bytes(10))) is None

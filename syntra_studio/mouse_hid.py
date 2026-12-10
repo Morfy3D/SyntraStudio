@@ -87,6 +87,7 @@ class Transport(Protocol):
 
 @dataclass
 class Dump:
+    battery: int | None = None                                       # % lido pelo comando 4 (None = sem resposta válida)
     blocks: dict[int, bytes | None] = field(default_factory=dict)   # endereço -> dados (None = sem resposta ou status != 0)
     raw: dict[int, bytes] = field(default_factory=dict)             # endereço -> os 16 bytes de dados da resposta, como vieram
     events: list[bytes] = field(default_factory=list)
@@ -172,6 +173,40 @@ class WinTransport:
         self._hidwin.close(self._fh)
 
 
+def query_battery(t: Transport, timeout_ms: int = 500) -> int | None:
+    """Pergunta a bateria ao mouse (comando 4, só leitura). ``None`` se não houver resposta válida."""
+    for _ in range(DRAIN_LIMIT):
+        if t.recv(1) is None:
+            break
+    if not t.send(mp.build_battery()):
+        return None
+    deadline = time.monotonic() + timeout_ms / 1000
+    while time.monotonic() < deadline:
+        raw = t.recv(max(1, int((deadline - time.monotonic()) * 1000)))
+        rep = mp.parse_reply(raw) if raw else None
+        if rep is None or rep.is_event or rep.cmd != mp.CMD_BATTERY:
+            continue
+        return mp.parse_battery(rep)
+    return None
+
+
+def read_battery(open_transport: Callable[[Collection, Collection], Transport] = WinTransport,
+                 collections: Callable[[], list[Collection]] = list_collections) -> tuple[int | None, str]:
+    """Abre o mouse só para perguntar a bateria. Devolve (percentual, mensagem)."""
+    send, recv = pick(collections())
+    if send is None or recv is None:
+        return None, "Não achei as interfaces do mouse; nada foi enviado."
+    try:
+        t = open_transport(send, recv)
+    except OSError as e:
+        return None, str(e)
+    try:
+        level = query_battery(t)
+    finally:
+        t.close()
+    return level, "ok" if level is not None else "O mouse não respondeu à consulta de bateria (desligado ou fora de alcance?)."
+
+
 def read_memory(open_transport: Callable[[Collection, Collection], Transport] = WinTransport,
                 collections: Callable[[], list[Collection]] = list_collections, progress=None) -> tuple[Dump | None, str]:
     """Achou as interfaces, abriu, leu. Devolve (dump, mensagem); ``dump`` é ``None`` se nem abriu."""
@@ -189,7 +224,9 @@ def read_memory(open_transport: Callable[[Collection, Collection], Transport] = 
     except OSError as e:
         return None, str(e)
     try:
-        return dump(t, progress=progress), "ok"
+        d = dump(t, progress=progress)
+        d.battery = query_battery(t)
+        return d, "ok"
     finally:
         t.close()
 

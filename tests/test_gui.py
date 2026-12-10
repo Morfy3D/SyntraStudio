@@ -1496,8 +1496,12 @@ def test_mouse_dpi_read_adopts_the_mouse_then_writes_checks_and_restores(qapp, w
     monkeypatch.setattr(mouse_hid, "list_collections", lambda vids=mouse_hid.MOUSE_VIDS: cols)
     monkeypatch.setattr(mouse_hid, "WinTransport", lambda s, r: fake)
     real_dump, real_write = mouse_hid.dump, mouse_hid.write_and_verify
-    monkeypatch.setattr(mouse_hid, "read_memory",
-                        lambda **_k: (real_dump(fake, timeout_ms=20), "ok"))
+    def fake_read(**_k):
+        d = real_dump(fake, timeout_ms=20)
+        d.battery = mouse_hid.query_battery(fake, 20)
+        return d, "ok"
+    monkeypatch.setattr(mouse_hid, "read_memory", fake_read)
+    monkeypatch.setattr(mouse_hid, "read_battery", lambda **_k: (mouse_hid.query_battery(fake, 20), "ok"))
     monkeypatch.setattr(mouse_hid, "write_and_verify",
                         lambda plan, **k: real_write(plan, open_transport=lambda s, r: fake, collections=lambda: cols, timeout_ms=20))
     monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.Yes)
@@ -1510,8 +1514,14 @@ def test_mouse_dpi_read_adopts_the_mouse_then_writes_checks_and_restores(qapp, w
             time.sleep(0.01)
 
     assert not panel.write_btn.isEnabled()                        # sem leitura não grava
+    assert "sem leitura" in panel.battery.text()
+    panel.battery_btn.click()
+    wait()
+    assert panel.battery.text() == "Bateria: 80%" and not fake.writes
+    fake.battery = 5
     panel.diag_read.click()
     wait()
+    assert panel.battery.text() == "Bateria: 50%"
     assert [r["sl"].value() for r in panel.dpi_rows] == [1000, 2000, 4000, 8000, 16000]   # o mouse manda, não o padrão do Syntra
     assert panel.state_pill.property("tone") == "ok" and not panel.write_btn.isEnabled()
     assert list(tmp_path.glob("mouse-backup-*.txt")) and not fake.writes

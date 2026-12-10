@@ -119,13 +119,15 @@ Origem: instalador de software enviado pelo usuário ("M720-RGB Gaming Mouse", I
 
 ## Bateria (software oficial v3.1)
 
-- **Confirmado (estático):** `OemDrv.exe` v3.1 não tem nenhuma string "battery"/"bateria" e o tratador dos eventos do mouse (`0x42F300`,
-  mensagem interna `0x7EB`, log "OnDeviceBehavior") só trata seis códigos, todos de configuração: 1 = troca de perfil (byte 7 & 0x0F),
-  2 = valor (byte 8 & 0x0F, log "DPI-%d"), 3 = reset, 4/5/6 = bits 5/6/7 do byte 8 (releitura de DPI, logo e luz principal:
-  "DpiRGB ReadEEPROM(0x4C)", "LogoRGB ReadEEPROM(0x58)", "MainRGB ReadEEPROM(0xA0)"). Nenhum é nível de bateria.
-- **Hipótese:** a bateria do M686 tri-mode vem de outro comando/relatório que esta versão do software não usa (a tela com "Battery 90%"
-  pode ser de outra versão). Sem captura do tráfego não dá para saber; o Syntra mostra "Bateria: sem leitura" no topo da página do mouse
-  (`MousePanel.set_battery` já aceita o valor 0–100 quando existir leitura) e não envia nada para tentar descobrir.
+**Confirmado (estático, 10/12/2026):** a rotina `0x440530` do `OemDrv.exe` envia o comando **4** sem argumentos (`[08] 04 00…`, checksum
+0x55−soma como os outros), espera a resposta de comando 4 com status 0 (byte 1) e devolve o **byte 5** da resposta: nível de 0 a 10
+(maior que 10 é rejeitado). A tela (`0x40F420`) mostra `nível × 10` com "%" (o nível 0 é desenhado como 1) e a legenda é `tc_msg4`
+("Battery") do `Text/en/text.xml`. O Syntra usa isso em `mouse_proto.build_battery/parse_battery` e `mouse_hid.query_battery`
+(botão "Ler bateria" e a leitura da memória), só leitura. **Ainda não observado no mouse real.**
+
+> Correção: antes eu afirmei que o v3.1 não tinha "Battery" nem leitura de bateria. Estava errado: o `text.xml` é UTF-16 e minha busca
+> era em ASCII. Os eventos 0x0A do mouse (perfil, DPI, reset) realmente não trazem a bateria; ela vem da consulta com o comando 4.
+> As interfaces 0xFF03/0xFF04 não são usadas pelo software v3.1.
 
 ## Leitura real da memória (10/12/2026, mouse do usuário, só leitura)
 
@@ -162,10 +164,7 @@ luz "Streaming" no brilho máximo) comparadas com a leitura real e com o `OemDrv
 - Endereço 0x02 recebe uma contagem de estágios de DPI (0x40B2D4–0x40B32F) e o endereço 0x00 um valor de 1 byte (1, 2 ou 8); o que eles
   significam exatamente (estágios ativos? taxa de polling?) ainda é hipótese.
 
-**Bateria:** a tela do software instalado do usuário mostra "Battery 80%", então o software lê o nível de algum lugar. A análise
-anterior (sem a palavra "battery" no exe, eventos só de DPI/perfil) não achou de onde; o rótulo pode ser imagem do skin. Ainda não
-exploradas: as coleções 0xFF03 (Input de 8 bytes) e 0xFF04 (Feature de 8 bytes) que o mouse lista. O Syntra não envia nada para
-descobrir isso: mostra "sem leitura".
+**Bateria:** ver a seção "Bateria" acima (comando 4, byte 5 da resposta, nível × 10).
 
 ## Gravação do DPI no Syntra (implementada, não testada no mouse)
 
@@ -180,8 +179,3 @@ Corroboração de que gravar entradas soltas não é um padrão novo: o software
 0x2C+4i (0x440B88) e 2 bytes em 0x02 (0x40B32F). Ele espera o ACK por até ~1 s (0x43F800) e reenvia até 3 vezes (0x440620); o Syntra faz o mesmo
 (reenvia o mesmo bloco se não houver resposta; status diferente de 0 é recusa e para na hora). Antes de gravar o Syntra lê de novo e só segue
 se o mouse continua igual ao que a pessoa viu e confirmou; o botão só vale para o perfil selecionado na hora da leitura.
-
-**Bateria, busca nas coleções 0xFF03/0xFF04 (10/12/2026):** nem o `OemDrv.exe` nem o `Lowerdev.dll` do instalador v3.1 usam as páginas
-0xFF03/0xFF04 (só 0xFF02 para enviar e 0xFF01 para ler, nas duas rotinas de abertura 0x43FC10/0x43FD80). Logo o software v3.1 não lê a
-bateria por outra interface; o "Battery 80%" das telas do usuário deve vir de **outra versão** do software (a que ele tem instalada).
-**Hipótese**, não confirmada: precisa do instalador/versão que mostra a bateria, ou de uma captura do tráfego.

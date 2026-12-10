@@ -17,6 +17,7 @@ OUT_REPORT_ID = 0x08
 IN_REPORT_ID = 0x09
 REPORT_LEN = 17
 CMD_READ = 0x08          # "ReadEEPROM" do software oficial
+CMD_BATTERY = 0x04       # consulta de bateria do software oficial (rotina 0x440530): comando 4 sem argumentos
 CMD_WRITE = 0x07         # "WriteEEPROM": [07, 00, endHi, endLo, tam, dados<=10] (rotina 0x440620 do OemDrv.exe)
 EVENT = 0x0A
 READ_CHUNK = 10          # o software lê/escreve em blocos de 10 bytes
@@ -100,3 +101,19 @@ def hexdump(base: int, data: bytes) -> str:
 def write_acked(reply: Reply) -> bool:
     """Confirmação de uma gravação: resposta do comando 7 com status 0 (como o software oficial confere)."""
     return reply.cmd == CMD_WRITE and reply.ok
+
+
+def build_battery() -> bytes:
+    """Consulta de bateria: ``[08] 04`` e zeros. O software oficial a repete a cada redesenho da tela principal."""
+    return build_command(CMD_BATTERY)
+
+
+def parse_battery(reply: Reply) -> int | None:
+    """Percentual (10 a 100) de uma resposta de bateria; ``None`` se não é resposta de bateria válida.
+
+    Como o software oficial (0x440530 e 0x40F420): comando 4, status (byte 1) 0 e nível no byte 5, de 0 a 10; o texto da tela é
+    nível x 10 e o nível 0 é desenhado como 1 (10 %)."""
+    p = reply.payload
+    if reply.cmd != CMD_BATTERY or not reply.ok or len(p) < 6 or p[5] > 10:
+        return None
+    return max(1, p[5]) * 10

@@ -173,13 +173,15 @@ class MousePanel(QWidget):
                                   tip="Devolve o DPI ao que o mouse tinha na primeira leitura desta sessão.")
         self.restore_btn.setEnabled(False)
         self.restore_btn.clicked.connect(self._restore_mouse)
+        self.battery_btn = button("Ler bateria", "quiet", tip="Pergunta só o nível da bateria (comando de leitura, como o software do fabricante).")
+        self.battery_btn.clicked.connect(self._battery_read)
         self.diag_read = button("Ler do mouse", tip="Envia ao mouse só comandos de LEITURA (como o software do fabricante faz ao abrir).")
         self.diag_list = button("Listar interfaces HID", "quiet", tip="Só lê o que o Windows enumera; não envia nada.")
         self.diag_copy = button("Copiar resultado", "quiet")
         self.diag_read.clicked.connect(self._diag_read)
         self.diag_list.clicked.connect(self._diag_list)
         self.diag_copy.clicked.connect(lambda: QGuiApplication.clipboard().setText(self.diag_out.toPlainText()))
-        for b in (self.write_btn, self.restore_btn, self.diag_read, self.diag_list, self.diag_copy):
+        for b in (self.write_btn, self.restore_btn, self.battery_btn, self.diag_read, self.diag_list, self.diag_copy):
             row.addWidget(b)
         row.addStretch(1)
         bl.addLayout(row)
@@ -604,6 +606,7 @@ class MousePanel(QWidget):
         self._result = None
         self.diag_list.setEnabled(False)
         self.diag_read.setEnabled(False)
+        self.battery_btn.setEnabled(False)
         self._refresh_sync()
         self.diag_out.setVisible(True)
         self.diag_out.setPlainText(text)
@@ -627,7 +630,11 @@ class MousePanel(QWidget):
         self.diag_out.setPlainText(text)
         kind, res = self._result or (None, None)
         self._result = None
-        if kind == "read":
+        self.battery_btn.setEnabled(True)
+        if kind == "battery":
+            self.set_battery(res)
+        elif kind == "read":
+            self.set_battery(res.battery)
             self.diag_out.appendPlainText("\n" + self._after_read(res))
         elif kind in ("write", "restore"):
             self._after_write(res)
@@ -777,6 +784,14 @@ class MousePanel(QWidget):
 
         self._diag_start("Listando…", work)
 
+    def _battery_read(self) -> None:
+        def work() -> str:
+            level, msg = mouse_hid.read_battery()
+            self._result = ("battery", level)
+            return f"Bateria: {level}%" if level is not None else msg
+
+        self._diag_start("Perguntando a bateria…", work)
+
     def _diag_read(self) -> None:
         ask = QMessageBox.question(
             self, "Ler memória do mouse",
@@ -792,6 +807,7 @@ class MousePanel(QWidget):
                 return msg
             self._result = ("read", dump)
             return ("Memória do mouse (somente leitura):\n" + dump.text()
+                    + ("\nBateria: %d%%" % dump.battery if dump.battery is not None else "\nBateria: sem resposta")
                     + "\n\nConferência dos blocos:\n" + mouse_mem.report(dump.blocks))
 
         self._diag_start("Lendo…", work)

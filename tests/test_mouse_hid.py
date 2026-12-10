@@ -13,8 +13,10 @@ class FakeMouse:
 
     def send(self, report: bytes) -> bool:
         self.sent.append(report)
-        assert len(report) == 17 and report[0] == 8 and report[1] == 8       # só comando de leitura
+        assert len(report) == 17 and report[0] == 8 and report[1] in (8, 4)  # só comandos de leitura (memória e bateria)
         assert report[16] == mp.checksum(report[:16])
+        if report[1] == 4:
+            return True                                                      # este mouse não responde à bateria
         hi, lo, n = report[3], report[4], report[5]
         addr = hi << 8 | lo
         if addr >= self.silent_from:
