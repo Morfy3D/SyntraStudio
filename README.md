@@ -239,6 +239,7 @@ A aba **Dispositivos** mostra, além dos aparelhos controláveis, periféricos d
 | Periférico | Situação |
 |---|---|
 | **Teclado Genérico** (qualquer teclado USB que o Syntra não controla) | Página com Tecla de Aderência, Num/Scroll/Caps Lock, **macros** e **auto clique** (ver abaixo). Tudo é software no Windows; nada é enviado ao teclado. |
+| **Redragon K619 RGB** (`258A:0049`) | Reconhecido por ID e nome, com foto própria e as funções de software do teclado genérico. A luz ainda não é controlada (protocolo não mapeado). Ver [docs/hardware/redragon-k619.md](docs/hardware/redragon-k619.md). |
 | **Mouse Redragon Vampire Elite M686** | Página com abas Luz/DPI/Botões/Macros/Avançado. **Hoje só o DPI é gravado no mouse**, pelo botão "Gravar no mouse" (lê, confirma, grava bloco a bloco numa lista branca, relê e compara). Luz, polling, botões e macros ficam em rascunho até o mapa de memória ser confirmado. Escrita ainda não testada no mouse real. Ver [docs/hardware/redragon-m686-mouse.md](docs/hardware/redragon-m686-mouse.md). |
 | **Outros mouses** (ex.: Logitech M90) | Apenas os ajustes do Windows (velocidade do ponteiro, aceleração, rolagem, duplo clique). |
 | **Fone JBL Quantum 610** | Reconhecido pelo nome; o protocolo de luz ainda não foi encontrado. Ver [docs/hardware/jbl-quantum-610.md](docs/hardware/jbl-quantum-610.md). |

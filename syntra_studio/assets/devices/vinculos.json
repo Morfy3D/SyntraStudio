@@ -42,6 +42,10 @@
   "round5-zephyro.png": [
     "contem:Zephyro"
   ],
+  "redragon-k619.png": [
+    "usb:258A:0049",
+    "contem:K619"
+  ],
   "redragon-ucal-pro.png": [
     "usb:258A:010C",
     "contem:Ucal Pro"

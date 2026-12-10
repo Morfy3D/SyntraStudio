@@ -5,7 +5,7 @@ from PySide6.QtCore import QRectF, Qt
 from PySide6.QtGui import QPainter
 from PySide6.QtWidgets import QHBoxLayout, QSlider, QWidget
 
-from .. import winmouse
+from .. import inventory, winmouse
 from .device_photos import photo_menu
 from .mouse_panel import MousePanel
 from .pages import page_base, section
@@ -69,6 +69,12 @@ class PeriphPage(QWidget):
             lay.addWidget(self.keys_box)
             lay.addWidget(MacrosBox(win))
             lay.addWidget(AutoClickBox(win))
+            if periph.name != inventory.GENERIC_KEYBOARD:
+                note, nl = section("Luz do teclado", "O software oficial deste modelo controla a luz; o Syntra Studio ainda não.")
+                nl.addWidget(label("O Syntra reconhece o modelo, mas o protocolo de luz dele ainda não foi mapeado: nada é enviado ao "
+                                   "teclado. Tecla de Aderência, travas, macros e auto clique acima funcionam por software, no Windows.",
+                                   "small", wrap=True))
+                lay.addWidget(note)
         elif periph.controllable:
             self.panel = MousePanel(win, self.dev_id)
             lay.addWidget(self.panel)

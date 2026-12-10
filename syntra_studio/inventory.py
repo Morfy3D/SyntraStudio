@@ -4,7 +4,8 @@ Nada aqui escreve em aparelho nem abre o USB: é a lista do próprio Windows (``
 ``Win32_PhysicalMemory`` e ``Get-PnpDevice``). A parte que interpreta os dados (``parse``) é pura e testada com
 dados simulados; só ``query`` chama o PowerShell (no Windows).
 
-Evidência dos IDs conhecidos (``KNOWN_USB``): o instalador do software oficial do M686 ("Redragon M686 RGB", v3.1) traz
+Evidência dos IDs conhecidos (``KNOWN_USB``): o instalador do "Redragon K619-RGB" (v1.6.6, lido sem executar) traz um
+``Cfg.ini`` com ``VID=0x258A`` e ``PID=0x0049``. O instalador do software oficial do M686 ("Redragon M686 RGB", v3.1) traz
 um ``Cfg.ini`` com ``VID=0x25A7``, ``PID=0xFA35`` e ``PID2=0xFA34`` (lido sem executar nada). O ``25A7:FA34`` também está
 na lista USB do usuário, e ele confirmou que ``3554:FA09`` é o mesmo mouse (outro modo de conexão). O ``04D9:FC5D`` é do
 software "M720-RGB" (outro mouse) e não é o do M686. Qualquer outro mouse vem na lista com o VID:PID dele.
@@ -26,15 +27,18 @@ KNOWN_USB: dict[tuple[str, str], tuple[str, str, str]] = {
     ("25A7", "FA34"): ("mouse", "Redragon Vampire Elite M686", "ID do Cfg.ini do software oficial do M686 (PID2) e da lista do usuário"),
     ("3554", "FA09"): ("mouse", "Redragon Vampire Elite M686", "ID confirmado pelo usuário (funciona no mouse dele)"),
     ("0ECB", "205C"): ("headset", "JBL Quantum 610", "ID da lista USB do usuário; o driver da JBL lista 0ECB:205C como Quantum 610"),
+    ("258A", "0049"): ("keyboard", "Redragon K619 RGB", "ID do Cfg.ini do software oficial K619-RGB v1.6.6 (VID=0x258A, PID=0x0049)"),
     ("046D", "C05A"): ("mouse", "Logitech M90", "ID 046D:C05A = M90/M100 na lista pública usb.ids; mouse sem software nem luz"),
 }
 # único mouse cujo protocolo o Syntra conhece (leitura/gravação, bateria): os outros só têm os ajustes do Windows
 M686_NAME = "Redragon Vampire Elite M686"
 GENERIC_KEYBOARD = "Teclado Genérico"
+K619_NAME = "Redragon K619 RGB"
 # trechos do nome que identificam o aparelho mesmo sem ID conhecido: (trecho, tipo, nome mostrado)
 NAME_RULES: tuple[tuple[str, str, str], ...] = (
     ("m686", "mouse", "Redragon Vampire Elite M686"),
     ("quantum 610", "headset", "JBL Quantum 610"),
+    ("k619", "keyboard", K619_NAME),
 )
 # fabricante da memória pelo código JEDEC, quando o Windows devolve só o código
 JEDEC = {"029E": "Corsair", "04CD": "G.Skill", "859B": "Crucial", "802C": "Micron", "80AD": "SK hynix",
@@ -47,7 +51,7 @@ $ErrorActionPreference = 'SilentlyContinue'
 $disks = @(Get-PhysicalDisk | Select-Object FriendlyName, MediaType, BusType, Size, HealthStatus, SerialNumber)
 $ram = @(Get-CimInstance Win32_PhysicalMemory | Select-Object Manufacturer, PartNumber, Capacity, Speed, ConfiguredClockSpeed, DeviceLocator, SerialNumber)
 $all = @(Get-PnpDevice -PresentOnly | Where-Object {
-    $_.InstanceId -match 'VID_[0-9A-F]{4}&PID_[0-9A-F]{4}' -or $_.FriendlyName -match 'M686|Quantum'
+    $_.InstanceId -match 'VID_[0-9A-F]{4}&PID_[0-9A-F]{4}' -or $_.FriendlyName -match 'M686|Quantum|K619'
 })
 # VID&PID que têm item de mouse ou teclado: só o nó USB deles precisa do nome que o aparelho informa
 $mouseIds = @{}

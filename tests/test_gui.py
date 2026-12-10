@@ -974,6 +974,8 @@ def test_device_photo_library_links():
     assert got("JBL Quantum 610") == got("Fone", r"HID: \\?\hid#vid_0ecb&pid_205c#x") == "jbl-quantum-610.png"
     assert got("USB Optical Mouse", "vid_046d&pid_c05a") == got("Mouse", "vid_046d&pid_c077") == "logitech-m90.png"
     assert got("Redragon Vampire Elite M686") == "redragon-vampire-elite-m686.png"
+    assert got("Redragon K619 RGB") == got("Teclado", "vid_258a&pid_0049") == "redragon-k619.png"
+    assert got("Teclado Genérico") == "teclado-generico.png"
 
 
 def test_device_photo_from_github_library(qapp, window, tmp_path, monkeypatch):
@@ -1799,3 +1801,26 @@ def test_recording_a_combo_releases_the_global_hotkeys_and_registers_them_again(
     box.combo._start()
     box.combo.keyPressEvent(QKeyEvent(QEvent.KeyPress, Qt.Key_Escape, Qt.NoModifier))
     assert not box.combo.recording and calls[-1] == {"autoclick": (0, 0x75)}
+
+
+def test_k619_page_has_windows_keyboard_tools_and_says_the_light_is_not_controlled(qapp, window):
+    from syntra_studio import inventory
+    from syntra_studio.gui.keyboard_boxes import AutoClickBox, MacrosBox, StickyLocksBox
+    from PySide6.QtWidgets import QLabel
+
+    raw = {"pnp": [{"FriendlyName": "Teclado HID padrão", "InstanceId": "HID\\VID_258A&PID_0049&MI_00\\7", "Class": "Keyboard"},
+                   {"FriendlyName": "Dispositivo de Entrada USB", "InstanceId": "USB\\VID_258A&PID_0049\\5", "Class": "HIDClass"}]}
+    found = inventory.parse(raw).peripherals
+    window._periph_done(found)
+    assert [p.name for p in window.peripherals] == ["Redragon K619 RGB"]
+    window.go(f"periph:{found[0].key}")
+    page = window.periph_page
+    assert page.findChildren(StickyLocksBox) and page.findChildren(MacrosBox) and page.findChildren(AutoClickBox)
+    texts = " ".join(lb.text() for lb in page.findChildren(QLabel))
+    assert "258A:0049" in texts and "protocolo de luz" in texts
+    from pathlib import Path
+
+    from syntra_studio.gui import device_photos as dp
+
+    assert Path(dp.library_photo(found[0].name, found[0].location)).name == "redragon-k619.png"
+    page.flush()

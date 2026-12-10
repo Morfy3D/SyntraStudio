@@ -200,3 +200,18 @@ def test_combo_receiver_that_calls_itself_a_mouse_stays_a_mouse():
 def test_laptop_and_bluetooth_keyboards_without_a_usb_id_are_not_listed():
     raw = {"pnp": [{"FriendlyName": "Teclado padrão PS/2", "InstanceId": "ACPI\\PNP0303\\4&1", "Class": "Keyboard"}]}
     assert inventory.parse(raw).peripherals == []
+
+
+def test_redragon_k619_is_named_by_its_usb_id_and_not_merged_into_the_generic_keyboard():
+    """258A:0049 vem do Cfg.ini do software oficial K619-RGB; outro teclado USB continua "Teclado Genérico"."""
+    found = inventory.parse({"pnp": _kb("258A:0049", desc="USB Keyboard") + _kb("1A2C:0E24")}).peripherals
+    assert sorted((p.kind, p.name, p.ids) for p in found) == [
+        ("keyboard", "Redragon K619 RGB", "258A:0049"), ("keyboard", "Teclado Genérico", "1A2C:0E24")]
+    k619 = next(p for p in found if p.name == "Redragon K619 RGB")
+    assert k619.known and not k619.controllable and k619.key == "keyboard-redragon-k619-rgb"
+    assert "Cfg.ini" in k619.note
+
+
+def test_k619_is_also_recognised_by_its_windows_name_without_a_usb_id():
+    raw = {"pnp": [{"FriendlyName": "Redragon K619 RGB", "InstanceId": "BTHENUM\\DEV_1\\7", "Class": "Keyboard"}]}
+    assert [(p.kind, p.name) for p in inventory.parse(raw).peripherals] == [("keyboard", "Redragon K619 RGB")]
