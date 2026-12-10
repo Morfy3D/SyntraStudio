@@ -20,10 +20,26 @@
   `SetOutputReport`, `GetInputReport`, `GetProductID`, `GetVersionNumber`. O `OemDrv.exe` a carrega com `LoadLibrary` e
   guarda os ponteiros num objeto (`+0x8` OpenHidDevice, `+0xc` SetFeature, `+0x10` GetFeature, `+0x14` função não
   nomeada nas strings analisadas, `+0x18` GetInputReport, `+0x1c` GetVersionNumber).
+### Moldura dos relatórios (confirmado por leitura do disassembly de `OemDrv.exe`, nada executado)
+- Função de envio `0x440ef0` ("SendCommand"): monta um **Feature Report de 17 bytes**: byte 0 = ID `0x08`; bytes 1–15 = 15
+  bytes do comando; byte 16 = **checksum = (0x55 − soma(bytes 0..15)) & 0xFF** (a soma inclui o ID 0x08; função `0x440060`).
+  Envia por `SetFeature` da Lowerdev (`HidD_SetFeature`) com até 3 tentativas e pausa de 100 ms.
+- Resposta: `0x43f800(cmd, saída)` repete `GetFeature` (até 50 vezes, 20 ms) até o primeiro byte da resposta igualar o `cmd`
+  (hipótese: o byte 0 da resposta é o ID do comando; o detalhe do buffer não foi confirmado).
+- Comandos vistos (primeiro byte do comando):
+  - `0x02` "SendCMD(nCmdID, bData)" / log "TellDrvStatus": byte 4 = 1, byte 5 = valor (o software avisa 0/1 ao mouse; chamadas
+    com 1 e 0). Também existe `SendCMD` com cmd `0x09`, valor 0 (uma chamada; sentido não identificado).
+  - `0x07` **WriteEEPROM**: `[07, 00, endereço_alto, endereço_baixo, tamanho, dados(até 10 bytes)…]`, em blocos de 10 bytes,
+    relê para conferir ("WriteEEPROM Failed", "nRetry").
+  - `0x08` **ReadEEPROM / ReadROM**: `[08, 00, endereço_alto, endereço_baixo, tamanho]`, a resposta traz os dados.
+- Endereços de escrita vistos (início → tamanho em bytes): `0xA0` (7), `0x54` (8), `0x58` (2), `0x4C` (6), `0x2C` (8; "DpiX=",
+  "DpiY=" nos logs), `0x60`, e outros. **O que cada endereço guarda (modo de luz, brilho, velocidade, cor, DPI, polling) ainda
+  não foi decifrado.**
 ### Não decifrado
-- Os bytes dos relatórios (modo de luz, brilho, velocidade, cor RGB, DPI, polling) **não** foram extraídos: o `OemDrv.exe`
-  (MFC, 1,4 MB de código) usa chamadas por objeto e uma análise rápida por padrão de bytes só achou ruído. Sem isso, o
-  Syntra não envia nada ao mouse.
+- O mapa de memória da configuração (qual endereço é luz/DPI/polling/botões) e o formato dos dados dentro dele.
+- Se `TellDrvStatus` (cmd 2) precisa ser enviado antes da leitura, e como o mouse sem fio (tri-mode) responde estando desligado.
+- Por isso o Syntra **não envia nada** ao mouse. Um primeiro passo seguro seria só **leitura** (cmd `0x08`) da memória, mas isso
+  manda bytes ao aparelho e precisa da concordância do usuário.
 
 ## M720 (software "M720-RGB", outro mouse)
 
