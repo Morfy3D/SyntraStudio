@@ -416,11 +416,16 @@ class MainWindow(QMainWindow):
         self.fans_page = FansPage(self)
         self.isengard_page = IsengardPage(self)
         self.round5_page = Round5Page(self)
+        from .boost_notice import BoostController
+        from .optimize_page import OptimizePage
         from .overlay_page import OverlayPage
         from .overlay_window import OverlayController
 
+        self.boost = BoostController(self)
+
         self.overlay = OverlayController(self)
         self.overlay_page = OverlayPage(self)
+        self.optimize_page = OptimizePage(self)
         self.profiles_page = ProfilesPage(self)
         self.settings_page = SettingsPage(self)
         from .home_page import HomePage
@@ -432,7 +437,7 @@ class MainWindow(QMainWindow):
         self.photos.register("isengard", "SuperFrame Isengard", "")
         self.device_page: DevicePage | None = None
         for p in (self.home_page, self.all_page, self.canvas_page, self.games_page, self.fans_page, self.isengard_page,
-                  self.round5_page, self.overlay_page,
+                  self.round5_page, self.overlay_page, self.optimize_page,
                   self.profiles_page, self.settings_page):
             self.stack.addWidget(p)
 
@@ -476,6 +481,7 @@ class MainWindow(QMainWindow):
         lay.addSpacing(8)
         for key, text, icon in (("home", "Início", "home"), ("devices", "Dispositivos", "monitor"),
                                 ("fans", "Fans", "fan"), ("overlay", "Overlay", "gauge"),
+                                ("optimize", "Otimização", "bolt"),
                                 ("profiles", "Perfis", "profiles"),
                                 ("settings", "Ajustes", "settings")):
             lay.addWidget(self._nav_side(key, text, icon))
@@ -693,6 +699,7 @@ class MainWindow(QMainWindow):
             self.stack.setCurrentWidget({"home": self.home_page, "all": self.all_page, "canvas": self.canvas_page, "games": self.games_page,
                                          "fans": self.fans_page, "isengard": self.isengard_page,
                                          "round5": self.round5_page, "overlay": self.overlay_page,
+                                         "optimize": self.optimize_page,
                                          "profiles": self.profiles_page, "settings": self.settings_page}[key])
         self.current = key
         if not key.startswith("dev:"):
@@ -1340,6 +1347,7 @@ class MainWindow(QMainWindow):
             self.scan()
         self._update_status()
         self._watch_games()
+        self.boost.tick()
         self._watch_conflicts()
         self._watch_icue()
         if self.stack.currentWidget() is self.settings_page:
@@ -1456,6 +1464,7 @@ class MainWindow(QMainWindow):
 
     def quit(self) -> None:
         self._quitting = True
+        self.boost.shutdown()
         self.close()
 
     def closeEvent(self, ev) -> None:

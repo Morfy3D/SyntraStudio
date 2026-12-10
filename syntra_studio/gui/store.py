@@ -59,6 +59,8 @@ class UiPrefs:
     devices: dict[str, dict] = field(default_factory=dict)
     # Dispositivos que ficam de fora do controle "Todos os dispositivos"
     all_excluded: list[str] = field(default_factory=list)
+    # Otimização (modo jogo): ver ``optimizer.DEFAULTS``
+    optimizer: dict = field(default_factory=dict)
 
     @classmethod
     def load(cls, path: Path | None = None) -> "UiPrefs":
@@ -75,6 +77,7 @@ class UiPrefs:
             recent_colors=recent[:MAX_RECENT],
             devices={str(k): v for k, v in devices.items() if isinstance(v, dict)},
             all_excluded=[str(x) for x in raw.get("all_excluded", []) or []],
+            optimizer=raw.get("optimizer") if isinstance(raw.get("optimizer"), dict) else {},
         )
 
     # -- personalização de dispositivos e saídas ---------------------------------
