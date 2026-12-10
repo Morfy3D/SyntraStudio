@@ -11,9 +11,11 @@ from syntra_studio.color import RGB
 def test_layout_has_every_key_once_inside_the_board():
     z = km.layout_zone()
     names = [k for k in z.keys if k]
-    assert len(names) == len(set(names)) == len(km.key_names()) == 119
-    for name in ("G1", "M5", "Escape", "F12", "Num 0", "Num Enter", "Ç", "Right Shift", "Space", "Anterior"):
+    assert len(names) == len(set(names)) == len(km.key_names()) == 106
+    for name in ("Escape", "F12", "Num 0", "Num Enter", "Ç", "Right Shift", "Space", "Menu"):
         assert name in names
+    assert not {"G1", "M1", "Anterior"} & set(names)       # sem LED: só desenho
+    assert len(z.knobs) == 13
     geo = [g for g in z.geometry if g]
     assert max(g[0] + g[2] for g in geo) == pytest.approx(22.5)
     # nenhuma tecla em cima da outra (margem de 1 cm de tolerância em unidades de tecla)

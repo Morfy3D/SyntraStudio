@@ -6,7 +6,7 @@ escolheu e desenha uma APROXIMAÇÃO na tela. Quando o formato for confirmado co
 com lista branca, releitura e backup.
 
 * Os 22 modos e a ordem vêm do ``text.xml`` (Portuguese) do software oficial K619-RGB v1.6.6.
-* O desenho do teclado (ABNT2, 104 teclas + G1-G5, M1-M5 e teclas de mídia) segue a imagem ``skins/keyimg.png`` do
+* O desenho do teclado (ABNT2, 106 teclas com LED; G1-G5, M1-M5 e as teclas de mídia só aparecem no desenho) segue a imagem ``skins/keyimg.png`` do
   mesmo software e a foto do aparelho. As posições são em "unidades de tecla".
 * A animação dos modos 1-18 reaproveita a prévia do Ucal Pro (``ucal_preview``), porque os nomes e a ordem são os
   mesmos; é só uma aproximação visual, não a coreografia real do firmware. Colisão e Perfeito não têm desenho próprio.
@@ -35,11 +35,13 @@ MODES: list[tuple[int, str]] = [
 ]
 MODE_NAME = dict(MODES)
 CUSTOM, OFF = 21, 22
-# Modos sem escolha de cor no software do fabricante (sempre arco-íris), como no Ucal Pro (hipótese: mesma família).
+# HIPÓTESES, não confirmadas no K619: quais modos aceitam cor/velocidade/direção. Vieram do Ucal Pro (mesma família de
+# firmware, mesmos nomes e ordem) e do desenho dos modos; só servem para ligar/desligar controles na tela.
+# Modos sem escolha de cor no software do fabricante (sempre arco-íris), como no Ucal Pro.
 RAINBOW_ONLY = {3, 15, 16, 17}
 NO_SPEED = {1, CUSTOM, OFF}
 NO_COLOR = RAINBOW_ONLY | {CUSTOM, OFF}
-# Modos que andam para um lado (a direção só vale para eles; o software oficial tem o controle de direção).
+# Modos que andam para um lado (HIPÓTESE: o software oficial tem controle de direção, mas não se sabe em quais modos vale).
 DIRECTIONAL = {7, 10, 11, 13, 14}
 
 
@@ -54,14 +56,14 @@ def _row(y, start, keys):
     return out
 
 
-_G = [(f"G{i + 1}", 0.5 + 1.1 * i, 0.0, 1.0, 0.8) for i in range(5)]
-_M = [(f"M{i + 1}", 12.6 + 1.1 * i, 0.0, 1.0, 0.8) for i in range(5)]
+# G1-G5, M1-M5 e as 3 teclas de mídia são botões redondos sem LED: nenhuma lista de teclas acesas do software oficial
+# (``ET/*.txt``, ``Cartoon/*.txt``) os cita e a foto não mostra brilho neles. Ficam só no desenho (não pintáveis).
+UNLIT = ([(0.5 + 1.1 * i, 0.0, 1.0, 0.8) for i in range(5)] + [(12.6 + 1.1 * i, 0.0, 1.0, 0.8) for i in range(5)]
+         + [(18.5 + i, 1.1, 1.0, 1.0) for i in range(3)])
 
 GEOMETRY = [
-    _G + _M,
     _row(1.1, 0, ["Escape", ("+", 1), "F1", "F2", "F3", "F4", ("+", .5), "F5", "F6", "F7", "F8", ("+", .5),
-                  "F9", "F10", "F11", "F12", ("+", .25), "PrtSc", "Scroll Lock", "Pause", ("+", .25),
-                  "Anterior", "Play/Pausa", "Próxima"]),
+                  "F9", "F10", "F11", "F12", ("+", .25), "PrtSc", "Scroll Lock", "Pause"]),
     _row(2.35, 0, ["'", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "-", "=", ("Backspace", 2),
                    ("+", .25), "Insert", "Home", "Page Up", ("+", .25), "Num Lock", "Num /", "Num *", "Num -"]),
     _row(3.35, 0, [("Tab", 1.5), "Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P", "´", "[",
@@ -79,7 +81,7 @@ SHORT = {"Escape": "Esc", "Insert": "Ins", "Delete": "Del", "Backspace": "Bksp",
          "Caps Lock": "Caps", "Left Shift": "Shift", "Right Shift": "Shift", "Left Control": "Ctrl", "Right Control": "Ctrl",
          "Left Windows": "Win", "Left Alt": "Alt", "Right Alt": "AltGr", "Up Arrow": "↑", "Down Arrow": "↓",
          "Left Arrow": "←", "Right Arrow": "→", "Space": "", "Scroll Lock": "ScrLk", "Num Lock": "Num",
-         "Anterior": "⏮", "Play/Pausa": "⏯", "Próxima": "⏭", "Num Enter": "Ent", "Menu": "☰"}
+         "Num Enter": "Ent", "Menu": "☰"}
 for _n in range(10):
     SHORT[f"Num {_n}"] = str(_n)
 SHORT.update({"Num /": "/", "Num *": "*", "Num -": "-", "Num +": "+", "Num .": "."})
@@ -95,7 +97,9 @@ def layout_zone() -> Zone:
             keys.append(k[0] if k else "")
             geo.append(tuple(k[1:]) if k else None)
     labels = [SHORT.get(k, k) for k in keys]
-    return Zone("Teclado", len(keys), (len(GEOMETRY), cols), labels, keys, geo)
+    z = Zone("Teclado", len(keys), (len(GEOMETRY), cols), labels, keys, geo)
+    z.knobs = list(UNLIT)  # type: ignore[attr-defined]  # só no desenho, sem LED
+    return z
 
 
 def key_names() -> list[str]:

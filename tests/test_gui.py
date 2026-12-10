@@ -1944,3 +1944,56 @@ def test_k619_page_shows_light_editor_first(qapp, window):
     page = window.periph_page
     assert page.k619_light.draft.mode in {i for i, _ in km.MODES}
     assert len(page.k619_light.tiles.buttons) == 22 and not page.k619_light.store_btn.isEnabled()
+
+
+def test_k619_light_mouse_press_and_moves_over_one_key_count_once(qapp, window, tmp_path, monkeypatch):
+    from PySide6.QtCore import QEvent, QPointF, Qt
+    from PySide6.QtGui import QMouseEvent
+
+    page, km = _k619_light(qapp, window, tmp_path, monkeypatch)
+    page.resize(1280, 1400)
+    page.show()
+    qapp.processEvents()
+    keys = page.keys
+    rect = dict(keys._cells())
+    center = lambda name: rect[page.index[name]].center()
+
+    def ev(kind, pos, buttons=Qt.LeftButton):
+        return QMouseEvent(kind, QPointF(pos), QPointF(pos), Qt.LeftButton, buttons, Qt.NoModifier)
+
+    page._set_tool("select")
+    q = center("Q")
+    keys.mousePressEvent(ev(QEvent.MouseButtonPress, q))
+    for dx in (1, 2, 3, 2, 1):                       # treme alguns pixels em cima da mesma tecla
+        keys.mouseMoveEvent(ev(QEvent.MouseMove, q + QPointF(dx, 0)))
+    keys.mouseReleaseEvent(ev(QEvent.MouseButtonRelease, q, Qt.NoButton))
+    assert keys.selected == {page.index["Q"]}
+    # arrastar de Q até E soma W e E (sem desfazer o Q)
+    keys.mousePressEvent(ev(QEvent.MouseButtonPress, center("Q")))
+    for name in ("W", "E"):
+        keys.mouseMoveEvent(ev(QEvent.MouseMove, center(name)))
+    keys.mouseReleaseEvent(ev(QEvent.MouseButtonRelease, center("E"), Qt.NoButton))
+    assert {page.index[k] for k in ("W", "E")} <= keys.selected
+    # pintar: um clique com tremida refaz o desenho uma vez só por tecla
+    page._set_tool("paint")
+    calls = []
+    orig = page._changed
+    monkeypatch.setattr(page, "_changed", lambda: (calls.append(1), orig()))
+    a = center("A")
+    keys.mousePressEvent(ev(QEvent.MouseButtonPress, a))
+    for dx in (1, 2, 1, 2):
+        keys.mouseMoveEvent(ev(QEvent.MouseMove, a + QPointF(dx, 0)))
+    keys.mouseReleaseEvent(ev(QEvent.MouseButtonRelease, a, Qt.NoButton))
+    assert len(calls) == 1 and page.draft.keys["A"] == page.draft.color
+
+
+def test_k619_light_custom_start_does_not_apply_brightness_twice(qapp, window, tmp_path, monkeypatch):
+    page, km = _k619_light(qapp, window, tmp_path, monkeypatch)
+    page._set_mode(1)
+    page.draft.color = "#ff0000"
+    page._set("brightness", 0.5)
+    page._key_clicked(page.index["Q"])                        # entra no Personalizado a partir do Fixo
+    assert page.draft.mode == km.CUSTOM
+    assert page.draft.keys["W"] == "#ff0000"                  # cor cheia: o brilho de 50% entra só na prévia
+    shown = page.keys.colors[page.index["W"]]
+    assert (shown.r, shown.g, shown.b) == (128, 0, 0) or shown.r in (127, 128)

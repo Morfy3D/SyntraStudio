@@ -7,6 +7,8 @@ A gravação só será ligada depois de uma leitura real do teclado, com lista b
 
 from __future__ import annotations
 
+import dataclasses
+
 from PySide6.QtCore import QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import QHBoxLayout, QSlider, QVBoxLayout, QWidget
@@ -53,6 +55,26 @@ class SelectableKeys(KeyMap):
         self.selected: set[int] = set()
         self.paint_enabled = True
         self.drag_paint = True
+        self._last: int | None = None   # última tecla emitida neste arrasto: cada tecla conta uma vez por arrasto
+        self.is_drag = False            # True quando o sinal vem de arrastar (não do clique inicial)
+
+    def mousePressEvent(self, ev) -> None:  # noqa: N802
+        self._last, self.is_drag = None, False
+        super().mousePressEvent(ev)
+
+    def mouseReleaseEvent(self, ev) -> None:  # noqa: N802
+        self._last, self.is_drag = None, False
+        super().mouseReleaseEvent(ev)
+
+    def _paint(self, pos) -> None:
+        if not self.paint_enabled:
+            return
+        i = self._hit(pos)
+        if i is None or i == self._last:
+            return
+        self.is_drag = self._last is not None
+        self._last = i
+        self.painted.emit(i)
 
     def paintEvent(self, ev) -> None:  # noqa: N802
         super().paintEvent(ev)
@@ -293,7 +315,8 @@ class K619Light(QWidget):
         """Pintar ou apagar tecla vira Personalizado; ao entrar, o que está na tela vira ponto de partida."""
         if self.draft.mode != km.CUSTOM:
             if not self.draft.keys:
-                for i, c in enumerate(km.preview(self.draft, self.zone, self.t, self.mirror)):
+                shown = dataclasses.replace(self.draft, brightness=1.0)  # o brilho vale uma vez só, na prévia
+                for i, c in enumerate(km.preview(shown, self.zone, self.t, self.mirror)):
                     k = self.zone.keys[i]
                     if k and (c.r + c.g + c.b) > 12 and self.draft.mode != km.OFF:
                         self.draft.keys[k] = c.to_hex()
@@ -304,7 +327,10 @@ class K619Light(QWidget):
         if not name:
             return
         if self.tool == "select":
-            self.keys.selected ^= {i}
+            if self.keys.is_drag:   # arrastar por cima de outras teclas só soma à seleção
+                self.keys.selected.add(i)
+            else:
+                self.keys.selected ^= {i}
             self.keys.update()
             self.btn_apply.setEnabled(bool(self.keys.selected))
             self.btn_none.setEnabled(bool(self.keys.selected))
