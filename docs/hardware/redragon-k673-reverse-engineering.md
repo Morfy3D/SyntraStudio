@@ -57,7 +57,10 @@ OpenAula/K673 Control; **Hipótese** = precisa de captura/teste físico.
 | Tabela de cores (0x0A grava, 0x8A lê) | 512 B = 24 blocos de 21 B (7 RGB por efeito; bloco = 21 × id) + 8 B finais | Corroborado | captura do fabricante (0x0A: blocos 1–13 = vermelho, verde, azul, amarelo, magenta, ciano, branco; 14–23 zerados), OpenAula e DeetsRGB (`sinowealth.rs`) |
 | Cor usada pelo efeito | nibble baixo do 2º byte do efeito na configuração: 0–6 = uma das 7 cores da tabela, 7 = multicolor | Corroborado | texto do DeetsRGB + pares `04 40` / `04 47` da configuração capturada |
 | Assinatura `5A A5` da tabela | **gravação** (0x0A): em 506–507, final `00 00 5A A5 00 00 00 00`. **Leitura** (0x8A): no K673 do usuário a tabela lida NÃO traz `5A A5` em 506 | Gravação: Confirmado (captura). Leitura: Observado no hardware (erro "Assinatura do bloco HID 0x8A não confere", 10/12/2026) | o DeetsRGB lê o 0x8A com `check_marker=false`; o OpenAula nunca lê a tabela. O conteúdo real do final lido (504–511) não foi registrado: o Syntra passa a gravá-lo no log (`tabela de cores lida; final (504-511) = …`) |
-| Streaming RGB 0x08 | | Hipótese | não usado |
+| Configuração (0x04 grava / 0x84 lê) | 0x80 B; assinatura `5A A5` em 0x7E–0x7F exigida na leitura; `[0x09]` tipo de luz (0 = efeito nativo, 1 = por tecla), `[0x0A]` efeito ativo, pares de brilho/velocidade/cor em `0x38 + 2*id` | Corroborado (capturas, OpenAula) | no K673 do usuário o 0x84 com assinatura passou: o erro observado (10/12/2026) foi só no 0x8A, que é lido depois dele |
+| Imagem por tecla (0x06 grava / 0x86 lê) | 0x17A B = 3 planos de 126 B (um byte por slot da grade 21×6); o relatório declara 0x180 | Corroborado (OpenAula) | leitura sempre com duas leituras idênticas |
+| Ordem dos planos da imagem por tecla | R, G, B em sequência (`encode_per_key`/`decode_per_key`, usados na gravação e na leitura) | Corroborado (OpenAula); **não** verificado no teclado do usuário | a captura do fabricante só tem o plano A com 0xFF no slot 0: não distingue G de B. `build_individual` (sondas brancas da calibração e modo legado de teclado não identificado) usa a inferência A=R, C=G, B=B, **sem evidência** (**Hipótese**). A volta gravar→ler não prova a ordem: lê com o mesmo código. Teste físico: pintar uma tecla de verde puro e outra de azul puro e ver se acendem assim |
+| Streaming RGB 0x08 | | Hipótese | não usado; o Syntra não envia quadros ao vivo (a prévia na tela é aproximada) |
 
 ## Bugs corrigidos no Syntra
 
@@ -78,10 +81,65 @@ OpenAula/K673 Control; **Hipótese** = precisa de captura/teste físico.
 11. Tela de macros refeita no visual do Syntra (macros em fichas, sequência em linhas com pausa por evento, vínculo à
     tecla por camada, medidor dos 512 B). O Fn não pode mais receber macro (tiraria o acesso às camadas Fn/Fn2).
 
+12. A tela não lia o que o teclado já tinha: a página abria com a configuração local antiga e a barra "Personalizar
+    iluminação" travava o editor. Agora a memória é a fonte da verdade (ver "Sincronização com a memória do teclado"):
+    o teclado é lido ao achar o aparelho, ao abrir a página, ao voltar à janela e quando o USB muda; o travamento saiu.
+13. Cores de paleta inventadas: efeito sem cores gravadas (blocos 14–23 vêm zerados de fábrica) abria com a paleta padrão
+    do Syntra como se fosse do teclado. Agora aparece preto, com o aviso "O teclado não tem cores gravadas para este
+    efeito" e o botão "Usar cores padrão" (escolha explícita, que só vira gravação pelo botão Gravar).
+14. Os blocos de efeito do topo (Estático, Respiração, Arco-íris, Estrelas, Desligado) eram efeitos de software gravados
+    como UMA imagem estática por tecla, enquanto a prévia animava: o teclado ficava diferente do que a tela mostrava.
+    Agora esses blocos escolhem o efeito nativo de mesmo nome (a equivalência é por nome: **Hipótese** quanto à aparência).
+    Gradiente, Ciclo de cores, Onda de cor e Canvas continuam efeitos do app e dizem que são gravados como imagem.
+15. "Todos", "Apagar luzes" e o botão de energia do aparelho mexiam só no rascunho do Ucal e davam a impressão de acender
+    ou apagar o teclado. O Ucal fica de fora delas (a luz dele muda só pelo botão Gravar da página dele).
+16. A gravação só mostrava sucesso depois de ler de volta e comparar (codificação única entre gravar e comparar, com os
+    mesmos degraus de 8 e os mesmos níveis 0–4); divergência vira "Falha de gravação".
+17. A imagem por tecla lida do teclado é adotada com brilho 100%: ela já guarda as cores finais, e o brilho antigo da
+    configuração local, aplicado por cima, fazia o rascunho divergir do que o teclado tem (falso "Alterações pendentes").
+
+## Sincronização com a memória do teclado (Syntra)
+
+Regra de projeto (documento de fluxos do usuário): a memória do teclado é a fonte da verdade; o que se edita na tela é
+rascunho; nada é enviado ao USB sem o botão "Gravar na memória do teclado"; sucesso só depois de ler de volta.
+
+- **Ler (`UcalProDevice.read_state`, só leitura):** identidade (0x82, só se ainda não identificado), 0x84, 0x8A (aceita
+  tabela zerada: só mostra o que há) e 0x86, cada bloco com duas leituras idênticas. Devolve o efeito ativo, brilho,
+  velocidade e cor de cada efeito, as paletas de 7 cores e a imagem por tecla. Byte desconhecido da configuração não é
+  interpretado nem alterado (a gravação reescreve o bloco lido mudando só `0x09`, `0x0A` e o par do efeito).
+- **Quando lê** (`gui/ucal_sync.py`; as de rotina no máximo uma a cada 4 s, sem sondagem em segundo plano): ao terminar a
+  busca de dispositivos; ao abrir a página do teclado; ao a janela voltar ao primeiro plano com a página aberta; quando o
+  Windows avisa que o USB mudou (`WM_DEVICECHANGE`, com espera de 1,5 s); depois de acordar o PC; no botão "Ler do
+  teclado". Janela escondida/na bandeja ou PC suspendendo não leem o USB (a conferência fica para quando a janela voltar).
+- **O que vale na conexão:** o que o teclado tem vence a configuração local antiga; um rascunho feito NESTA sessão nunca é
+  sobrescrito em silêncio (a leitura só atualiza o "No teclado agora"); só "Ler do teclado" confirmado descarta o rascunho.
+  Nunca se grava na memória por causa de um perfil local antigo.
+- **Estados mostrados:** Desconectado, Conectado, Lendo memória, Sincronizado, Alterações pendentes, Gravando,
+  Verificando gravação, Falha de leitura, Falha de gravação, Recurso não suportado. "Sincronizado" = o rascunho codifica
+  exatamente o que a leitura devolveu; "Alterações pendentes" = difere; nada é declarado sincronizado sem leitura.
+- **Desconectado só com evidência:** o Windows deixou de listar a coleção HID do teclado (`hidwin.find` na lista de
+  dispositivos). Leitura que falha com o teclado ainda listado é "Falha de leitura"; fora do Windows (ou se a lista falhar)
+  não há evidência e nada muda. Teclado que volta em outra porta USB (outro caminho HID) passa a ser usado sem reiniciar.
+- **Gravar:** um único botão → grava (0x0A/0x04 para efeito nativo; 0x06 e 0x04 para imagem por tecla; backup antes) →
+  "Verificando gravação" (nova leitura completa + comparação com o que foi enviado) → só então "Sincronizado".
+  Falha em qualquer etapa é "Falha de gravação", mantém o rascunho e relê o teclado para o estado mostrado ser o real.
+- **Macros:** o teclado não devolve os macros gravados. O catálogo é uma cópia LOCAL e é rotulado assim na tela e no
+  aviso de gravação; só as camadas (0x83) são lidas.
+- **Hipóteses fora do que o Syntra usa:** transmissão ao vivo de quadros (0x08) e os arquivos de efeito do instalador
+  (`ET/*.txt`, `Cartoon/*.txt`, tabela `LedOpt` do `KB.ini`) descrevem o que o software do fabricante faz, não o que o
+  firmware aceita: não foram usados para decidir protocolo. Mostrar na tela, ao vivo, o que o teclado exibe exigiria
+  enviar quadros em loop (proibido pelo projeto) e teste físico; por isso a prévia é "aproximada".
+
 ## Não analisado / pendente de teste físico
 
 Código dos modos de repetição no keymap; leitura estável de 0x83/0x85 e comprimento declarado do keymap; escrita
 de macros e RGB no teclado real; o conteúdo exato da leitura 0x8A (final 504–511) e se a tabela devolvida bate com a
 gravada (conferir no log do Syntra); se as animações nativas se parecem com a prévia; comportamento 2.4 GHz/Bluetooth
 (fora do escopo, outro protocolo).
+Sincronização (nada abaixo foi exercitado em teclado real; tudo foi validado só com teclado simulado):
+persistência ao fechar o Syntra; persistência após reiniciar o PC; religar o cabo e o Syntra reler sozinho (inclui:
+`WM_DEVICECHANGE` chegar de fato, `hidwin.find` listar/deixar de listar a coleção e o caminho HID continuar igual ao
+religar na mesma porta); mudança por Fn + teclas aparecer ao voltar à janela; ordem dos planos G/B da imagem por tecla
+(acima); se os efeitos nativos escolhidos pelos blocos do topo se parecem com o efeito do app de mesmo nome; o conteúdo
+dos bytes finais lidos do 0x8A.
 Nenhum teste físico foi feito nesta sessão.
