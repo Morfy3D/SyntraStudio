@@ -208,3 +208,10 @@ def preview_colors(light: Light, n: int = 24) -> list[RGB]:
     if light.effect in ("neon", "streaming"):
         return [RGB.from_hsv(i / n).scaled(k) for i in range(n)]
     return [light.rgb().scaled(k)] * n
+
+
+def battery_text(level: int | None) -> str:
+    """Texto da bateria. Sem leitura enquanto o protocolo da bateria não for confirmado."""
+    if level is None:
+        return "Bateria: sem leitura. O software oficial v3.1 não traz a leitura da bateria no protocolo analisado."
+    return f"Bateria: {max(0, min(100, int(level)))}%"

@@ -116,3 +116,13 @@ Origem: instalador de software enviado pelo usuário ("M720-RGB Gaming Mouse", I
 - Só **identifica** (Ajustes > Dispositivos > Hardware do PC, `syntra_studio/inventory.py`): lê a lista do Windows.
 - **Não** controla a iluminação nem lê/grava o mouse: o protocolo não foi estudado. Próximo passo, se pedido: decompilar
   `HidDevice.dll` (.NET) estaticamente para achar os relatórios de iluminação/DPI, sempre com a confirmação em hardware.
+
+## Bateria (software oficial v3.1)
+
+- **Confirmado (estático):** `OemDrv.exe` v3.1 não tem nenhuma string "battery"/"bateria" e o tratador dos eventos do mouse (`0x42F300`,
+  mensagem interna `0x7EB`, log "OnDeviceBehavior") só trata seis códigos, todos de configuração: 1 = troca de perfil (byte 7 & 0x0F),
+  2 = valor (byte 8 & 0x0F, log "DPI-%d"), 3 = reset, 4/5/6 = bits 5/6/7 do byte 8 (releitura de DPI, logo e luz principal:
+  "DpiRGB ReadEEPROM(0x4C)", "LogoRGB ReadEEPROM(0x58)", "MainRGB ReadEEPROM(0xA0)"). Nenhum é nível de bateria.
+- **Hipótese:** a bateria do M686 tri-mode vem de outro comando/relatório que esta versão do software não usa (a tela com "Battery 90%"
+  pode ser de outra versão). Sem captura do tráfego não dá para saber; o Syntra mostra "Bateria: sem leitura" no topo da página do mouse
+  (`MousePanel.set_battery` já aceita o valor 0–100 quando existir leitura) e não envia nada para tentar descobrir.

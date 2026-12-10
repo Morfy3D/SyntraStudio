@@ -148,6 +148,9 @@ class MousePanel(QWidget):
         pill.addWidget(self.state_pill)
         pill.addStretch(1)
         bl.addLayout(pill)
+        self.battery = label(mm.battery_text(None), wrap=True)
+        self.battery.setAccessibleName("Bateria do mouse")
+        bl.addWidget(self.battery)
         bl.addWidget(label(NOTE, "small", wrap=True))
         self.profile_chips = ChipGroup([(str(i), p.name) for i, p in enumerate(self.draft.profiles)])
         self.profile_chips.changed.connect(self._pick_profile)
@@ -455,13 +458,15 @@ class MousePanel(QWidget):
 
     # -- polling e bateria -------------------------------------------------------------------------------------
     def _build_polling(self) -> QWidget:
-        box, bl = section("Taxa de polling e bateria", icon="pulse")
+        box, bl = section("Taxa de polling", icon="pulse")
         self.polling = ChipGroup([(str(r), f"{r} Hz") for r in mm.POLLING_RATES])
         self.polling.changed.connect(self._poll)
         bl.addWidget(self.polling)
-        self.battery = label("Bateria: o Syntra lerá do mouse quando o protocolo estiver pronto.", "small", wrap=True)
-        bl.addWidget(self.battery)
         return box
+
+    def set_battery(self, level: int | None) -> None:
+        """Mostra a bateria (0-100) lida do mouse; ``None`` = sem leitura."""
+        self.battery.setText(mm.battery_text(level))
 
     def _poll(self, key: str) -> None:
         self.prof.polling = int(key)

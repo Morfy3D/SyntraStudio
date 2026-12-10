@@ -52,3 +52,9 @@ def test_preview_colors():
     assert {c.to_hex() for c in mm.preview_colors(mm.Light(effect="steady", color="#102030", brightness=100))} == {"#102030"}
     assert len({c.to_hex() for c in mm.preview_colors(mm.Light(effect="streaming"))}) > 5
     assert all(c.r + c.g + c.b == 0 for c in mm.preview_colors(mm.Light(effect="steady", brightness=0)))
+
+
+def test_battery_text_without_reading_and_with_value():
+    assert "sem leitura" in mm.battery_text(None)
+    assert mm.battery_text(90) == "Bateria: 90%"
+    assert mm.battery_text(150) == "Bateria: 100%"

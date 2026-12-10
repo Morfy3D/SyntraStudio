@@ -1459,3 +1459,19 @@ def test_mouse_panel_tabs_show_one_group_at_a_time(qapp, window):
         panel.tabs.buttons[key].click()
         assert [k for k, pg in panel.tab_pages.items() if not pg.isHidden()] == [key]
     assert not panel.write_btn.isEnabled() and panel.state_pill.property("tone") == "warn"   # gravar só depois de confirmar o mapa
+
+
+def test_mouse_panel_shows_battery_slot_even_without_reading(qapp, window):
+    from syntra_studio import inventory
+    from tests.test_inventory import RAW
+
+    win = window
+    found = inventory.parse(RAW).peripherals
+    win._periph_done(found)
+    win.go(f"periph:{next(p for p in found if p.kind == 'mouse').key}")
+    panel = win.periph_page.panel
+    assert not panel.battery.isHidden() and "sem leitura" in panel.battery.text()   # visível em qualquer aba
+    panel.set_battery(90)
+    assert panel.battery.text() == "Bateria: 90%"
+    panel.set_battery(None)
+    assert "sem leitura" in panel.battery.text()
