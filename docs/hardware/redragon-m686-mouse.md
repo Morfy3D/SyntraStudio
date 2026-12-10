@@ -180,3 +180,8 @@ Corroboração de que gravar entradas soltas não é um padrão novo: o software
 0x2C+4i (0x440B88) e 2 bytes em 0x02 (0x40B32F). Ele espera o ACK por até ~1 s (0x43F800) e reenvia até 3 vezes (0x440620); o Syntra faz o mesmo
 (reenvia o mesmo bloco se não houver resposta; status diferente de 0 é recusa e para na hora). Antes de gravar o Syntra lê de novo e só segue
 se o mouse continua igual ao que a pessoa viu e confirmou; o botão só vale para o perfil selecionado na hora da leitura.
+
+**Bateria, busca nas coleções 0xFF03/0xFF04 (10/12/2026):** nem o `OemDrv.exe` nem o `Lowerdev.dll` do instalador v3.1 usam as páginas
+0xFF03/0xFF04 (só 0xFF02 para enviar e 0xFF01 para ler, nas duas rotinas de abertura 0x43FC10/0x43FD80). Logo o software v3.1 não lê a
+bateria por outra interface; o "Battery 80%" das telas do usuário deve vir de **outra versão** do software (a que ele tem instalada).
+**Hipótese**, não confirmada: precisa do instalador/versão que mostra a bateria, ou de uma captura do tráfego.
