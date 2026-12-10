@@ -54,6 +54,9 @@ OpenAula/K673 Control; **Hipótese** = precisa de captura/teste físico.
 | Tamanho total do catálogo | 1 página (512 B) | Corroborado; páginas extras = Hipótese | OpenAula limita a 512; Syntra agora também |
 | Modos de repetição | UI oficial: N vezes / até soltar / até qualquer tecla | Confirmado que existem | códigos no keymap: só `once`=1 corroborado; 2 e 4 eram palpites e foram **bloqueados** |
 | Keymap: comprimento declarado 504 vs 512 | | Hipótese | Syntra mantém 504 com releitura de verificação; OpenAula declara 512 |
+| Tabela de cores (0x0A grava, 0x8A lê) | 512 B = 24 blocos de 21 B (7 RGB por efeito; bloco = 21 × id) + 8 B finais | Corroborado | captura do fabricante (0x0A: blocos 1–13 = vermelho, verde, azul, amarelo, magenta, ciano, branco; 14–23 zerados), OpenAula e DeetsRGB (`sinowealth.rs`) |
+| Cor usada pelo efeito | nibble baixo do 2º byte do efeito na configuração: 0–6 = uma das 7 cores da tabela, 7 = multicolor | Corroborado | texto do DeetsRGB + pares `04 40` / `04 47` da configuração capturada |
+| Assinatura `5A A5` da tabela | **gravação** (0x0A): em 506–507, final `00 00 5A A5 00 00 00 00`. **Leitura** (0x8A): no K673 do usuário a tabela lida NÃO traz `5A A5` em 506 | Gravação: Confirmado (captura). Leitura: Observado no hardware (erro "Assinatura do bloco HID 0x8A não confere", 10/12/2026) | o DeetsRGB lê o 0x8A com `check_marker=false`; o OpenAula nunca lê a tabela. O conteúdo real do final lido (504–511) não foi registrado: o Syntra passa a gravá-lo no log (`tabela de cores lida; final (504-511) = …`) |
 | Streaming RGB 0x08 | | Hipótese | não usado |
 
 ## Bugs corrigidos no Syntra
@@ -65,9 +68,20 @@ OpenAula/K673 Control; **Hipótese** = precisa de captura/teste físico.
 5. Catálogo de 8 páginas → 1 página; modos de repetição não comprovados bloqueados.
 6. Tabela de efeitos incompleta/com nomes errados (faltavam 6, 9, 14, 18; offset de 15 errado); brilho 0–9 → 0–4.
 7. `hidwin.find` agora filtra `UsagePage=0xFF00` / `Usage=0x0001`.
+8. A leitura da tabela de cores (0x8A) exigia `5A A5` em 506, que o K673 não devolve: todo efeito nativo com cor falhava ao
+   gravar e a paleta nunca era lida. Agora a leitura só exige duas leituras iguais e não zeradas; a gravação (0x0A) usa os
+   blocos lidos mais o final do fabricante (`00 00 5A A5 00 00 00 00`) e a releitura confere o bloco do efeito alterado.
+9. A prévia dos efeitos nativos virava "estático" na 1ª cor (vermelho na barra e nas teclas) porque casava por nome em
+   inglês; agora é por id do efeito, com a paleta de 7 cores e a cor escolhida (`gui/ucal_preview.py`). É uma
+   **aproximação**: a coreografia exata de cada efeito do firmware não está documentada.
+10. O cabeçalho contava 81 LEDs (a barra de espaço tem nome mas rótulo vazio); agora 82.
+11. Tela de macros refeita no visual do Syntra (macros em fichas, sequência em linhas com pausa por evento, vínculo à
+    tecla por camada, medidor dos 512 B). O Fn não pode mais receber macro (tiraria o acesso às camadas Fn/Fn2).
 
 ## Não analisado / pendente de teste físico
 
 Código dos modos de repetição no keymap; leitura estável de 0x83/0x85 e comprimento declarado do keymap; escrita
-de macros e RGB no teclado real; comportamento 2.4 GHz/Bluetooth (fora do escopo, outro protocolo).
+de macros e RGB no teclado real; o conteúdo exato da leitura 0x8A (final 504–511) e se a tabela devolvida bate com a
+gravada (conferir no log do Syntra); se as animações nativas se parecem com a prévia; comportamento 2.4 GHz/Bluetooth
+(fora do escopo, outro protocolo).
 Nenhum teste físico foi feito nesta sessão.

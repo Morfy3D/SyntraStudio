@@ -136,6 +136,24 @@ def _(p):
     p.moveTo(4, 20); p.lineTo(4, 16); p.lineTo(15, 5); p.lineTo(19, 9); p.lineTo(8, 20); p.closeSubpath()
 
 
+@_icon("up")
+def _(p):
+    p.moveTo(6, 15); p.lineTo(12, 9); p.lineTo(18, 15)
+
+
+@_icon("down")
+def _(p):
+    p.moveTo(6, 9); p.lineTo(12, 15); p.lineTo(18, 9)
+
+
+@_icon("trash")
+def _(p):
+    p.moveTo(4.5, 7); p.lineTo(19.5, 7)
+    p.moveTo(9, 7); p.lineTo(9, 4.5); p.lineTo(15, 4.5); p.lineTo(15, 7)
+    p.moveTo(6.5, 7); p.lineTo(7.5, 19.5); p.lineTo(16.5, 19.5); p.lineTo(17.5, 7)
+    p.moveTo(10.2, 10.5); p.lineTo(10.2, 16); p.moveTo(13.8, 10.5); p.lineTo(13.8, 16)
+
+
 # --- dispositivos e saídas
 @_icon("keyboard")
 def _(p):
@@ -655,10 +673,11 @@ class Stepper(QWidget):
 
     valueChanged = Signal(int)
 
-    def __init__(self, lo: int, hi: int, value: int, suffix: str = "", name: str = "") -> None:
+    def __init__(self, lo: int, hi: int, value: int, suffix: str = "", name: str = "", step: int = 1,
+                 width: int = 48) -> None:
         super().__init__()
         self.setObjectName("clear")
-        self.lo, self.hi = lo, hi
+        self.lo, self.hi, self.step = lo, hi, max(1, int(step))
         lay = QHBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(4)
@@ -669,7 +688,7 @@ class Stepper(QWidget):
             b.setAutoRepeat(True)
             b.setStyleSheet("padding: 0; font-size: 16px;")
         self.edit = QLineEdit()
-        self.edit.setFixedWidth(48)
+        self.edit.setFixedWidth(width)
         self.edit.setAlignment(Qt.AlignCenter)
         self.edit.setAccessibleName(name)
         from PySide6.QtGui import QIntValidator
@@ -679,8 +698,8 @@ class Stepper(QWidget):
         lay.addWidget(self.plus)
         if suffix:
             lay.addWidget(label(suffix, "value"))
-        self.minus.clicked.connect(lambda: self.setValue(self.value() - 1))
-        self.plus.clicked.connect(lambda: self.setValue(self.value() + 1))
+        self.minus.clicked.connect(lambda: self.setValue(self.value() - self.step))
+        self.plus.clicked.connect(lambda: self.setValue(self.value() + self.step))
         self.edit.editingFinished.connect(lambda: self.setValue(self.value()))
         self._v = None
         self.setValue(value)

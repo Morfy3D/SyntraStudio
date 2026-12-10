@@ -94,6 +94,15 @@ def encode_macro_body(macro: MacroDefinition) -> bytes:
     return bytes(body)
 
 
+def estimate_blob_size(macros: list[MacroDefinition]) -> int:
+    """Bytes que o catálogo ocupa no teclado (diretório + nomes + eventos), sem validar o conteúdo."""
+    total = DIRECTORY_ENTRY_SIZE * len(macros)
+    for macro in macros:
+        chars = "".join(c for c in macro.name.strip() if ord(c) <= 0xFFFF)[:MAX_NAME_CHARS]
+        total += 1 + 2 * len(chars) + EVENT_SIZE * len(macro.steps)
+    return total
+
+
 def build_macro_blob(macros: list[MacroDefinition]) -> bytes:
     """Catalog (offset/length little endian) followed by each name and events."""
     if not macros:
