@@ -160,3 +160,13 @@ def test_only_the_m686_is_controllable():
     mice = [p for p in inventory.parse(RAW).peripherals if p.kind == "mouse"]
     assert {p.ids: p.controllable for p in mice}["25A7:FA35"] is True
     assert not any(p.controllable for p in mice if p.ids != "25A7:FA35")
+
+
+def test_powershell_script_is_balanced_and_guards_the_usb_name_lookup():
+    """Sem PowerShell aqui, só dá para garantir o básico: blocos fechados e a consulta do nome USB dentro de try/catch."""
+    ps = inventory.PS.replace("\\{", "").replace("\\}", "")      # chaves escapadas de regex não contam
+    for a, b in ("{}", "()", "[]"):
+        assert ps.count(a) == ps.count(b), (a, b)
+    assert ps.count("'") % 2 == 0
+    assert "try { $d = (Get-PnpDeviceProperty" in ps and "catch { $d = $null }" in ps
+    assert "Desc = $d" in ps and "$mouseIds" in ps

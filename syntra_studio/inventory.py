@@ -44,13 +44,19 @@ $ErrorActionPreference = 'SilentlyContinue'
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 $disks = @(Get-PhysicalDisk | Select-Object FriendlyName, MediaType, BusType, Size, HealthStatus, SerialNumber)
 $ram = @(Get-CimInstance Win32_PhysicalMemory | Select-Object Manufacturer, PartNumber, Capacity, Speed, ConfiguredClockSpeed, DeviceLocator, SerialNumber)
-$pnp = @(Get-PnpDevice -PresentOnly | Where-Object {
+$all = @(Get-PnpDevice -PresentOnly | Where-Object {
     $_.InstanceId -match 'VID_[0-9A-F]{4}&PID_[0-9A-F]{4}' -or $_.FriendlyName -match 'M686|Quantum'
-} | ForEach-Object {
-    # nome que o próprio aparelho informa pelo USB ("USB Optical Mouse"): é o que o Windows mostra em Configurações
+})
+# VID&PID que têm item de mouse: só o nó USB deles precisa do nome que o aparelho informa
+$mouseIds = @{}
+foreach ($m in $all) {
+    if ($m.Class -eq 'Mouse' -and $m.InstanceId -match 'VID_([0-9A-F]{4})&PID_([0-9A-F]{4})') { $mouseIds["$($Matches[1])&$($Matches[2])"] = $true }
+}
+$pnp = @($all | ForEach-Object {
     $d = $null
-    if ($_.InstanceId -like 'USB\VID*') {
-        $d = (Get-PnpDeviceProperty -InstanceId $_.InstanceId -KeyName 'DEVPKEY_Device_BusReportedDeviceDesc').Data
+    # nome que o próprio aparelho informa pelo USB ("USB Optical Mouse"): é o que o Windows mostra em Configurações
+    if ($_.InstanceId -match '^USB\\VID_([0-9A-F]{4})&PID_([0-9A-F]{4})\\' -and $mouseIds["$($Matches[1])&$($Matches[2])"]) {
+        try { $d = (Get-PnpDeviceProperty -InstanceId $_.InstanceId -KeyName 'DEVPKEY_Device_BusReportedDeviceDesc').Data } catch { $d = $null }
     }
     [pscustomobject]@{ FriendlyName = $_.FriendlyName; InstanceId = $_.InstanceId; Class = $_.Class; Desc = $d }
 })
