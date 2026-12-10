@@ -517,3 +517,112 @@ def test_every_native_effect_is_stored_with_a_color_table_that_has_no_marker(tmp
         assert io.sent == [0x0A, 0x04]
     else:
         assert io.sent == [0x04]  # sem cor: a tabela nem é lida nem gravada
+
+
+# ------------------------------------------------------------ leitura do estado real (read_state)
+def _device(io):
+    device = ucal.UcalProDevice(io, {})
+    device.signature, device.macro_supported = ucal.UCAL_PRO_SIGNATURE, True
+    return device
+
+
+def _set_effect(io, effect_id, brightness, speed, color):
+    offset = ucal.NATIVE_EFFECTS[effect_id][1]
+    io.config[0x0A] = effect_id
+    io.config[offset], io.config[offset + 1] = brightness, (speed << 4) | color
+
+
+def test_read_state_reports_active_effect_every_effect_setting_and_palettes_without_writing(tmp_path):
+    io = _native_io(marker=False)
+    _set_effect(io, 6, 3, 2, 7)
+    _set_effect(io, 2, 1, 4, 5)
+    io.config[0x0A] = 6
+    io.config[0x20] = 0xAB  # byte desconhecido: aparece só no config bruto, não vira nada
+    device = _device(io)
+    state = device.read_state()
+    assert io.sent == []  # só leitura
+    assert state.effect == 6 and state.is_native and not state.is_custom
+    assert state.effects[6] == ucal.EffectSetting(3, 2, 7) and state.effects[2] == ucal.EffectSetting(1, 4, 5)
+    assert 0 not in state.effects and 9 in state.effects  # efeito 0 não tem parâmetros; os demais têm
+    assert list(state.palettes[6]) == VENDOR_PALETTE and state.palette_recorded(6)
+    assert not state.palette_recorded(14)  # blocos 14-23 vêm zerados no K673 de fábrica: "sem cores gravadas"
+    assert state.config[0x20] == 0xAB and state.color_table_tail == bytes(8)
+
+
+def test_read_state_accepts_an_empty_color_table_but_never_a_gate_for_writes(tmp_path, monkeypatch):
+    monkeypatch.setattr(ucal, "config_dir", lambda: tmp_path)
+    io = _native_io()
+    io.colors[:] = bytes(0x200)
+    device = _device(io)
+    state = device.read_state()
+    assert all(not state.palette_recorded(e) for e in ucal.USER_COLOR_EFFECTS)
+    with pytest.raises(OSError, match="zerado"):  # gravar por cima de uma tabela vazia continua bloqueado
+        device.store_native_effect(5, None, palette=list(VENDOR_PALETTE), color_slot=0)
+
+
+def test_read_state_needs_identity_marker_and_stable_reads():
+    io = _native_io()
+    device = ucal.UcalProDevice(io, {})
+    with pytest.raises(PermissionError):
+        device.read_state()
+    device.signature, device.macro_supported = ucal.UCAL_PRO_SIGNATURE, True
+    io.config[0x0A] = 3
+    io.config[0x7E:0x80] = bytes(2)  # conteúdo presente, mas sem a assinatura do bloco de configuração
+    with pytest.raises(OSError, match="Assinatura"):
+        device.read_state()
+    io.config[:] = bytes(0x80)  # bloco inteiro zerado: também não vira "estado do teclado"
+    with pytest.raises(OSError, match="zerado"):
+        device.read_state()
+
+
+@pytest.mark.parametrize("effect_id", [i for i, (_n, off, _c) in ucal.NATIVE_EFFECTS.items() if off is not None])
+@pytest.mark.parametrize("speed,brightness", [(0.1, 0.0), (1.0, 0.25), (2.5, 0.5), (4.0, 1.0)])
+def test_store_then_read_state_round_trips_every_native_effect(tmp_path, monkeypatch, effect_id, speed, brightness):
+    """Gravar e ler usam a mesma codificação: o que se grava é exatamente o que a leitura devolve."""
+    monkeypatch.setattr(ucal, "config_dir", lambda: tmp_path)
+    io = _native_io(marker=False)
+    device = _device(io)
+    _n, offset, has_color = ucal.NATIVE_EFFECTS[effect_id]
+    palette = [RGB(11 + i, 22 + i, 33 + i) for i in range(7)] if effect_id in ucal.USER_COLOR_EFFECTS else None
+    slot = 3 if has_color else None
+    device.store_native_effect(effect_id, None, brightness=brightness, speed=speed, palette=palette, color_slot=slot)
+    state = device.read_state()
+    assert state.effect == effect_id
+    level, speed_level, nibble = ucal.effect_levels(effect_id, brightness, speed, slot)
+    assert state.effects[effect_id] == ucal.EffectSetting(level, speed_level, nibble)
+    if palette is not None:
+        assert list(state.palettes[effect_id]) == palette
+    assert state.config[0x09] == 0
+
+
+def test_store_frame_then_read_state_round_trips_the_per_key_image(tmp_path, monkeypatch):
+    monkeypatch.setattr(ucal, "config_dir", lambda: tmp_path)
+    io = _native_io()
+    io.config[0x0A] = 3
+    device = _device(io)
+    n = device.zones[0].led_count
+    frame = [RGB((i * 5) % 256, (i * 11) % 256, (i * 17) % 256) for i in range(n)]
+    device.store_frame({0: frame})
+    state = device.read_state()
+    assert state.is_custom and state.config[0x09] == 1
+    shown = device.colors_from_slots(state.per_key)
+    keys = device.zones[0].keys
+    for i, key in enumerate(keys):
+        if key:
+            assert shown[i] == ucal._quant(frame[i]), key  # a imagem volta com o arredondamento da gravação
+        else:
+            assert shown[i] == RGB(0, 0, 0)
+    assert device.image_matches(frame, state.per_key)
+    other = list(frame)
+    other[keys.index("A")] = RGB(1, 2, 3)
+    assert not device.image_matches(other, state.per_key)
+
+
+def test_per_key_planes_are_planar_rgb_and_the_codecs_are_inverse():
+    slots = {0: RGB(1, 2, 3), 5: RGB(250, 251, 252), 125: RGB(7, 8, 9)}
+    raw = ucal.encode_per_key(slots)
+    assert len(raw) == 0x17A and raw[0] == 1 and raw[0x7E] == 2 and raw[0xFC] == 3  # planar R, G, B
+    decoded = ucal.decode_per_key(raw)
+    assert all(decoded[n] == c for n, c in slots.items()) and decoded[1] == RGB(0, 0, 0)
+    with pytest.raises(ValueError):
+        ucal.encode_per_key({126: RGB(1, 1, 1)})

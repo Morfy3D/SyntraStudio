@@ -15,6 +15,7 @@ import json
 import logging
 import threading
 import time
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
@@ -42,6 +43,7 @@ PALETTE_SLOTS = 7       # slot 0 = cor do usuário; 1-6 = predefinidas do firmwa
 PALETTE_BLOCK = 21      # bytes por efeito na tabela de cores
 MULTICOLOR_SLOT = 7     # nibble 7 = o efeito percorre todas as cores
 CUSTOM_EFFECT_ID = 21
+PER_KEY_LENGTH = 0x17A                         # 3 planos de 126 bytes; o relatório declara 0x180
 COLOR_TABLE_LENGTH = 0x200                    # 24 blocos de 21 bytes (504) + 8 bytes finais
 COLOR_BLOCKS_LENGTH = 24 * PALETTE_BLOCK
 # Fim da tabela como o fabricante GRAVA (captura do 0x0A): a assinatura 5A A5 fica em 506-507.
@@ -80,6 +82,95 @@ MACRO_PAGE_SIZE = 512
 MACRO_MAX_PAGES = 1  # catálogo em uma página de 512 B (OemDrv via OpenAula); mais páginas não provadas
 KEYMAP_LAYERS = 3
 KEYMAP_PAYLOAD_SIZE = 504
+
+
+# ---------------------------------------------------------------- codificação do que o teclado guarda
+# Um só jeito de montar (gravar) e de ler (comparar) cada campo: o que a interface chama de "sincronizado" é
+# exatamente igual ao que a gravação escreve, inclusive arredondamentos e campos que só valem em alguns efeitos.
+def effect_levels(effect_id: int, brightness: float, speed: float, color_slot: int | None) -> tuple[int, int, int]:
+    """(brilho 0-4, velocidade 0-4, cor 0-7) como o teclado guarda o efeito nativo."""
+    _name, _offset, has_color = NATIVE_EFFECTS[effect_id]
+    level = max(0, min(LEVEL_MAX, round(float(brightness) * LEVEL_MAX)))
+    speed_level = max(0, min(LEVEL_MAX, round(float(speed))))
+    if has_color:
+        nibble = 0 if color_slot is None else max(0, min(MULTICOLOR_SLOT, int(color_slot)))
+    else:
+        nibble = MULTICOLOR_SLOT  # capturado nos efeitos sem seletor de cor
+    return level, speed_level, nibble
+
+
+def encode_effect_config(config: bytes, effect_id: int, brightness: float, speed: float,
+                         color_slot: int | None) -> bytes:
+    """Bloco 0x84 com o efeito nativo escolhido: só 0x0A, 0x09 e o par do efeito mudam; o resto é preservado."""
+    out = bytearray(config)
+    out[0x0A] = effect_id
+    out[0x09] = 0
+    offset = NATIVE_EFFECTS[effect_id][1]
+    if offset is not None:
+        level, speed_level, nibble = effect_levels(effect_id, brightness, speed, color_slot)
+        out[offset] = level
+        out[offset + 1] = (speed_level << 4) | nibble
+    return bytes(out)
+
+
+def encode_custom_config(config: bytes) -> bytes:
+    """Bloco 0x84 no modo por tecla (efeito 21); o resto do bloco é preservado."""
+    out = bytearray(config)
+    out[0x0A] = CUSTOM_EFFECT_ID
+    out[0x09] = 1
+    return bytes(out)
+
+
+def encode_per_key(slots: dict[int, RGB]) -> bytes:
+    """Três planos de 126 bytes (R, G, B), um byte por slot da grade do firmware (OpenAula: planar R/G/B)."""
+    per_key = bytearray(PER_KEY_LENGTH)
+    for n, c in slots.items():
+        if not 0 <= n < SLOTS:
+            raise ValueError(f"slot {n} fora de 0-{SLOTS - 1}")
+        per_key[n] = c.r
+        per_key[0x7E + n] = c.g
+        per_key[0xFC + n] = c.b
+    return bytes(per_key)
+
+
+def decode_per_key(per_key: bytes) -> list[RGB]:
+    """Inverso de encode_per_key: a cor de cada um dos 126 slots."""
+    if len(per_key) < PER_KEY_LENGTH:
+        raise ValueError("bloco por tecla incompleto")
+    return [RGB(per_key[n], per_key[0x7E + n], per_key[0xFC + n]) for n in range(SLOTS)]
+
+
+@dataclass(frozen=True)
+class EffectSetting:
+    """Parâmetros que o teclado guarda para um efeito nativo."""
+
+    brightness: int  # 0-4
+    speed: int       # 0-4
+    color: int       # 0-6 = uma das 7 cores do efeito; 7 = multicolor
+
+
+@dataclass(frozen=True)
+class UcalState:
+    """Tudo o que se recupera da memória do teclado (só leitura): a configuração inteira, não só o efeito ativo."""
+
+    effect: int                                  # id do efeito ativo em 0x0A (0-18 nativos; 21 = imagem por tecla)
+    effects: dict[int, EffectSetting]            # parâmetros guardados de cada efeito nativo
+    palettes: dict[int, tuple[RGB, ...]]         # as 7 cores de cada efeito que usa cores
+    per_key: bytes                               # planos por tecla (0x86), como o teclado devolveu
+    config: bytes                                # bloco 0x84 como veio
+    color_table_tail: bytes                      # 8 bytes finais da tabela de cores, como vieram
+
+    @property
+    def is_custom(self) -> bool:
+        return self.effect == CUSTOM_EFFECT_ID
+
+    @property
+    def is_native(self) -> bool:
+        return self.effect in NATIVE_EFFECTS
+
+    def palette_recorded(self, effect_id: int) -> bool:
+        """False quando o bloco do efeito está zerado: o teclado não tem cores gravadas para ele."""
+        return any(c.r or c.g or c.b for c in self.palettes.get(effect_id, ()))
 
 
 def templates() -> dict[str, bytes]:
@@ -454,17 +545,11 @@ class UcalProDevice(Device):
             config = self._read_checked_block(0x84, 0x80, 0x7E)
             old_per_key = self._read_raw_block(0x86, 0x17A)
             backup = self._backup_native_state(config, None, old_per_key)
-            per_key = bytearray(0x17A)
-            for n, c in slots.items():
-                per_key[n] = c.r
-                per_key[0x7E + n] = c.g
-                per_key[0xFC + n] = c.b
+            per_key = bytearray(encode_per_key(slots))
             self._write_block(0x06, bytes(per_key), declared_length=0x180)
-            if self._read_raw_block(0x86, 0x17A) != bytes(per_key):
+            if self._read_raw_block(0x86, PER_KEY_LENGTH) != bytes(per_key):
                 raise OSError(f"O teclado não confirmou a imagem por tecla; backup salvo em {backup.name}.")
-            mutable_config = bytearray(config)
-            mutable_config[0x0A] = CUSTOM_EFFECT_ID
-            mutable_config[0x09] = 1
+            mutable_config = bytearray(encode_custom_config(config))
             self._write_block(0x04, bytes(mutable_config))
             if self._read_checked_block(0x84, 0x80, 0x7E) != bytes(mutable_config):
                 raise OSError(f"O teclado não confirmou o modo por tecla; backup salvo em {backup.name}.")
@@ -499,10 +584,13 @@ class UcalProDevice(Device):
                 raise OSError(f"Assinatura do bloco HID 0x{command:02X} não confere; gravação bloqueada.")
         return data
 
-    def _read_color_table(self) -> bytes:
-        """Tabela de cores (0x8A): duas leituras iguais e não zeradas; sem exigir a assinatura 5A A5."""
+    def _read_color_table(self, allow_empty: bool = False) -> bytes:
+        """Tabela de cores (0x8A): duas leituras iguais e não zeradas; sem exigir a assinatura 5A A5.
+
+        Só a leitura de estado (allow_empty) aceita uma tabela inteira zerada: ela só mostra o que o teclado tem.
+        Qualquer gravação continua exigindo uma tabela com conteúdo."""
         data = self._read_raw_block(0x8A, COLOR_TABLE_LENGTH)
-        if not any(data[:COLOR_BLOCKS_LENGTH]):
+        if not allow_empty and not any(data[:COLOR_BLOCKS_LENGTH]):
             raise OSError("Bloco HID 0x8A veio zerado; gravação bloqueada.")
         log.info("Ucal Pro: tabela de cores lida; final (504-511) = %s", data[COLOR_BLOCKS_LENGTH:].hex(" "))
         return data
@@ -570,6 +658,46 @@ class UcalProDevice(Device):
         slot = config[NATIVE_EFFECTS[effect_id][1] + 1] & 0x0F
         return colors, min(slot, MULTICOLOR_SLOT)
 
+    def read_state(self) -> UcalState:
+        """Lê a memória do teclado inteira que se consegue recuperar. Só leitura: nada é gravado.
+
+        A configuração (0x84, com a assinatura 5A A5), a tabela de cores (0x8A, sem exigir a assinatura) e a imagem
+        por tecla (0x86). Cada bloco só vale com duas leituras iguais; o que o teclado não devolve não é inventado."""
+        if not self.macro_supported or self.signature != UCAL_PRO_SIGNATURE:
+            raise PermissionError(self.macro_status)
+        config = self._read_checked_block(0x84, 0x80, 0x7E)
+        table = self._read_color_table(allow_empty=True)
+        per_key = self._read_raw_block(0x86, PER_KEY_LENGTH)
+        effects = {}
+        for effect_id, (_name, offset, _has_color) in NATIVE_EFFECTS.items():
+            if offset is not None:
+                effects[effect_id] = EffectSetting(config[offset], config[offset + 1] >> 4, config[offset + 1] & 0x0F)
+        palettes = {}
+        for effect_id in USER_COLOR_EFFECTS:
+            base = effect_id * PALETTE_BLOCK
+            palettes[effect_id] = tuple(RGB(*table[base + 3 * k: base + 3 * k + 3]) for k in range(PALETTE_SLOTS))
+        return UcalState(config[0x0A], effects, palettes, bytes(per_key), bytes(config),
+                         bytes(table[COLOR_BLOCKS_LENGTH:]))
+
+    def _key_slots(self) -> list[int | None]:
+        """Slot do firmware de cada célula da zona (calibração da pessoa; o resto usa o mapa provisório)."""
+        used = set(self.mapping.values())
+        prov = {k: n for k, n in default_mapping().items() if n not in used}
+        return [self.mapping.get(key, prov.get(key)) if key else None for key in self._zone.keys]
+
+    def colors_from_slots(self, per_key: bytes) -> list[RGB]:
+        """Imagem por tecla lida do teclado -> cor de cada célula da zona (célula sem tecla = preto)."""
+        planes = decode_per_key(per_key)
+        return [planes[n] if n is not None and 0 <= n < SLOTS else RGB(0, 0, 0) for n in self._key_slots()]
+
+    def image_matches(self, frame: list[RGB], per_key: bytes) -> bool:
+        """A imagem que seria gravada (com o mesmo arredondamento da gravação) é a que está no teclado?
+
+        Só compara os slots que a gravação escreve; o que o teclado tem em slots sem tecla não conta."""
+        planes = decode_per_key(per_key)
+        wanted = {n: _quant(c) for n, c in self.slots_for(frame).items()}
+        return all(planes[n] == c for n, c in wanted.items())
+
     def store_native_effect(self, effect_id: int, color: RGB | None = None,
                             brightness: float = 1.0, speed: float = 1.0,
                             palette: list[RGB] | None = None, color_slot: int | None = None) -> Path:
@@ -581,7 +709,7 @@ class UcalProDevice(Device):
 
         config = self._read_checked_block(0x84, 0x80, 0x7E)
         per_key = self._read_raw_block(0x86, 0x17A)
-        name, offset, has_color = NATIVE_EFFECTS[effect_id]
+        _name, _offset, has_color = NATIVE_EFFECTS[effect_id]
         color_table = None
         old_color_table = None
 
@@ -599,17 +727,7 @@ class UcalProDevice(Device):
                 mutable[palette_offset:palette_offset + 3] = bytes([color.r, color.g, color.b])
             color_table = self._color_table_for_write(bytes(mutable))
 
-        mutable_config = bytearray(config)
-        mutable_config[0x0A] = effect_id
-        mutable_config[0x09] = 0
-        if offset is not None:
-            mutable_config[offset] = max(0, min(LEVEL_MAX, round(float(brightness) * LEVEL_MAX)))
-            speed_level = max(0, min(LEVEL_MAX, round(float(speed))))
-            if has_color:
-                color_nibble = 0 if color_slot is None else max(0, min(MULTICOLOR_SLOT, int(color_slot)))
-            else:
-                color_nibble = MULTICOLOR_SLOT  # capturado nos efeitos sem seletor de cor
-            mutable_config[offset + 1] = (speed_level << 4) | color_nibble
+        mutable_config = bytearray(encode_effect_config(config, effect_id, brightness, speed, color_slot))
 
         backup_path = self._backup_native_state(config, old_color_table, per_key)
         if color_table is not None and color_table[:COLOR_BLOCKS_LENGTH] != old_color_table[:COLOR_BLOCKS_LENGTH]:
