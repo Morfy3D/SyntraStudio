@@ -9,6 +9,10 @@ Evidência dos IDs conhecidos (``KNOWN_USB``): o instalador do "Redragon K619-RG
 um ``Cfg.ini`` com ``VID=0x25A7``, ``PID=0xFA35`` e ``PID2=0xFA34`` (lido sem executar nada). O ``25A7:FA34`` também está
 na lista USB do usuário, e ele confirmou que ``3554:FA09`` é o mesmo mouse (outro modo de conexão). O ``04D9:FC5D`` é do
 software "M720-RGB" (outro mouse) e não é o do M686. Qualquer outro mouse vem na lista com o VID:PID dele.
+
+O Rapoo VT9 PRO vem do instalador "Rapoo Game Dev Driver" 1.6.29 (lido sem executar): ``rapoo_model.PIDS`` guarda o PID de cada
+variante (VID ``24AE``). Um receptor 2.4G desses expõe interface de teclado além da de mouse; como ``KNOWN_USB`` é conferido antes
+da classe do Windows, ele vira o mouse (e não o card "Teclado Genérico").
 """
 
 from __future__ import annotations
@@ -20,6 +24,8 @@ import sys
 import unicodedata
 from dataclasses import dataclass, field
 
+from . import rapoo_model
+
 # (VID, PID) -> (tipo, nome, de onde vem a informação)
 KNOWN_USB: dict[tuple[str, str], tuple[str, str, str]] = {
     ("04D9", "FC5D"): ("mouse", "Redragon Vampire M720 (software M720-RGB)", "ID usado pelo software M720-RGB; não é o do M686"),
@@ -29,11 +35,13 @@ KNOWN_USB: dict[tuple[str, str], tuple[str, str, str]] = {
     ("0ECB", "205C"): ("headset", "JBL Quantum 610", "ID da lista USB do usuário; o driver da JBL lista 0ECB:205C como Quantum 610"),
     ("258A", "0049"): ("keyboard", "Redragon Horus K619 RGB", "ID do Cfg.ini do software oficial K619-RGB v1.6.6 (VID=0x258A, PID=0x0049)"),
     ("046D", "C05A"): ("mouse", "Logitech M90", "ID 046D:C05A = M90/M100 na lista pública usb.ids; mouse sem software nem luz"),
+    **rapoo_model.known_usb(),
 }
 # único mouse cujo protocolo o Syntra conhece (leitura/gravação, bateria): os outros só têm os ajustes do Windows
 M686_NAME = "Redragon Vampire Elite M686"
 GENERIC_KEYBOARD = "Teclado Genérico"
 K619_NAME = "Redragon Horus K619 RGB"
+RAPOO_NAME = rapoo_model.NAME
 # trechos do nome que identificam o aparelho mesmo sem ID conhecido: (trecho, tipo, nome mostrado)
 NAME_RULES: tuple[tuple[str, str, str], ...] = (
     ("m686", "mouse", "Redragon Vampire Elite M686"),
@@ -114,6 +122,11 @@ class Peripheral:
     def controllable(self) -> bool:
         """Só o M686 tem protocolo no Syntra (DPI, bateria, luz em estudo); mouse comum só tem os ajustes do Windows."""
         return self.kind == "mouse" and self.name == M686_NAME
+
+    @property
+    def rapoo(self) -> bool:
+        """Rapoo VT9 PRO: só rascunho das funções do software oficial (``rapoo_model``); nada é enviado ao mouse."""
+        return self.kind == "mouse" and self.name == RAPOO_NAME
 
     @property
     def key(self) -> str:

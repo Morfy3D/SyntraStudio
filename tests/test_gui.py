@@ -2024,3 +2024,80 @@ def test_k619_light_custom_start_does_not_apply_brightness_twice(qapp, window, t
     assert page.draft.keys["W"] == "#ff0000"                  # cor cheia: o brilho de 50% entra só na prévia
     shown = page.keys.colors[page.index["W"]]
     assert (shown.r, shown.g, shown.b) == (128, 0, 0) or shown.r in (127, 128)
+
+
+def _rapoo_found(pid="1200"):
+    from syntra_studio import inventory
+
+    raw = {"pnp": [{"FriendlyName": "Dispositivo de Entrada USB", "InstanceId": f"USB\\VID_24AE&PID_{pid}\\5", "Class": "HIDClass",
+                    "Desc": "2.4G Wireless Receiver"},
+                   {"FriendlyName": "Teclado HID", "InstanceId": f"HID\\VID_24AE&PID_{pid}&MI_00\\6", "Class": "Keyboard"},
+                   {"FriendlyName": "Mouse compatível com HID", "InstanceId": f"HID\\VID_24AE&PID_{pid}&MI_01\\7", "Class": "Mouse"}]}
+    return inventory.parse(raw).peripherals
+
+
+def test_rapoo_receiver_is_a_mouse_card_and_survives_the_keyboard_rule(qapp, window, monkeypatch):
+    """O receptor 24AE:1200 também expõe teclado: continua o mouse, mesmo quando o Syntra já controla um teclado."""
+    found = _rapoo_found()
+    monkeypatch.setattr(window, "_controls_keyboard", lambda: True)
+    window._periph_done(found)
+    assert [(p.kind, p.name) for p in window.peripherals] == [("mouse", "Rapoo VT9 PRO")]
+    assert f"periph:{found[0].key}" in window.nav_items
+
+
+def test_rapoo_page_is_a_draft_that_never_writes_and_follows_the_variant(qapp, window):
+    from pathlib import Path
+
+    from syntra_studio import rapoo_model as rm
+    from syntra_studio.gui import device_photos as dp
+    from syntra_studio.gui.rapoo_panel import RapooPanel
+
+    found = _rapoo_found("1200")
+    window._periph_done(found)
+    window.go(f"periph:{found[0].key}")
+    page = window.periph_page
+    panel = page.panel
+    assert isinstance(panel, RapooPanel) and panel.variant.key == "hsdm"
+    assert not panel.write_btn.isEnabled() and "rascunho" in panel.state_pill.text().lower()
+    assert set(panel.polling.buttons) == {"125", "250", "500", "1000", "2000", "4000", "8000"}
+    assert Path(dp.library_photo(found[0].name, found[0].location)).name == "rapoo-vt9-pro.png"
+    # editar: DPI, polling, botão e macro; sair da página não perde a edição
+    panel.polling.buttons["8000"].click()
+    panel.dpi_rows[1]["x"].setValue(1250)
+    panel._macro_new()
+    ix = panel.button_rows[13]["act"].findData(rm.MACRO_FUNC)
+    panel.button_rows[13]["act"].setCurrentIndex(ix)
+    panel.dpi_rows[0]["on"].setChecked(False)
+    window.go("all")
+    saved = rm.Draft.from_dict(window.prefs.devices[found[0].key]["rapoo"], panel.variant)
+    assert saved.polling == 8000 and saved.dpi[1].x == 1250 and not saved.dpi[0].enabled
+    assert saved.buttons[13] == rm.MACRO_FUNC and saved.macro_of[13] == 0 and len(saved.macros) == 1
+    window.go(f"periph:{found[0].key}")
+    again = window.periph_page.panel
+    assert again.draft.polling == 8000 and again.polling.buttons["8000"].isChecked()
+    assert again.dpi_rows[1]["x"].value() == 1250 and not again.dpi_rows[0]["on"].isChecked()
+    # o último estágio ligado não desliga
+    for i in range(1, 7):
+        again.dpi_rows[i]["on"].setChecked(False)
+    assert again.draft.enabled_dpi() == [6] and again.draft.dpi_active == 6 and again.dpi_rows[6]["on"].isChecked()
+    # a página nunca abre HID
+    import sys
+
+    assert "hidwin" not in vars(sys.modules["syntra_studio.gui.rapoo_panel"])
+    again.flush()
+
+
+def test_rapoo_classic_variant_has_only_1000_hz_and_restore_resets_the_draft(qapp, window):
+    from syntra_studio import rapoo_model as rm
+
+    found = _rapoo_found("418A")
+    window._periph_done(found)
+    window.go(f"periph:{found[0].key}")
+    panel = window.periph_page.panel
+    assert panel.variant.key == "classic" and set(panel.polling.buttons) == {"125", "250", "500", "1000"}
+    panel.polling.buttons["250"].click()
+    panel.straight.setChecked(True)
+    assert panel.draft.polling == 250 and panel.draft.straight_line
+    panel._restore()
+    assert panel.draft.to_dict() == rm.Draft.defaults(panel.variant).to_dict() and not panel.straight.isChecked()
+    panel.flush()

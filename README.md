@@ -33,7 +33,7 @@ O foco de distribuição e suporte do projeto é **Windows 10 e Windows 11 (64 b
 
 > **Versão do código:** veja `__version__` em `syntra_studio/__init__.py` (o `pyproject.toml` lê dali). Cada versão publicada gera a Release `vX.Y.Z` com o instalador.
 >
-> **Sobre o que foi testado:** a suíte automatizada roda no CI do Windows, mas boa parte do hardware (mouse Redragon M686, JBL Quantum 610, teclado genérico, controles, Isengard 360 mm) **ainda não foi validada em equipamento real**. As seções abaixo dizem o que está implementado e o que ainda é rascunho ou hipótese.
+> **Sobre o que foi testado:** a suíte automatizada roda no CI do Windows, mas boa parte do hardware (mouse Redragon M686, mouse Rapoo VT9 PRO, JBL Quantum 610, teclado genérico, controles, Isengard 360 mm) **ainda não foi validada em equipamento real**. As seções abaixo dizem o que está implementado e o que ainda é rascunho ou hipótese.
 
 ## Funcionalidades
 
@@ -240,6 +240,7 @@ A aba **Dispositivos** mostra, além dos aparelhos controláveis, periféricos d
 |---|---|
 | **Teclado Genérico** (qualquer teclado USB que o Syntra não controla) | Página com Tecla de Aderência, Num/Scroll/Caps Lock, **macros** e **auto clique** (ver abaixo). Tudo é software no Windows; nada é enviado ao teclado. |
 | **Redragon Horus K619 RGB** (`258A:0049`) | Reconhecido por ID e nome, com foto própria e as funções de software do teclado genérico. A luz ainda não é controlada (protocolo não mapeado). Ver [docs/hardware/redragon-k619.md](docs/hardware/redragon-k619.md). |
+| **Rapoo VT9 PRO** (`24AE:418A`, `185A`, `1601`, `4146`, `1616`, `1861`, `4400`, `1200`, `4411`, `1211`) | Reconhecido por ID (cabo e receptor viram um card só, com foto própria). Página com as funções do software oficial da Rapoo (DPI de 7 estágios, botões, polling até 8000 Hz conforme o modelo, LOD, debounce, macros) **só como rascunho: nada é enviado ao mouse**, porque o protocolo ainda não foi decifrado. O VT9 PRO não tem luz controlável no software. Ver [docs/hardware/rapoo-vt9-pro.md](docs/hardware/rapoo-vt9-pro.md). |
 | **Mouse Redragon Vampire Elite M686** | Página com abas Luz/DPI/Botões/Macros/Avançado. **Hoje só o DPI é gravado no mouse**, pelo botão "Gravar no mouse" (lê, confirma, grava bloco a bloco numa lista branca, relê e compara). Luz, polling, botões e macros ficam em rascunho até o mapa de memória ser confirmado. Escrita ainda não testada no mouse real. Ver [docs/hardware/redragon-m686-mouse.md](docs/hardware/redragon-m686-mouse.md). |
 | **Outros mouses** (ex.: Logitech M90) | Apenas os ajustes do Windows (velocidade do ponteiro, aceleração, rolagem, duplo clique). |
 | **Fone JBL Quantum 610** | Reconhecido pelo nome; o protocolo de luz ainda não foi encontrado. Ver [docs/hardware/jbl-quantum-610.md](docs/hardware/jbl-quantum-610.md). |

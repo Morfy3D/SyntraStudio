@@ -8,6 +8,7 @@ from PySide6.QtWidgets import QHBoxLayout, QSlider, QWidget
 from .. import inventory, winmouse
 from .device_photos import photo_menu
 from .mouse_panel import MousePanel
+from .rapoo_panel import RapooPanel
 from .pages import page_base, section
 from .widgets import ThemedWidget, ToggleSwitch, button, label, paint_device_card
 
@@ -87,6 +88,9 @@ class PeriphPage(QWidget):
                 lay.addWidget(note)
         elif periph.controllable:
             self.panel = MousePanel(win, self.dev_id)
+            lay.addWidget(self.panel)
+        elif periph.rapoo:
+            self.panel = RapooPanel(win, self.dev_id, periph.ids)
             lay.addWidget(self.panel)
         elif periph.kind == "mouse":
             plain, pl = section("Recursos do aparelho", "O que o Syntra controla neste mouse.")

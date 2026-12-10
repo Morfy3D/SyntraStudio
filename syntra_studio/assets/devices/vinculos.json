@@ -92,5 +92,18 @@
   ],
   "teclado-generico.png": [
     "nome:Teclado Genérico"
+  ],
+  "rapoo-vt9-pro.png": [
+    "usb:24AE:418A",
+    "usb:24AE:185A",
+    "usb:24AE:1601",
+    "usb:24AE:4146",
+    "usb:24AE:1616",
+    "usb:24AE:1861",
+    "usb:24AE:4400",
+    "usb:24AE:1200",
+    "usb:24AE:4411",
+    "usb:24AE:1211",
+    "contem:VT9 PRO"
   ]
 }
