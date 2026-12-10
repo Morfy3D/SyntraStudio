@@ -63,3 +63,8 @@ antes, lista branca e releitura, como foi feito no mouse M686. Não gravar palpi
   do ID 6. Sem isso qualquer escrita seria palpite, e escrever páginas de memória erradas pode deixar o teclado sem teclas.
 - Próximo passo seguro: ler os comandos de **leitura** (sem gravar), comparar com uma leitura real do teclado e só então gravar com lista
   branca, releitura e backup, como no M686.
+
+
+## Luz no Syntra (rascunho)
+
+A aba de luz do K619 (`syntra_studio/gui/k619_light.py`) já tem os 22 modos do software oficial (ordem e nomes do `Text/Portuguese/text.xml`), ajustes de cor/brilho/velocidade/direção e o teclado ABNT2 inteiro para selecionar e pintar tecla por tecla. É só rascunho salvo em `k619-luz.json`; a animação é uma aproximação (a mesma prévia do Ucal Pro) e **nada é enviado ao teclado**. A gravação só entra depois que os blocos `0xC6`/`0xD8` forem decifrados com uma leitura real, com lista branca, releitura e backup.

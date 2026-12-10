@@ -65,6 +65,11 @@ class PeriphPage(QWidget):
         if periph.kind == "keyboard":
             from .keyboard_boxes import AutoClickBox, MacrosBox, StickyLocksBox
 
+            if periph.name == inventory.K619_NAME:
+                from . import k619_light
+
+                self.k619_light = k619_light.build(win)
+                lay.addWidget(self.k619_light)
             self.keys_box = StickyLocksBox(win)
             lay.addWidget(self.keys_box)
             lay.addWidget(MacrosBox(win))

@@ -1860,3 +1860,87 @@ def test_k619_read_button_asks_first_and_saves_the_dump(qapp, window, monkeypatc
     saved = list(tmp_path.glob("k619-leitura-*.txt"))
     assert len(saved) == 1 and "sem teclado" in saved[0].read_text(encoding="utf-8")
     assert k619_box is not None
+
+
+def _k619_light(qapp, window, tmp_path, monkeypatch):
+    from syntra_studio import k619_model as km
+    from syntra_studio.gui import k619_light
+
+    monkeypatch.setattr(km, "path", lambda: tmp_path / "k619-luz.json")
+    page = k619_light.build(window)
+    window.resize(1280, 900)
+    page.show()
+    return page, km
+
+
+def test_k619_light_modes_paint_select_and_persist(qapp, window, tmp_path, monkeypatch):
+    from syntra_studio.color import RGB
+
+    page, km = _k619_light(qapp, window, tmp_path, monkeypatch)
+    z = page.zone
+    # o seletor tem os 22 modos e escolher um muda o rascunho
+    assert len(page.tiles.buttons) == 22
+    page._set_mode(5)
+    assert page.draft.mode == 5 and page.speed.isEnabled() and not page.dir_label.isEnabled()
+    page._set_mode(14)
+    assert page.direction.isEnabled()
+    page._set_mode(3)
+    assert not page.color.isEnabled()                      # arco-íris não tem cor
+    # pintar uma tecla vira Personalizado e usa a cor escolhida
+    page._set_mode(1)
+    page.draft.color = "#ff0000"
+    page._key_clicked(page.index["Q"])
+    assert page.draft.mode == km.CUSTOM and page.draft.keys["Q"] == "#ff0000"
+    # selecionar várias teclas e aplicar a cor
+    page._set_tool("select")
+    for k in ("W", "E", "R"):
+        page._key_clicked(page.index[k])
+    assert page.keys.selected == {page.index[k] for k in ("W", "E", "R")}
+    page.draft.color = "#00ff00"
+    page._apply_selection()
+    assert [page.draft.keys[k] for k in "WER"] == ["#00ff00"] * 3 and page.draft.keys["Q"] == "#ff0000"
+    page._select_all()
+    assert len(page.keys.selected) == sum(1 for k in z.keys if k)
+    page._select_none()
+    assert not page.keys.selected and not page.btn_apply.isEnabled()
+    # a tela mostra a cor de cada tecla
+    assert page.keys.colors[page.index["Q"]] == RGB(255, 0, 0)
+    # ferramentas em massa
+    page._fill_all()
+    assert set(page.draft.keys.values()) == {"#00ff00"} and len(page.draft.keys) == len(km.key_names())
+    page._rainbow()
+    assert len(set(page.draft.keys.values())) > 10
+    page._clear_all()
+    assert page.draft.keys == {}
+    # persiste (com atraso) e volta igual
+    page._set_mode(km.CUSTOM)
+    page._save_timer.stop()
+    page._save()
+    assert km.load(tmp_path / "k619-luz.json").mode == km.CUSTOM
+
+
+def test_k619_light_only_draft_never_writes_to_the_keyboard(qapp, window, tmp_path, monkeypatch):
+    from syntra_studio import k619_hid
+
+    page, km = _k619_light(qapp, window, tmp_path, monkeypatch)
+    called = []
+    monkeypatch.setattr(k619_hid, "read_keyboard", lambda *a, **k: called.append("read"))
+    monkeypatch.setattr(k619_hid.WinTransport, "send_command", lambda *a, **k: called.append("send") or False, raising=False)
+    for _ in range(5):
+        page._set_mode(21)
+        page._fill_all()
+    assert not called
+    assert not page.store_btn.isEnabled()
+
+
+def test_k619_page_shows_light_editor_first(qapp, window):
+    from syntra_studio import inventory
+    from syntra_studio import k619_model as km
+
+    raw = {"pnp": [{"FriendlyName": "Teclado HID padrão", "InstanceId": "HID\\VID_258A&PID_0049&MI_00\\7", "Class": "Keyboard"}]}
+    found = inventory.parse(raw).peripherals
+    window._periph_done(found)
+    window.go(f"periph:{found[0].key}")
+    page = window.periph_page
+    assert page.k619_light.draft.mode in {i for i, _ in km.MODES}
+    assert len(page.k619_light.tiles.buttons) == 22 and not page.k619_light.store_btn.isEnabled()
