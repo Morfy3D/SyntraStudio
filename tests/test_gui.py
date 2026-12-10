@@ -1277,7 +1277,7 @@ def test_mouse_and_headset_cards_appear_in_strip_and_home(qapp, window, monkeypa
     mouse = next(p for p in found if p.ids == "25A7:FA35")
     win.go(f"periph:{mouse.key}")
     assert win.current == f"periph:{mouse.key}" and win.strip.isVisibleTo(win)
-    assert "ainda não envia nada ao mouse" in " ".join(w.text() for w in win.periph_page.findChildren(type(win.dev_empty)))
+    assert "ainda não grava nada no mouse" in " ".join(w.text() for w in win.periph_page.findChildren(type(win.dev_empty)))
     # o aparelho sumiu da lista do Windows: a tela volta para Todos
     win._periph_done([])
     assert win.current == "all" and not any(k.startswith("periph:") for k in win.nav_items)
@@ -1443,3 +1443,19 @@ def test_mouse_edit_is_saved_when_leaving_the_page_before_the_debounce(qapp, win
     assert win.periph_page.panel.prof.polling == 250
     win._periph_done(list(found))                                  # mesma lista do Windows: a página aberta não é refeita
     assert win.periph_page.panel.prof.polling == 250
+
+
+def test_mouse_panel_tabs_show_one_group_at_a_time(qapp, window):
+    from syntra_studio import inventory
+    from tests.test_inventory import RAW
+
+    win = window
+    found = inventory.parse(RAW).peripherals
+    win._periph_done(found)
+    win.go(f"periph:{next(p for p in found if p.kind == 'mouse').key}")
+    panel = win.periph_page.panel
+    assert set(panel.tab_pages) == {"light", "dpi", "buttons", "macros", "more"}
+    for key in panel.tab_pages:
+        panel.tabs.buttons[key].click()
+        assert [k for k, pg in panel.tab_pages.items() if not pg.isHidden()] == [key]
+    assert not panel.write_btn.isEnabled() and panel.state_pill.property("tone") == "warn"   # gravar só depois de confirmar o mapa

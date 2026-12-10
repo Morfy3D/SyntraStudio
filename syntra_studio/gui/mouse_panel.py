@@ -17,10 +17,11 @@ from PySide6.QtWidgets import (QColorDialog, QComboBox, QFileDialog, QGridLayout
 from .. import mouse_hid, mouse_model as mm
 from .effect_tiles import SWATCHES, EffectTiles, HueStrip, Swatch
 from .pages import section
-from .widgets import ChipGroup, LightBar, ToggleSwitch, button, label
+from .widgets import ChipGroup, LightBar, SegmentedTabs, ToggleSwitch, button, label
 
-NOTE = ("<b>Rascunho:</b> o Syntra Studio ainda não envia nada ao mouse (o protocolo do M686 está em estudo). "
-        "O que você escolher aqui fica guardado e será gravado no mouse quando o envio estiver confirmado.")
+NOTE = ("O Syntra Studio ainda não grava nada no mouse: falta confirmar, com uma leitura do seu mouse, onde cada ajuste "
+        "(luz, DPI, polling, botões) fica na memória dele. Aperte <b>Ler do mouse</b> (só leitura) e cole o resultado no chat. "
+        "Depois disso o botão <b>Gravar no mouse</b> grava tudo de uma vez, como no teclado.")
 
 
 class _DiagBridge(QObject):
@@ -54,11 +55,32 @@ class MousePanel(QWidget):
         col = QVBoxLayout(self)
         col.setContentsMargins(0, 0, 0, 0)
         col.setSpacing(16)
-        for build in (self._build_profile, self._build_light, self._build_dpi, self._build_buttons, self._build_polling,
-                      self._build_macros, self._build_diag):
-            col.addWidget(build())
+        col.addWidget(self._build_profile())
+        self.tabs = SegmentedTabs([("light", "Luz", "sparkles"), ("dpi", "DPI", "pulse"), ("buttons", "Botões", "mouse"),
+                                   ("macros", "Macros", "play"), ("more", "Avançado", "settings")], "light")
+        self.tabs.changed.connect(self.show_tab)
+        col.addWidget(self.tabs, 0, Qt.AlignLeft)
+        self.tab_pages: dict[str, QWidget] = {}
+        for key, builders in (("light", (self._build_light,)), ("dpi", (self._build_dpi,)),
+                              ("buttons", (self._build_buttons,)), ("macros", (self._build_macros,)),
+                              ("more", (self._build_polling, self._build_files))):
+            page = QWidget()
+            page.setObjectName("clear")
+            pl = QVBoxLayout(page)
+            pl.setContentsMargins(0, 0, 0, 0)
+            pl.setSpacing(16)
+            for build in builders:
+                pl.addWidget(build())
+            col.addWidget(page)
+            self.tab_pages[key] = page
         self._busy = False
+        self.show_tab("light")
         self._load()
+
+    def show_tab(self, key: str) -> None:
+        self.tabs.set_value(key)
+        for k, page in self.tab_pages.items():
+            page.setVisible(k == key)
 
     # -- estado ------------------------------------------------------------------------------------------------
     @property
@@ -116,22 +138,51 @@ class MousePanel(QWidget):
 
     # -- perfil ------------------------------------------------------------------------------------------------
     def _build_profile(self) -> QWidget:
-        box, bl = section("Perfil do mouse", "O mouse guarda 5 perfis, como no software do fabricante.", icon="mouse")
+        box, bl = section("Memória do mouse",
+                          "O mouse guarda 5 perfis. Edite à vontade: o que você escolher fica guardado aqui como rascunho.",
+                          icon="mouse")
+        self.state_pill = label("Rascunho: gravação ainda não liberada", "syncPill")
+        self.state_pill.setProperty("tone", "warn")
+        self.state_pill.setAccessibleName("Estado da gravação no mouse")
+        pill = QHBoxLayout()
+        pill.addWidget(self.state_pill)
+        pill.addStretch(1)
+        bl.addLayout(pill)
         bl.addWidget(label(NOTE, "small", wrap=True))
         self.profile_chips = ChipGroup([(str(i), p.name) for i, p in enumerate(self.draft.profiles)])
         self.profile_chips.changed.connect(self._pick_profile)
         bl.addWidget(self.profile_chips)
+        row = QHBoxLayout()
+        self.write_btn = button("Gravar no mouse", "primary")
+        self.write_btn.setEnabled(False)
+        self.write_btn.setToolTip("Liberado depois que uma leitura do seu mouse confirmar onde cada ajuste fica na memória dele.")
+        self.diag_read = button("Ler do mouse", tip="Envia ao mouse só comandos de LEITURA (como o software do fabricante faz ao abrir).")
+        self.diag_list = button("Listar interfaces HID", "quiet", tip="Só lê o que o Windows enumera; não envia nada.")
+        self.diag_copy = button("Copiar resultado", "quiet")
+        self.diag_read.clicked.connect(self._diag_read)
+        self.diag_list.clicked.connect(self._diag_list)
+        self.diag_copy.clicked.connect(lambda: QGuiApplication.clipboard().setText(self.diag_out.toPlainText()))
+        for b in (self.write_btn, self.diag_read, self.diag_list, self.diag_copy):
+            row.addWidget(b)
+        row.addStretch(1)
+        bl.addLayout(row)
+        self.diag_out = QPlainTextEdit()
+        self.diag_out.setReadOnly(True)
+        self.diag_out.setMinimumHeight(140)
+        self.diag_out.setVisible(False)
+        self.diag_out.setPlaceholderText("O resultado aparece aqui. Cole no chat para eu conferir.")
+        bl.addWidget(self.diag_out)
+        return box
+
+    def _build_files(self) -> QWidget:
+        box, bl = section("Perfil", "Nome, arquivo e padrão do perfil escolhido acima.", icon="settings")
         row = QHBoxLayout()
         for text, fn in (("Renomear", self._rename), ("Importar perfil…", self._import), ("Exportar perfil…", self._export),
                          ("Restaurar padrão", self._restore)):
             b = button(text, "quiet")
             b.clicked.connect(fn)
             row.addWidget(b)
-        self.write_btn = button("Gravar no mouse", "primary")
-        self.write_btn.setEnabled(False)
-        self.write_btn.setToolTip("Ainda sem protocolo confirmado: nada é enviado ao mouse.")
         row.addStretch(1)
-        row.addWidget(self.write_btn)
         bl.addLayout(row)
         return box
 
@@ -526,34 +577,13 @@ class MousePanel(QWidget):
             self._changed()
 
     # -- diagnóstico (somente leitura) -------------------------------------------------------------------------
-    def _build_diag(self) -> QWidget:
-        box, bl = section("Diagnóstico do mouse", "Só leitura: serve para conferir o que o Windows e o mouse mostram. "
-                          "Nada é gravado no mouse.", icon="pulse")
-        row = QHBoxLayout()
-        self.diag_list = button("Listar interfaces HID", "quiet", tip="Só lê o que o Windows enumera; não envia nada.")
-        self.diag_read = button("Ler memória do mouse", "quiet",
-                                tip="Envia ao mouse só comandos de LEITURA (como o software do fabricante faz ao abrir).")
-        self.diag_copy = button("Copiar resultado", "quiet")
-        self.diag_list.clicked.connect(self._diag_list)
-        self.diag_read.clicked.connect(self._diag_read)
-        self.diag_copy.clicked.connect(lambda: QGuiApplication.clipboard().setText(self.diag_out.toPlainText()))
-        for b in (self.diag_list, self.diag_read, self.diag_copy):
-            row.addWidget(b)
-        row.addStretch(1)
-        bl.addLayout(row)
-        self.diag_out = QPlainTextEdit()
-        self.diag_out.setReadOnly(True)
-        self.diag_out.setMinimumHeight(140)
-        self.diag_out.setPlaceholderText("O resultado aparece aqui. Cole no chat para eu conferir.")
-        bl.addWidget(self.diag_out)
-        return box
-
     def _diag_start(self, text: str, work) -> None:
         if self._diag_busy:
             return
         self._diag_busy = True
         self.diag_list.setEnabled(False)
         self.diag_read.setEnabled(False)
+        self.diag_out.setVisible(True)
         self.diag_out.setPlainText(text)
 
         def run() -> None:

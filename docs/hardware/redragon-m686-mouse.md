@@ -53,6 +53,14 @@
 - `0x2C + 4·i` fica junto dos logs "DpiX=/DpiY=" (provável tabela de estágios de DPI); `0x60 + 4·i` pode ser a cor de cada estágio
   (`ShowDpiColor=1` no Cfg.ini).
 - `Lowerdev.dll`: ainda falta ler `FindHidDevice`/`OpenHidDevice` (qual coleção abre, comprimentos do `HidP_GetCaps`).
+### Bloco de luz (**Hipótese**, só leitura de código; rotina do `OemDrv.exe` em `0x40b3f0`–`0x40b7xx`)
+- O endereço `0xA0` recebe 7 bytes: `[modo, A, B, C, código do efeito, código de velocidade/brilho, checksum]`, com
+  `checksum = (0x55 − soma(bytes 0..5)) & 0xFF` (para o modo 4 a constante é `0x51`). Os bytes 1-3 saem de três campos seguidos da
+  configuração em memória (`+0xA94`, `+0xA95`, `+0xA96`), provavelmente a cor R, G, B; os bytes 4 e 5 vêm de tabelas (`0x5CB237`: `00 ff e6
+  d2 be aa 96 82 6e 46 28`; `0x5CB243`: `00 19 32 4b 64 7d 96 af c8 e1 ff`) indexadas por dois campos de índice (`+0xA8C`, `+0xA90`).
+- Há ramos por modo (0 a 4); alguns **leem o bloco antes** (leitura de 7 bytes em `0xA0`) e outros gravam `0x58` (2 bytes). O mapeamento
+  exato modo ↔ efeito (Fixo, Respiração, Neon, Fluxo, Desligado) e brilho ↔ tabela **não** foi confirmado.
+- Por isso o Syntra não grava nada: o plano é ler `0xA0` com o mouse num estado conhecido do software oficial, comparar e só então liberar.
 ### Não decifrado
 - O mapa de memória da configuração (qual endereço é luz/DPI/polling/botões) e o formato dos dados dentro dele.
 - Se `TellDrvStatus` (cmd 2) precisa ser enviado antes da leitura, e como o mouse sem fio (tri-mode) responde estando desligado.
