@@ -35,6 +35,9 @@ class DeviceSettings:
     brightness: float = 1.0
     direction: int = 1
     custom: list[str] = field(default_factory=list)  # cores por LED (modo "pintar")
+    # Redragon Ucal: as 7 cores do efeito nativo (como no software do fabricante) e qual delas usar (7 = multicolor)
+    palette: list[str] = field(default_factory=list)
+    color_slot: int = 0
     # Saídas com efeito próprio: índice da zona -> {"mode", "colors", "speed", "brightness"}.
     # Zonas fora daqui seguem o efeito do dispositivo.
     zones: dict[str, dict] = field(default_factory=dict)

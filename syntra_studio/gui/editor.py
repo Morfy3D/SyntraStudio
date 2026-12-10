@@ -114,7 +114,9 @@ class Target:
 
 def settings_target(s) -> Target:
     def get():
-        return {"mode": s.mode, "colors": list(s.colors), "speed": s.speed, "brightness": s.brightness, "direction": s.direction}
+        return {"mode": s.mode, "colors": list(s.colors), "speed": s.speed, "brightness": s.brightness,
+                "direction": s.direction, "palette": list(getattr(s, "palette", [])),
+                "color_slot": getattr(s, "color_slot", 0)}
 
     def put(changes: dict):
         for k, v in changes.items():
@@ -212,6 +214,35 @@ class LightingEditor(QWidget):
         self.colors_box.setLayout(colors)
         colors.setContentsMargins(0, 0, 0, 0)
 
+        # Paleta de 7 cores do efeito nativo do teclado (Ucal): editar cada cor e escolher qual o efeito usa
+        self.palette_box = None
+        self.pal_buttons: list[ColorButton] = []
+        self.slot_chips = None
+        slots = int(getattr(device, "palette_slots", 0) or 0) if hw else 0
+        if slots:
+            self.palette_box = QWidget()
+            self.palette_box.setObjectName("clear")
+            pv = QVBoxLayout(self.palette_box)
+            pv.setContentsMargins(0, 0, 0, 0)
+            pv.setSpacing(8)
+            pv.addWidget(label("Cores do teclado", "field"))
+            grid = QGridLayout()
+            grid.setHorizontalSpacing(8)
+            grid.setVerticalSpacing(8)
+            for i in range(slots):
+                b = ColorButton("#ffffff", f"Cor {i + 1} do teclado", recent, pal)
+                b.changing.connect(lambda c, i=i: self._set_palette(i, c, final=False))
+                b.committed.connect(lambda c, i=i: self._set_palette(i, c, final=True))
+                self.pal_buttons.append(b)
+                grid.addWidget(b, i // 2, i % 2)
+            pv.addLayout(grid)
+            pv.addWidget(label("Cor que o efeito usa", "field"))
+            self.slot_chips = ChipGroup([(str(i), f"Cor {i + 1}") for i in range(slots)] + [(str(slots), "Multicolor")])
+            self.slot_chips.changed.connect(lambda k: self._set_slot(int(k)))
+            pv.addWidget(self.slot_chips)
+            pv.addWidget(label("As 7 cores são gravadas no teclado junto com o efeito, como no software do fabricante.",
+                               "small", wrap=True))
+
         self.bright_label = label("Brilho", "field")
         self.bright, self.bright_value, bright_row = self._slider("Brilho", 0, 100)
         self.speed_label = label("Velocidade", "field")
@@ -245,7 +276,7 @@ class LightingEditor(QWidget):
             self.no_colors = label("", "small", wrap=True)
             # filhos do editor até a tela posicionar: peça sem pai vira janela solta ao ficar visível
             for piece in (self.chips, self.hw, getattr(self, "hw_note", None), self.colors_label, self.colors_box,
-                          self.pad, self.no_colors, self.sliders, self.note):
+                          self.pad, self.no_colors, self.sliders, self.note, self.palette_box):
                 if piece is not None:
                     piece.setParent(self)
         else:
@@ -329,11 +360,21 @@ class LightingEditor(QWidget):
         self.direction.set_value(str(d.get("direction", 1) if d.get("direction") in (1, 2) else 1))
         self._block = False
         n = info["colors"]
-        self.colors_label.setVisible(n > 0)
-        self.colors_box.setVisible(n > 0)
+        use_palette = self.palette_box is not None and info["hw"] and n > 0
+        if self.palette_box is not None:
+            self.palette_box.setVisible(use_palette)
+            if use_palette:
+                self._block = True
+                pal = (list(d.get("palette") or []) + ["#ffffff"] * len(self.pal_buttons))[:len(self.pal_buttons)]
+                for b, c in zip(self.pal_buttons, pal):
+                    b.set_color(c)
+                self.slot_chips.set_value(str(min(int(d.get("color_slot", 0) or 0), len(self.pal_buttons))))
+                self._block = False
+        self.colors_label.setVisible(n > 0 and not use_palette)
+        self.colors_box.setVisible(n > 0 and not use_palette)
         self.c2.setVisible(n > 1)
         if self.pad is not None:
-            self.pad.setVisible(n > 0)
+            self.pad.setVisible(n > 0 and not use_palette)
             self.pad.hue.set_color(cs[0])
             self.no_colors.setText("A luz está desligada." if info["effect"] == "off" else
                                    "Este modo já traz as próprias cores.")
@@ -376,6 +417,25 @@ class LightingEditor(QWidget):
         if final:
             self.win.remember_color(color)
         self._put(changes, final)
+
+    def _palette_changes(self, palette: list[str], slot: int) -> dict:
+        active = palette[slot] if 0 <= slot < len(palette) else palette[0]
+        return {"palette": palette, "color_slot": slot, "colors": [active, *self.target.get()["colors"][1:2]]}
+
+    def _set_palette(self, i: int, color: str, final: bool) -> None:
+        d = self.target.get()
+        n = len(self.pal_buttons)
+        pal = (list(d.get("palette") or []) + ["#ffffff"] * n)[:n]
+        pal[i] = color
+        if final:
+            self.win.remember_color(color)
+        self._put(self._palette_changes(pal, min(int(d.get("color_slot", 0) or 0), n)), final)
+
+    def _set_slot(self, slot: int) -> None:
+        d = self.target.get()
+        n = len(self.pal_buttons)
+        pal = (list(d.get("palette") or []) + ["#ffffff"] * n)[:n]
+        self._put(self._palette_changes(pal, slot), True)
 
     def _slid(self, final: bool) -> None:
         self.bright_value.setText(f"{self.bright.value()}%")

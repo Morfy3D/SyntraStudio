@@ -784,6 +784,8 @@ class DevicePage(QWidget):
         colors, cl = section("Cores", icon="drop")
         cl.addWidget(self.editor.colors_box)
         cl.addWidget(self.editor.pad)
+        if self.editor.palette_box is not None:
+            cl.addWidget(self.editor.palette_box)
         cl.addWidget(self.editor.no_colors)
         cl.addStretch()
         side.addWidget(colors, 1)
@@ -885,6 +887,9 @@ class DevicePage(QWidget):
             lay.addWidget(dsec)
         lay.addStretch()
         self._hw = mode_info(d, win.manager.settings(d).mode)["hw"]
+        self._palette_loaded: str | None = None
+        if getattr(d, "kind", "") == "ucal":
+            QTimer.singleShot(0, self._sync_ucal_palette)
         self.refresh()
 
     def _arrange(self, narrow: bool) -> None:
@@ -903,6 +908,37 @@ class DevicePage(QWidget):
         self._arrange(self.width() < 1100)
         self.art.setVisible(self.width() >= 960)
 
+    def _sync_ucal_palette(self) -> None:
+        """Traz do teclado as 7 cores do efeito nativo escolhido (leitura apenas; não grava nada)."""
+        d = self.device
+        settings = self.win.manager.settings(d)
+        info = mode_info(d, settings.mode)
+        effect = str(info["effect"])
+        if (not info["hw"] or not info["colors"] or not effect.startswith("native_")
+                or effect == self._palette_loaded or not getattr(d, "macro_supported", False)):
+            return
+        self._palette_loaded = effect
+        effect_id = int(effect.removeprefix("native_"))
+
+        def done(result, exc):
+            if exc is not None or result is None:
+                self._palette_loaded = None
+                if not settings.palette:
+                    settings.palette = ["#ff0000", "#00ff00", "#0000ff", "#ffff00", "#ff00ff", "#00ffff", "#ffffff"]
+                    self.editor.refresh()
+                self.win.toast(f"Não foi possível ler as cores do teclado: {exc}", "error")
+                return
+            if self.win.manager.settings(d).mode != settings.mode or str(mode_info(d, settings.mode)["effect"]) != effect:
+                return  # a pessoa trocou de efeito enquanto lia
+            colors, slot = result
+            settings.palette = [c.to_hex() for c in colors]
+            settings.color_slot = slot
+            active = colors[slot] if slot < len(colors) else colors[0]
+            settings.colors = [active.to_hex(), *settings.colors[1:2]]
+            self.editor.refresh()
+
+        self.win.worker.submit(lambda: d.read_effect_palette(effect_id), done)
+
     def _store_ucal_memory(self) -> None:
         """Grava a configuração atual uma única vez, mediante confirmação explícita."""
         settings = self.win.manager.settings(self.device)
@@ -916,8 +952,12 @@ class DevicePage(QWidget):
             effect_id = int(str(info["effect"]).removeprefix("native_"))
             colors = list(settings.colors) or ["#ffffff"]
             color = RGB.from_hex(colors[0]) if info["colors"] else None
+            palette = ([RGB.from_hex(c) for c in settings.palette]
+                       if len(settings.palette) == getattr(self.device, "palette_slots", 0) and info["colors"] else None)
+            slot = int(settings.color_slot) if palette is not None else None
             job = lambda: self.device.store_native_effect(
-                effect_id, color, brightness=float(settings.brightness), speed=float(settings.speed)
+                effect_id, color, brightness=float(settings.brightness), speed=float(settings.speed),
+                palette=palette, color_slot=slot
             )
             success = f"Modo RGB nativo {info['name']} gravado na memória do Ucal Pro."
         else:
@@ -958,6 +998,7 @@ class DevicePage(QWidget):
 
     def _changed(self, final: bool) -> None:
         if getattr(self.device, "kind", "") == "ucal":
+            self._sync_ucal_palette()
             self.win._save_timer.start()
             if self.ucal is not None:
                 self.ucal.mark_pending()

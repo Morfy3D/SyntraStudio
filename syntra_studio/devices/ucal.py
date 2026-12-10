@@ -38,6 +38,9 @@ UCAL_PRO_SIGNATURE = bytes.fromhex("030000000189")
 # Tabela de parâmetros: offset 0x38 + 2*id (brilho; velocidade no nibble alto do byte seguinte; nibble 7 = multicolor).
 # (nome, offset, tem_cor): "tem_cor" vem da coluna "color" do LedOpt; 3, 15, 16 e 17 não têm seletor de cor.
 LEVEL_MAX = 4
+PALETTE_SLOTS = 7       # slot 0 = cor do usuário; 1-6 = predefinidas do firmware (OpenAula)
+PALETTE_BLOCK = 21      # bytes por efeito na tabela de cores
+MULTICOLOR_SLOT = 7     # nibble 7 = o efeito percorre todas as cores
 CUSTOM_EFFECT_ID = 21
 
 
@@ -279,6 +282,7 @@ class UcalProDevice(Device):
 
     kind = "ucal"
     static_only = True
+    palette_slots = PALETTE_SLOTS  # a página mostra as 7 cores de cada efeito nativo
 
     def __init__(self, transport, mapping: dict[str, int] | None = None) -> None:
         super().__init__(_NoTransport(), "Redragon Ucal Pro", "258A:010C")
@@ -531,8 +535,25 @@ class UcalProDevice(Device):
         self._last_stored_reports = None
         self._last_stored_kind = "native"
 
+    def read_effect_palette(self, effect_id: int) -> tuple[list[RGB], int]:
+        """Lê da memória do teclado as 7 cores do efeito e a cor escolhida (0-6; 7 = multicolor).
+
+        Tabela de cores (0x8A): 7 blocos RGB de 3 bytes por efeito, em 21*id (OpenAula/K673 Control).
+        O nibble baixo do 2º byte do efeito na configuração é a cor usada (7 = multicolor)."""
+        if not self.macro_supported:
+            raise PermissionError(self.macro_status)
+        if effect_id not in NATIVE_EFFECTS or NATIVE_EFFECTS[effect_id][1] is None:
+            raise ValueError(f"Modo nativo {effect_id} não está validado para este firmware.")
+        config = self._read_checked_block(0x84, 0x80, 0x7E)
+        table = self._read_checked_block(0x8A, 0x200, 506)
+        base = effect_id * PALETTE_BLOCK
+        colors = [RGB(*table[base + 3 * k: base + 3 * k + 3]) for k in range(PALETTE_SLOTS)]
+        slot = config[NATIVE_EFFECTS[effect_id][1] + 1] & 0x0F
+        return colors, min(slot, MULTICOLOR_SLOT)
+
     def store_native_effect(self, effect_id: int, color: RGB | None = None,
-                            brightness: float = 1.0, speed: float = 1.0) -> Path:
+                            brightness: float = 1.0, speed: float = 1.0,
+                            palette: list[RGB] | None = None, color_slot: int | None = None) -> Path:
         """Altera modo nativo via read-modify-write, exige identidade e marcadores e confirma por releitura."""
         if not self.macro_supported or self.signature != UCAL_PRO_SIGNATURE:
             raise PermissionError(self.macro_status)
@@ -548,11 +569,16 @@ class UcalProDevice(Device):
         if has_color and effect_id in USER_COLOR_EFFECTS:
             color_table = self._read_checked_block(0x8A, 0x200, 506)
             old_color_table = color_table
-            if color is not None:
-                mutable = bytearray(color_table)
-                palette_offset = effect_id * 21
+            mutable = bytearray(color_table)
+            palette_offset = effect_id * PALETTE_BLOCK
+            if palette is not None:
+                if len(palette) != PALETTE_SLOTS:
+                    raise ValueError(f"A paleta precisa ter {PALETTE_SLOTS} cores.")
+                for k, c in enumerate(palette):
+                    mutable[palette_offset + 3 * k: palette_offset + 3 * k + 3] = bytes([c.r, c.g, c.b])
+            elif color is not None:
                 mutable[palette_offset:palette_offset + 3] = bytes([color.r, color.g, color.b])
-                color_table = bytes(mutable)
+            color_table = bytes(mutable)
 
         mutable_config = bytearray(config)
         mutable_config[0x0A] = effect_id
@@ -560,7 +586,10 @@ class UcalProDevice(Device):
         if offset is not None:
             mutable_config[offset] = max(0, min(LEVEL_MAX, round(float(brightness) * LEVEL_MAX)))
             speed_level = max(0, min(LEVEL_MAX, round(float(speed))))
-            color_nibble = 0 if has_color else 7  # 7 = multicolor (capturado nos efeitos sem seletor de cor)
+            if has_color:
+                color_nibble = 0 if color_slot is None else max(0, min(MULTICOLOR_SLOT, int(color_slot)))
+            else:
+                color_nibble = MULTICOLOR_SLOT  # capturado nos efeitos sem seletor de cor
             mutable_config[offset + 1] = (speed_level << 4) | color_nibble
 
         backup_path = self._backup_native_state(config, old_color_table, per_key)

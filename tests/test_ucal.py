@@ -347,3 +347,80 @@ def test_probe_accepts_k673_identity_and_rejects_others():
     assert ok.probe_macro_support() is True
     other = ucal.UcalProDevice(IO(bytes.fromhex("0300000000ba")), {})
     assert other.probe_macro_support() is False
+
+
+def _native_io():
+    class NativeIO(FakeIO):
+        def __init__(self):
+            super().__init__()
+            self.config = bytearray(0x80)
+            self.config[0x7E:0x80] = bytes([0x5A, 0xA5])
+            self.colors = bytearray(0x200)
+            self.colors[506:508] = bytes([0x5A, 0xA5])
+            self.per_key = bytearray(0x17A)
+
+        def read_feature(self, request):
+            command = request[1]
+            length = int.from_bytes(request[6:8], "little")
+            source = {0x84: self.config, 0x8A: self.colors, 0x86: self.per_key}[command]
+            frame = bytearray(520)
+            frame[0:8] = request[:8]
+            frame[8:8 + length] = source[:length]
+            return bytes(frame)
+
+        def send(self, reports):
+            super().send(reports)
+            for report in reports:
+                length = int.from_bytes(report[6:8], "little")
+                payload = report[8:8 + length]
+                if report[1] == 0x04:
+                    self.config[:length] = payload
+                elif report[1] == 0x0A:
+                    self.colors[:length] = payload
+                elif report[1] == 0x06:
+                    self.per_key[:0x17A] = payload[:0x17A]
+    return NativeIO()
+
+
+def test_store_native_effect_writes_all_seven_palette_colors_and_slot(tmp_path, monkeypatch):
+    monkeypatch.setattr(ucal, "config_dir", lambda: tmp_path)
+    io = _native_io()
+    device = ucal.UcalProDevice(io, {})
+    device.signature, device.macro_supported = ucal.UCAL_PRO_SIGNATURE, True
+    palette = [RGB(i + 1, i + 11, i + 21) for i in range(7)]
+    device.store_native_effect(5, None, brightness=0.5, speed=2.0, palette=palette, color_slot=3)
+    base = 5 * 21
+    assert bytes(io.colors[base:base + 21]) == b"".join(bytes([c.r, c.g, c.b]) for c in palette)
+    assert io.config[0x0A] == 5 and io.config[0x38 + 2 * 5] == 2           # brilho 0.5 -> nível 2 (0-4)
+    assert io.config[0x38 + 2 * 5 + 1] == (2 << 4) | 3                      # velocidade 2, cor nº 4
+    assert bytes(io.colors[506:508]) == bytes([0x5A, 0xA5])
+
+
+def test_store_native_effect_multicolor_slot_7(tmp_path, monkeypatch):
+    monkeypatch.setattr(ucal, "config_dir", lambda: tmp_path)
+    io = _native_io()
+    device = ucal.UcalProDevice(io, {})
+    device.signature, device.macro_supported = ucal.UCAL_PRO_SIGNATURE, True
+    device.store_native_effect(2, None, palette=[RGB(1, 2, 3)] * 7, color_slot=7)
+    assert io.config[0x38 + 2 * 2 + 1] & 0x0F == 7
+
+
+def test_read_effect_palette_returns_stored_colors_and_slot(tmp_path):
+    io = _native_io()
+    io.colors[8 * 21:8 * 21 + 21] = bytes(range(10, 31))
+    io.config[0x38 + 2 * 8 + 1] = 0x42  # velocidade 4, cor nº 3
+    device = ucal.UcalProDevice(io, {})
+    device.signature, device.macro_supported = ucal.UCAL_PRO_SIGNATURE, True
+    colors, slot = device.read_effect_palette(8)
+    assert colors[0] == RGB(10, 11, 12) and colors[6] == RGB(28, 29, 30)
+    assert slot == 2
+    with pytest.raises(ValueError):
+        device.read_effect_palette(0)
+
+
+def test_palette_must_have_seven_colors(tmp_path, monkeypatch):
+    monkeypatch.setattr(ucal, "config_dir", lambda: tmp_path)
+    device = ucal.UcalProDevice(_native_io(), {})
+    device.signature, device.macro_supported = ucal.UCAL_PRO_SIGNATURE, True
+    with pytest.raises(ValueError, match="7 cores"):
+        device.store_native_effect(2, None, palette=[RGB(1, 2, 3)] * 3)
