@@ -17,7 +17,7 @@ from .pages import section
 from .widgets import ChipGroup, SegmentedTabs, ToggleSwitch, button, label
 
 NOTE = ("O Syntra reconhece o mouse e reproduz as funções do software oficial da Rapoo, mas <b>ainda não envia nada ao mouse</b>: "
-        "o protocolo dele não foi decifrado e eu não grava palpite em aparelho. Tudo abaixo fica guardado aqui como rascunho "
+        "o protocolo dele não foi decifrado e o Syntra não grava palpite no aparelho. Tudo abaixo fica guardado aqui como rascunho "
         "(ponto de partida para quando o envio existir).")
 
 

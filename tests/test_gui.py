@@ -975,6 +975,7 @@ def test_device_photo_library_links():
     assert got("USB Optical Mouse", "vid_046d&pid_c05a") == got("Mouse", "vid_046d&pid_c077") == "logitech-m90.png"
     assert got("Redragon Vampire Elite M686") == "redragon-vampire-elite-m686.png"
     assert got("Redragon Horus K619 RGB") == got("Teclado", "vid_258a&pid_0049") == "redragon-k619.png"
+    assert got("Mouse", "vid_24ae&pid_1200") == got("Mouse", "vid_24ae&pid_418a") == "rapoo-vt9-pro.png"   # pelo ID, sem o nome
     assert got("Teclado Genérico") == "teclado-generico.png"
 
 
