@@ -18,6 +18,7 @@ from ..devices.base import Device
 from ..effects import EFFECTS_BY_ID, EffectState, render
 from ..layers import apply_layers, key_input, parse_layers
 from .effect_tiles import SWATCHES, EffectTiles, HueStrip, Swatch
+from .ucal_preview import DEFAULT_PALETTE, native_preview
 from .widgets import ChipGroup, ColorButton, Section, icon_pixmap, label
 
 if TYPE_CHECKING:
@@ -67,9 +68,33 @@ def _rgb(values) -> list[RGB]:
     return out
 
 
+def _ucal_native_preview(settings, device: Device, info: dict, t: float) -> dict[int, list[RGB]] | None:
+    """Efeito nativo do Ucal Pro: desenha com a paleta de 7 cores e a cor escolhida (aproximação do firmware)."""
+    if getattr(device, "kind", "") != "ucal" or not info["hw"] or not device.zones:
+        return None
+    effect = str(info["effect"])
+    zone = device.zones[0]
+    brightness = max(0.12, float(settings.brightness))
+    if effect == "global":  # modo legado: uma cor só
+        colors = _rgb(settings.colors) or [RGB(255, 255, 255)]
+        return {0: [colors[0].scaled(brightness)] * zone.led_count}
+    if not effect.startswith("native_"):
+        return None
+    palette = _rgb(getattr(settings, "palette", None))
+    if len(palette) != 7:  # ainda sem a leitura do teclado: a cor principal no 1º lugar, as de fábrica no resto
+        main = _rgb(settings.colors)[:1]
+        palette = (main + DEFAULT_PALETTE[1:]) if main else list(DEFAULT_PALETTE)
+    slot = int(getattr(settings, "color_slot", 0) or 0)
+    return {0: native_preview(int(effect.removeprefix("native_")), zone, t, palette, slot,
+                              float(settings.speed), brightness)}
+
+
 def preview_frame(settings, device: Device, t: float, state: EffectState, canvas=None) -> dict[int, list[RGB]]:
     """Cores para as faixas de luz, igual ao que o motor envia (modos do dispositivo: aproximação)."""
     info = mode_info(device, settings.mode)
+    native = _ucal_native_preview(settings, device, info, t)
+    if native is not None:
+        return native
     eff = _approx(info["name"], bool(info["colors"])) if info["hw"] else info["effect"]
     colors = _rgb(settings.colors)
     custom = _rgb(settings.custom) if eff == "custom" else None

@@ -82,6 +82,7 @@ def test_ucal_native_mode_read_modify_write_and_backup(tmp_path, monkeypatch):
             self.config = bytearray(0x80)
             self.config[0x7E:0x80] = bytes([0x5A, 0xA5])
             self.colors = bytearray(0x200)
+            self.colors[21:42] = bytes([255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 0, 255, 0, 255, 0, 255, 255, 255, 255, 255])
             self.colors[506:508] = bytes([0x5A, 0xA5])
             self.per_key = bytearray(0x17A)
 
@@ -349,14 +350,27 @@ def test_probe_accepts_k673_identity_and_rejects_others():
     assert other.probe_macro_support() is False
 
 
-def _native_io():
+VENDOR_PALETTE = [RGB(255, 0, 0), RGB(0, 255, 0), RGB(0, 0, 255), RGB(255, 255, 0),
+                  RGB(255, 0, 255), RGB(0, 255, 255), RGB(255, 255, 255)]
+
+
+def _vendor_color_table(marker: bool = True) -> bytearray:
+    """Tabela como o K673 sai de fábrica: efeitos 1-13 com as 7 cores padrão (captura do fabricante)."""
+    table = bytearray(0x200)
+    for effect in range(1, 14):
+        table[effect * 21:effect * 21 + 21] = b"".join(bytes([c.r, c.g, c.b]) for c in VENDOR_PALETTE)
+    if marker:
+        table[506:508] = bytes([0x5A, 0xA5])
+    return table
+
+
+def _native_io(marker: bool = True):
     class NativeIO(FakeIO):
         def __init__(self):
             super().__init__()
             self.config = bytearray(0x80)
             self.config[0x7E:0x80] = bytes([0x5A, 0xA5])
-            self.colors = bytearray(0x200)
-            self.colors[506:508] = bytes([0x5A, 0xA5])
+            self.colors = _vendor_color_table(marker)
             self.per_key = bytearray(0x17A)
 
         def read_feature(self, request):
@@ -424,3 +438,58 @@ def test_palette_must_have_seven_colors(tmp_path, monkeypatch):
     device.signature, device.macro_supported = ucal.UCAL_PRO_SIGNATURE, True
     with pytest.raises(ValueError, match="7 cores"):
         device.store_native_effect(2, None, palette=[RGB(1, 2, 3)] * 3)
+
+
+def test_color_table_read_without_marker_still_works_and_write_adds_marker(tmp_path, monkeypatch):
+    """K673 real: a leitura 0x8A não traz 5A A5 em 506 (erro "Assinatura do bloco HID 0x8A não confere")."""
+    monkeypatch.setattr(ucal, "config_dir", lambda: tmp_path)
+    io = _native_io(marker=False)
+    assert bytes(io.colors[506:508]) == b"\x00\x00"
+    device = ucal.UcalProDevice(io, {})
+    device.signature, device.macro_supported = ucal.UCAL_PRO_SIGNATURE, True
+
+    colors, slot = device.read_effect_palette(5)  # só leitura: sem assinatura não é erro
+    assert colors == VENDOR_PALETTE and slot == 0
+    assert io.sent == []
+
+    palette = [RGB(9, 8, 7)] + VENDOR_PALETTE[1:]
+    device.store_native_effect(5, None, brightness=1.0, speed=1.0, palette=palette, color_slot=0)
+    assert bytes(io.colors[5 * 21:5 * 21 + 3]) == bytes([9, 8, 7])
+    assert bytes(io.colors[2 * 21:2 * 21 + 21]) == b"".join(bytes([c.r, c.g, c.b]) for c in VENDOR_PALETTE)  # outros efeitos intactos
+    assert bytes(io.colors[504:512]) == bytes([0, 0, 0x5A, 0xA5, 0, 0, 0, 0])      # a gravação leva a assinatura do fabricante
+    assert io.sent == [0x0A, 0x04]
+
+
+def test_color_table_unchanged_palette_is_not_rewritten(tmp_path, monkeypatch):
+    monkeypatch.setattr(ucal, "config_dir", lambda: tmp_path)
+    io = _native_io(marker=False)
+    device = ucal.UcalProDevice(io, {})
+    device.signature, device.macro_supported = ucal.UCAL_PRO_SIGNATURE, True
+    device.store_native_effect(5, None, brightness=1.0, speed=1.0, palette=list(VENDOR_PALETTE), color_slot=2)
+    assert io.sent == [0x04]  # mesma paleta: só a configuração é gravada
+
+
+def test_all_zero_color_table_is_refused(tmp_path):
+    io = _native_io()
+    io.colors[:] = bytes(0x200)
+    device = ucal.UcalProDevice(io, {})
+    device.signature, device.macro_supported = ucal.UCAL_PRO_SIGNATURE, True
+    with pytest.raises(OSError, match="zerado"):
+        device.read_effect_palette(5)
+    with pytest.raises(OSError, match="zerado"):
+        device.store_native_effect(5, None, palette=list(VENDOR_PALETTE), color_slot=0)
+    assert io.sent == []
+
+
+def test_restore_after_calibration_with_table_without_marker(tmp_path, monkeypatch):
+    monkeypatch.setattr(ucal, "config_dir", lambda: tmp_path)
+    io = _native_io(marker=False)
+    io.config[0x0A] = 5
+    device = ucal.UcalProDevice(io, {})
+    device.signature, device.macro_supported = ucal.UCAL_PRO_SIGNATURE, True
+    device.capture_state_for_restore()
+    saved = bytes(io.colors[:504])
+    io.colors[5 * 21:5 * 21 + 3] = bytes([1, 2, 3])  # a calibração mexeu na tabela
+    device.restore_last_stored()
+    assert bytes(io.colors[:504]) == saved
+    assert io.config[0x0A] == 5

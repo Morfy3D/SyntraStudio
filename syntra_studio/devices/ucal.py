@@ -42,6 +42,12 @@ PALETTE_SLOTS = 7       # slot 0 = cor do usuário; 1-6 = predefinidas do firmwa
 PALETTE_BLOCK = 21      # bytes por efeito na tabela de cores
 MULTICOLOR_SLOT = 7     # nibble 7 = o efeito percorre todas as cores
 CUSTOM_EFFECT_ID = 21
+COLOR_TABLE_LENGTH = 0x200                    # 24 blocos de 21 bytes (504) + 8 bytes finais
+COLOR_BLOCKS_LENGTH = 24 * PALETTE_BLOCK
+# Fim da tabela como o fabricante GRAVA (captura do 0x0A): a assinatura 5A A5 fica em 506-507.
+# A LEITURA (0x8A) não é validada por ela: no K673 real a tabela lida não trouxe 5A A5 em 506
+# ("Assinatura do bloco HID 0x8A não confere"); só a gravação escreve esse final.
+COLOR_TABLE_TRAILER = bytes([0x00, 0x00, 0x5A, 0xA5, 0x00, 0x00, 0x00, 0x00])
 
 
 def _effect_offset(effect_id: int) -> int:
@@ -493,6 +499,19 @@ class UcalProDevice(Device):
                 raise OSError(f"Assinatura do bloco HID 0x{command:02X} não confere; gravação bloqueada.")
         return data
 
+    def _read_color_table(self) -> bytes:
+        """Tabela de cores (0x8A): duas leituras iguais e não zeradas; sem exigir a assinatura 5A A5."""
+        data = self._read_raw_block(0x8A, COLOR_TABLE_LENGTH)
+        if not any(data[:COLOR_BLOCKS_LENGTH]):
+            raise OSError("Bloco HID 0x8A veio zerado; gravação bloqueada.")
+        log.info("Ucal Pro: tabela de cores lida; final (504-511) = %s", data[COLOR_BLOCKS_LENGTH:].hex(" "))
+        return data
+
+    @staticmethod
+    def _color_table_for_write(table: bytes) -> bytes:
+        """Blocos de cores lidos do teclado + o final que o fabricante grava (com a assinatura 5A A5)."""
+        return bytes(table[:COLOR_BLOCKS_LENGTH]) + COLOR_TABLE_TRAILER
+
     def _write_block(self, command: int, data: bytes, declared_length: int | None = None) -> None:
         if len(data) > LENGTH - 8:
             raise ValueError("Bloco excede o tamanho do relatório HID.")
@@ -529,7 +548,7 @@ class UcalProDevice(Device):
         current_effect = config[0x0A]
         colors = None
         if current_effect in USER_COLOR_EFFECTS:
-            colors = self._read_checked_block(0x8A, 0x200, 506)
+            colors = self._read_color_table()
         self._last_native_snapshot = (config, colors)
         self._last_perkey_snapshot = per_key
         self._last_stored_reports = None
@@ -545,7 +564,7 @@ class UcalProDevice(Device):
         if effect_id not in NATIVE_EFFECTS or NATIVE_EFFECTS[effect_id][1] is None:
             raise ValueError(f"Modo nativo {effect_id} não está validado para este firmware.")
         config = self._read_checked_block(0x84, 0x80, 0x7E)
-        table = self._read_checked_block(0x8A, 0x200, 506)
+        table = self._read_color_table()
         base = effect_id * PALETTE_BLOCK
         colors = [RGB(*table[base + 3 * k: base + 3 * k + 3]) for k in range(PALETTE_SLOTS)]
         slot = config[NATIVE_EFFECTS[effect_id][1] + 1] & 0x0F
@@ -567,7 +586,7 @@ class UcalProDevice(Device):
         old_color_table = None
 
         if has_color and effect_id in USER_COLOR_EFFECTS:
-            color_table = self._read_checked_block(0x8A, 0x200, 506)
+            color_table = self._read_color_table()
             old_color_table = color_table
             mutable = bytearray(color_table)
             palette_offset = effect_id * PALETTE_BLOCK
@@ -578,7 +597,7 @@ class UcalProDevice(Device):
                     mutable[palette_offset + 3 * k: palette_offset + 3 * k + 3] = bytes([c.r, c.g, c.b])
             elif color is not None:
                 mutable[palette_offset:palette_offset + 3] = bytes([color.r, color.g, color.b])
-            color_table = bytes(mutable)
+            color_table = self._color_table_for_write(bytes(mutable))
 
         mutable_config = bytearray(config)
         mutable_config[0x0A] = effect_id
@@ -593,12 +612,14 @@ class UcalProDevice(Device):
             mutable_config[offset + 1] = (speed_level << 4) | color_nibble
 
         backup_path = self._backup_native_state(config, old_color_table, per_key)
-        if color_table is not None and color_table != old_color_table:
+        if color_table is not None and color_table[:COLOR_BLOCKS_LENGTH] != old_color_table[:COLOR_BLOCKS_LENGTH]:
             self._write_block(0x0A, color_table)
-            check_colors = self._read_checked_block(0x8A, 0x200, 506)
-            if (check_colors[:490] != color_table[:490]
-                    or check_colors[506:508] != bytes([0x5A, 0xA5])):
+            check_colors = self._read_color_table()
+            base = effect_id * PALETTE_BLOCK
+            if check_colors[base:base + PALETTE_BLOCK] != color_table[base:base + PALETTE_BLOCK]:
                 raise OSError("O teclado não confirmou a gravação da tabela RGB; consulte o backup local.")
+            if check_colors[:COLOR_BLOCKS_LENGTH] != color_table[:COLOR_BLOCKS_LENGTH]:
+                log.warning("Ucal Pro: a releitura da tabela de cores difere fora do efeito %d", effect_id)
         self._write_block(0x04, bytes(mutable_config))
         check_config = self._read_checked_block(0x84, 0x80, 0x7E)
         if check_config != bytes(mutable_config):
@@ -632,18 +653,21 @@ class UcalProDevice(Device):
         """Restaura a última configuração confirmada depois de um teste de calibração."""
         if self._last_stored_kind == "native" and self._last_native_snapshot is not None:
             config, colors = self._last_native_snapshot
+            problems = []  # uma parte que não confirma não impede de restaurar as outras
             if colors is not None:
-                self._write_block(0x0A, colors)
-                check_colors = self._read_checked_block(0x8A, 0x200, 506)
-                if check_colors[:490] != colors[:490]:
-                    raise OSError("A tabela RGB original não foi restaurada.")
+                self._write_block(0x0A, self._color_table_for_write(colors))
+                check_colors = self._read_color_table()
+                if check_colors[:COLOR_BLOCKS_LENGTH] != colors[:COLOR_BLOCKS_LENGTH]:
+                    problems.append("A tabela RGB original não foi restaurada.")
             if self._last_perkey_snapshot is not None:
                 self._write_block(0x06, self._last_perkey_snapshot, declared_length=0x180)
                 if self._read_raw_block(0x86, 0x17A) != self._last_perkey_snapshot:
-                    raise OSError("A iluminação por tecla original não foi restaurada.")
+                    problems.append("A iluminação por tecla original não foi restaurada.")
             self._write_block(0x04, config)
             if self._read_checked_block(0x84, 0x80, 0x7E) != config:
-                raise OSError("O modo RGB original não foi restaurado.")
+                problems.append("O modo RGB original não foi restaurado.")
+            if problems:
+                raise OSError(" ".join(problems))
         elif self._last_stored_reports is not None:
             self.io.send(self._last_stored_reports)
         elif self._last_stored_kind == "individual":

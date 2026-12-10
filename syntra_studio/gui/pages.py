@@ -21,6 +21,7 @@ from ..effects import EffectState
 from . import art
 from .device_photos import photo_menu
 from .editor import LightingEditor, Target, mode_info, norm_mode, preview_frame, settings_target
+from .ucal_preview import DEFAULT_PALETTE
 from .effect_tiles import EffectTiles, SyncPreview
 from .store import Profile
 from .widgets import (
@@ -193,8 +194,16 @@ class _ClickCard(QFrame):
         super().mouseReleaseEvent(ev)
 
 
+def _zone_leds(z) -> int:
+    if not (z.matrix and (z.labels or z.keys)):
+        return z.led_count
+    # tecla com nome mas sem rótulo curto (a barra de espaço do Ucal) também é um LED
+    return sum(1 for i in range(z.led_count)
+               if (z.labels[i] if i < len(z.labels) else "") or (z.keys[i] if i < len(z.keys) else ""))
+
+
 def led_count(d: Device) -> int:
-    return sum(sum(1 for x in z.labels if x) if z.matrix and z.labels else z.led_count for z in d.zones)
+    return sum(_zone_leds(z) for z in d.zones)
 
 
 # ======================================================== Todos os dispositivos
@@ -887,7 +896,10 @@ class DevicePage(QWidget):
             lay.addWidget(dsec)
         lay.addStretch()
         self._hw = mode_info(d, win.manager.settings(d).mode)["hw"]
-        self._palette_loaded: str | None = None
+        self._palette_loaded: str | None = None   # efeito cuja paleta já foi trazida (ou está sendo lida)
+        self._palette_for: str | None = None      # efeito dono da paleta que está nas configurações agora
+        self._palette_drafts: dict[str, tuple[list[str], int]] = {}
+        self._palette_error_shown = False
         if getattr(d, "kind", "") == "ucal":
             QTimer.singleShot(0, self._sync_ucal_palette)
         self.refresh()
@@ -909,7 +921,10 @@ class DevicePage(QWidget):
         self.art.setVisible(self.width() >= 960)
 
     def _sync_ucal_palette(self) -> None:
-        """Traz do teclado as 7 cores do efeito nativo escolhido (leitura apenas; não grava nada)."""
+        """Mostra as 7 cores do efeito nativo escolhido: o rascunho da pessoa ou, na 1ª vez, as do teclado.
+
+        A leitura só lê (nada é gravado). Cada efeito tem a própria paleta; trocar de efeito guarda o que
+        foi editado e traz a do novo, para uma cor mexida num efeito não vazar para o outro."""
         d = self.device
         settings = self.win.manager.settings(d)
         info = mode_info(d, settings.mode)
@@ -917,25 +932,38 @@ class DevicePage(QWidget):
         if (not info["hw"] or not info["colors"] or not effect.startswith("native_")
                 or effect == self._palette_loaded or not getattr(d, "macro_supported", False)):
             return
+        if self._palette_for and len(settings.palette) == 7:
+            self._palette_drafts[self._palette_for] = (list(settings.palette), int(settings.color_slot))
         self._palette_loaded = effect
         effect_id = int(effect.removeprefix("native_"))
 
-        def done(result, exc):
-            if exc is not None or result is None:
-                self._palette_loaded = None
-                if not settings.palette:
-                    settings.palette = ["#ff0000", "#00ff00", "#0000ff", "#ffff00", "#ff00ff", "#00ffff", "#ffffff"]
-                    self.editor.refresh()
-                self.win.toast(f"Não foi possível ler as cores do teclado: {exc}", "error")
-                return
-            if self.win.manager.settings(d).mode != settings.mode or str(mode_info(d, settings.mode)["effect"]) != effect:
-                return  # a pessoa trocou de efeito enquanto lia
-            colors, slot = result
+        def show(colors: list[RGB], slot: int) -> None:
+            self._palette_for = effect
             settings.palette = [c.to_hex() for c in colors]
             settings.color_slot = slot
             active = colors[slot] if slot < len(colors) else colors[0]
             settings.colors = [active.to_hex(), *settings.colors[1:2]]
             self.editor.refresh()
+
+        if effect in self._palette_drafts:
+            palette, slot = self._palette_drafts[effect]
+            show([RGB.from_hex(c) for c in palette], slot)
+            return
+
+        def done(result, exc):
+            if self.win.manager.settings(d).mode != settings.mode or str(mode_info(d, settings.mode)["effect"]) != effect:
+                return  # a pessoa trocou de efeito enquanto lia
+            if exc is not None or result is None:
+                self._palette_loaded = None
+                show(list(DEFAULT_PALETTE), 0)  # sem a leitura, as cores de fábrica; nada foi gravado
+                if not self._palette_error_shown:
+                    self._palette_error_shown = True
+                    self.win.toast(f"Não foi possível ler as cores do teclado: {exc}", "error")
+                return
+            colors, slot = result
+            if not any(c.r or c.g or c.b for c in colors):
+                colors = list(DEFAULT_PALETTE)  # bloco sem cores gravadas: mostra as de fábrica (só grava no botão)
+            show(colors, slot)
 
         self.win.worker.submit(lambda: d.read_effect_palette(effect_id), done)
 
