@@ -85,3 +85,14 @@ def test_as_text_lists_kits_and_devices():
 def test_query_is_empty_off_windows(monkeypatch):
     monkeypatch.setattr(inventory.sys, "platform", "linux")
     assert inventory.query() == inventory.Inventory()
+
+
+def test_disk_enums_as_numbers_and_headset_name_without_space():
+    raw = {"disks": [{"FriendlyName": "NVMe X", "MediaType": 4, "BusType": 17, "Size": 500107862016, "HealthStatus": 0},
+                     {"FriendlyName": "SATA SSD", "MediaType": "4", "BusType": 11, "Size": 250059350016, "HealthStatus": 1},
+                     {"FriendlyName": "Velho", "MediaType": 3, "BusType": 11, "Size": 1000204886016, "HealthStatus": 2}],
+           "pnp": [{"FriendlyName": "Speakers (JBL Quantum610 Wireless)", "InstanceId": "SWD\\MMDEVAPI\\1", "Class": "AudioEndpoint"}]}
+    inv = inventory.parse(raw)
+    assert [(d.kind, d.health, d.bus) for d in inv.disks] == [
+        ("SSD NVMe", "Healthy", "NVME"), ("SSD", "Warning", "SATA"), ("HD", "Unhealthy", "SATA")]
+    assert [p.name for p in inv.peripherals] == ["JBL Quantum 610"]

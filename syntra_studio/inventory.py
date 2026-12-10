@@ -93,7 +93,13 @@ def _list(value) -> list[dict]:
 
 
 def _text(value) -> str:
-    return " ".join(str(value or "").split())
+    return " ".join(("" if value is None else str(value)).split())
+
+
+def _has(name: str, fragment: str) -> bool:
+    """O trecho está no nome, ignorando maiúsculas e espaços ("Quantum610" também casa com "quantum 610")."""
+    squash = lambda t: re.sub(r"[\s_-]", "", t.lower())  # noqa: E731
+    return squash(fragment) in squash(name)
 
 
 def _tail(serial) -> str:
@@ -107,9 +113,20 @@ def _maker(raw: str) -> str:
     return JEDEC.get(key, raw if raw.lower() not in ("", "unknown", "undefined") else "")
 
 
+# O PowerShell entrega estes campos do CIM como número ou como nome, conforme o caminho: aceita os dois
+_MEDIA = {"3": "hdd", "4": "ssd", "5": "scm"}
+_BUS = {"17": "nvme", "11": "sata", "7": "usb", "8": "raid", "3": "ata"}
+_HEALTH = {"0": "Healthy", "1": "Warning", "2": "Unhealthy", "5": ""}
+
+
+def _enum(value, table: dict[str, str]) -> str:
+    text = _text(value)
+    return table.get(text, text).lower() if table is not _HEALTH else table.get(text, text)
+
+
 def _disk_kind(media, bus) -> str:
-    bus = _text(bus).lower()
-    media = _text(media).lower()
+    bus = _enum(bus, _BUS)
+    media = _enum(media, _MEDIA)
     if bus == "nvme":
         return "SSD NVMe"
     if media == "ssd":
@@ -125,7 +142,7 @@ def parse_disks(rows) -> list[Disk]:
         size = r.get("Size")
         gb = round(int(size) / 1e9) if isinstance(size, (int, float)) and size else 0
         out.append(Disk(_text(r.get("FriendlyName")) or "Disco", _disk_kind(r.get("MediaType"), r.get("BusType")),
-                        _text(r.get("BusType")), gb, _text(r.get("HealthStatus")), _tail(r.get("SerialNumber"))))
+                        _enum(r.get("BusType"), _BUS).upper(), gb, _enum(r.get("HealthStatus"), _HEALTH), _tail(r.get("SerialNumber"))))
     return out
 
 
@@ -172,7 +189,7 @@ def parse_peripherals(rows) -> list[Peripheral]:
             name, note = KNOWN_USB[key]
             add(Peripheral("mouse", name, f"{key[0]}:{key[1]}", note))
         else:
-            rule = next(((k, shown, n) for n in names for frag, k, shown in NAME_RULES if frag in n.lower()), None)
+            rule = next(((k, shown, n) for n in names for frag, k, shown in NAME_RULES if _has(n, frag)), None)
             if rule:
                 add(Peripheral(rule[0], rule[1], f"{key[0]}:{key[1]}", f"pelo nome no Windows: {rule[2]}"))
             elif is_mouse:
@@ -183,7 +200,7 @@ def parse_peripherals(rows) -> list[Peripheral]:
         if ID_RE.search(_text(e.get("InstanceId"))):
             continue  # os que têm VID:PID já foram tratados acima
         for frag, kind, shown in NAME_RULES:
-            if frag in name.lower():
+            if _has(name, frag):
                 add(Peripheral(kind, shown, "", f"pelo nome no Windows: {name}"))
     # o mesmo mouse chega por dois caminhos (ID conhecido e nome): fica o que tem ID
     named = {p.name for p in out if p.ids}
