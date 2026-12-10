@@ -230,7 +230,8 @@ def test_profile_applies_through_window(qapp, window):
     win.manager.settings(mouse).mode = "sw:off"
     win.apply_profile(p)
     idle(qapp, win)
-    assert win.manager.settings(mouse).mode == "sw:rainbow" and win.current_profile == p.id
+    assert _wait(qapp, lambda: win.current_profile == p.id)  # o aviso "pronto" chega depois da fila esvaziar
+    assert win.manager.settings(mouse).mode == "sw:rainbow"
 
 
 def test_bell_shows_update_and_themes(qapp, window):

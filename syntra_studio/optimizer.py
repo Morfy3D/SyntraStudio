@@ -168,7 +168,7 @@ def scan(cat_ids=CATEGORY_IDS, roots_of: Callable[[str], list[Path]] = category_
             continue
         for root in roots_of(cid):
             for _path, size, mtime in _walk_files(root, cat.pattern):
-                if now - mtime >= cat.min_age:
+                if max(0.0, now - mtime) >= cat.min_age:  # mtime um pouco à frente do relógio = idade 0
                     item.files += 1
                     item.bytes += size
     return rep
@@ -193,7 +193,7 @@ def clean(cat_ids, roots_of: Callable[[str], list[Path]] = category_roots, now: 
             if not root.is_dir():
                 continue
             for path, size, mtime in _walk_files(root, cat.pattern):
-                if now - mtime < cat.min_age:
+                if max(0.0, now - mtime) < cat.min_age:
                     continue
                 try:
                     path.unlink()
