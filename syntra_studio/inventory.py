@@ -8,6 +8,8 @@ Evidência dos IDs conhecidos (``KNOWN_USB``): o software oficial do mouse (inst
 da família Redragon/Holtek) procura o aparelho com VID 04D9 e PID FC5D (constantes lidas do ``hid.exe`` dele, sem
 executá-lo). Nada diz que o dongle ou o Bluetooth do M686 tri-mode usem o mesmo PID: por isso o mouse também é
 reconhecido pelo nome ("M686"), e qualquer outro mouse vem na lista com o VID:PID dele.
+Fone: 0ECB:205C ("JBL Quantum610 Wireless Chat" na lista USB do usuário); o driver do instalador do JBL QuantumEngine
+2.9.4 (``QuantumUSBAudio.inf``) lista 0ECB:205C como "Quantum 610".
 """
 
 from __future__ import annotations
@@ -18,9 +20,10 @@ import subprocess
 import sys
 from dataclasses import dataclass, field
 
-# (VID, PID) -> (nome, de onde vem a informação)
-KNOWN_USB: dict[tuple[str, str], tuple[str, str]] = {
-    ("04D9", "FC5D"): ("Redragon Vampire Elite M686", "ID usado pelo software oficial do mouse"),
+# (VID, PID) -> (tipo, nome, de onde vem a informação)
+KNOWN_USB: dict[tuple[str, str], tuple[str, str, str]] = {
+    ("04D9", "FC5D"): ("mouse", "Redragon Vampire Elite M686", "ID usado pelo software oficial do mouse"),
+    ("0ECB", "205C"): ("headset", "JBL Quantum 610", "ID da lista USB do usuário; o driver da JBL lista 0ECB:205C como Quantum 610"),
 }
 # trechos do nome que identificam o aparelho mesmo sem ID conhecido: (trecho, tipo, nome mostrado)
 NAME_RULES: tuple[tuple[str, str, str], ...] = (
@@ -196,8 +199,8 @@ def parse_peripherals(rows) -> list[Peripheral]:
         names = [_text(e.get("FriendlyName")) for e in group if _text(e.get("FriendlyName"))]
         is_mouse = any(_text(e.get("Class")).lower() == "mouse" for e in group)
         if key in KNOWN_USB:
-            name, note = KNOWN_USB[key]
-            add(Peripheral("mouse", name, f"{key[0]}:{key[1]}", note))
+            kind, name, note = KNOWN_USB[key]
+            add(Peripheral(kind, name, f"{key[0]}:{key[1]}", note))
         else:
             rule = next(((k, shown, n) for n in names for frag, k, shown in NAME_RULES if _has(n, frag)), None)
             if rule:

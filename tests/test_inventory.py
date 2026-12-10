@@ -96,3 +96,11 @@ def test_disk_enums_as_numbers_and_headset_name_without_space():
     assert [(d.kind, d.health, d.bus) for d in inv.disks] == [
         ("SSD NVMe", "Healthy", "NVME"), ("SSD", "Warning", "SATA"), ("HD", "Unhealthy", "SATA")]
     assert [p.name for p in inv.peripherals] == ["JBL Quantum 610"]
+
+
+def test_headset_known_id_from_the_users_usb_list():
+    raw = {"pnp": [{"FriendlyName": "JBL Quantum610 Wireless Chat", "InstanceId": "USB\\VID_0ECB&PID_205C&MI_02\\6&1", "Class": "MEDIA"},
+                   {"FriendlyName": "Speakers (JBL Quantum610 Wireless Game)", "InstanceId": "SWD\\MMDEVAPI\\1", "Class": "AudioEndpoint"}]}
+    p = inventory.parse(raw).peripherals
+    assert [(x.kind, x.name, x.ids) for x in p] == [("headset", "JBL Quantum 610", "0ECB:205C")]
+    assert p[0].location == "vid_0ecb&pid_205c"
