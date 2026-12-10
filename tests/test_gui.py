@@ -1274,7 +1274,7 @@ def test_mouse_and_headset_cards_appear_in_strip_and_home(qapp, window, monkeypa
     keys = {f"periph:{p.key}" for p in found}
     assert keys <= set(win.nav_items) and any("headset" in k for k in keys) and any("mouse" in k for k in keys)
     assert {k for k, *_ in win.home_page._entries() if k.startswith("periph:")} == keys
-    mouse = next(p for p in found if p.ids == "04D9:FC5D")
+    mouse = next(p for p in found if p.ids == "25A7:FA35")
     win.go(f"periph:{mouse.key}")
     assert win.current == f"periph:{mouse.key}" and win.strip.isVisibleTo(win)
     assert "nada é enviado a ele" in " ".join(w.text() for w in win.periph_page.findChildren(type(win.dev_empty)))
@@ -1318,7 +1318,7 @@ def test_mouse_page_has_windows_settings_and_planned_features(qapp, window, monk
     win = window
     found = inventory.parse(RAW).peripherals
     win._periph_done(found)
-    mouse = next(p for p in found if p.kind == "mouse" and p.ids == "04D9:FC5D")
+    mouse = next(p for p in found if p.kind == "mouse" and p.ids == "25A7:FA35")
     win.go(f"periph:{mouse.key}")
     page = win.periph_page
     assert page._wm_rows[0][0].value() == 7 and not page.precision.isChecked()   # lê o que o Windows tem

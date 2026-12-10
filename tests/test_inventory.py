@@ -20,8 +20,8 @@ RAW = {
          "ConfiguredClockSpeed": 3200, "DeviceLocator": "DIMM_A2", "SerialNumber": "0000B2"},
     ],
     "pnp": [
-        {"FriendlyName": "HID-compliant mouse", "InstanceId": "HID\\VID_04D9&PID_FC5D&MI_00\\7&1", "Class": "Mouse"},
-        {"FriendlyName": "USB Input Device", "InstanceId": "USB\\VID_04D9&PID_FC5D\\5&2", "Class": "USB"},
+        {"FriendlyName": "HID-compliant mouse", "InstanceId": "HID\\VID_25A7&PID_FA35&MI_00\\7&1", "Class": "Mouse"},
+        {"FriendlyName": "USB Input Device", "InstanceId": "USB\\VID_25A7&PID_FA35\\5&2", "Class": "USB"},
         {"FriendlyName": "HID-compliant mouse", "InstanceId": "HID\\VID_046D&PID_C077\\7&9", "Class": "Mouse"},
         {"FriendlyName": "Headset (JBL Quantum 610 Wireless)", "InstanceId": "SWD\\MMDEVAPI\\{0.0.0}", "Class": "AudioEndpoint"},
         {"FriendlyName": "Speakers (JBL Quantum 610 Wireless)", "InstanceId": "SWD\\MMDEVAPI\\{0.0.1}", "Class": "AudioEndpoint"},
@@ -53,10 +53,10 @@ def test_ram_sticks_are_listed_one_by_one_and_grouped_in_two_kits():
 def test_mouse_by_known_id_and_other_mice_listed_with_their_ids():
     inv = inventory.parse(RAW)
     mice = {p.ids: p for p in inv.peripherals if p.kind == "mouse"}
-    assert mice["04D9:FC5D"].name == "Redragon Vampire Elite M686"
+    assert mice["25A7:FA35"].name == "Redragon Vampire Elite M686"
     assert "046D:C077" in mice and "sem nome conhecido" in mice["046D:C077"].note
     # a interface "USB Input Device" do mesmo ID não vira um segundo mouse
-    assert sum(1 for p in inv.peripherals if p.ids == "04D9:FC5D") == 1
+    assert sum(1 for p in inv.peripherals if p.ids == "25A7:FA35") == 1
 
 
 def test_headset_found_by_name_once_even_with_two_endpoints():
@@ -79,7 +79,7 @@ def test_empty_and_single_item_results_do_not_break():
 def test_as_text_lists_kits_and_devices():
     text = inventory.as_text(inventory.parse(RAW))
     assert "Kit A · DIMM_A1" in text and "Kit B · DIMM_B2" in text
-    assert "Redragon Vampire Elite M686 [04D9:FC5D]" in text and "JBL Quantum 610" in text
+    assert "Redragon Vampire Elite M686 [25A7:FA35]" in text and "JBL Quantum 610" in text
 
 
 def test_query_is_empty_off_windows(monkeypatch):

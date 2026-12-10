@@ -1,5 +1,32 @@
 # Redragon Vampire Elite M686 (tri-mode) — o que se sabe
 
+> **Atualização (10/12/2026):** o usuário enviou o instalador do software do **M686** (`Redragon_M686_RGB_Setup_v3.1_20200403.exe`,
+> Inno Setup 5.3.3, SHA-256 `9b124b731437eb51e0c7929af2bd9a280a797a4fe27c58086705cacea5a0647b`; analisado só de forma estática).
+> A seção "M686 (software oficial v3.1)" abaixo vale para o M686; as seções do **M720** mais abaixo são de outro mouse
+> (`04D9:FC5D`) e ficam só como histórico.
+
+## M686 (software oficial v3.1)
+### Confirmado (lido nos arquivos)
+- `Cfg.ini`: `VID=0x25A7`, `PID=0xFA35`, `PID2=0xFA34`, `Sensor=0x3325`, título "Redragon M686 RGB", app em `JM01`.
+  O `25A7:FA34` está na lista USB do usuário; `3554:FA09` também é do mesmo mouse (confirmado pelo usuário).
+- Funções da tela (`Text/en/text.xml`): páginas Main / Advanced / Macro / Lighting; botões (esquerdo, direito, meio, avançar,
+  voltar, rolagem, duplo clique, DPI+, DPI-, ciclo de DPI, três cliques, tecla de fogo, liga/desliga RGB, troca de taxa de
+  polling, trava de DPI, troca de perfil, combinação de teclas, multimídia, macro); perfis (exportar, importar, renomear);
+  bateria; atualização de firmware; aviso "mouse offline, mova ou ligue o mouse"; avançado: duplo clique, sensibilidade,
+  rolagem, uma página por rolagem, precisão do ponteiro, **taxa de polling USB**, **brilho**, **efeito de LED**
+  (Steady, Respiration, Neon, Streaming, OFF), **efeito do LOGO**, **velocidade** (3–255; menor = mais rápido), **cor
+  (predefinida ou valor RGB)**, **efeito do DPI**.
+- `Lowerdev.dll` (HID por `hid.dll`): exporta `FindHidDevice`, `OpenHidDevice`, `GetFeature`, `SetFeature`,
+  `SetOutputReport`, `GetInputReport`, `GetProductID`, `GetVersionNumber`. O `OemDrv.exe` a carrega com `LoadLibrary` e
+  guarda os ponteiros num objeto (`+0x8` OpenHidDevice, `+0xc` SetFeature, `+0x10` GetFeature, `+0x14` função não
+  nomeada nas strings analisadas, `+0x18` GetInputReport, `+0x1c` GetVersionNumber).
+### Não decifrado
+- Os bytes dos relatórios (modo de luz, brilho, velocidade, cor RGB, DPI, polling) **não** foram extraídos: o `OemDrv.exe`
+  (MFC, 1,4 MB de código) usa chamadas por objeto e uma análise rápida por padrão de bytes só achou ruído. Sem isso, o
+  Syntra não envia nada ao mouse.
+
+## M720 (software "M720-RGB", outro mouse)
+
 Origem: instalador de software enviado pelo usuário ("M720-RGB Gaming Mouse", Inno Setup 5.5.7, SHA-256
 `fdfe44f0068e07a7bb502000716393e523fb58ed23e048477d643bc7ad42dfb4`). **Analisado só de forma estática**
 (`innoextract`, `strings`, leitura de bytes); nada foi executado.

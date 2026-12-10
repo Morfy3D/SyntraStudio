@@ -14,9 +14,8 @@ KIND_ICON = {"mouse": "mouse", "headset": "headset"}
 KIND_NAME = {"mouse": "Mouse", "headset": "Fone"}
 # o que o software oficial de cada aparelho faz (telas enviadas pelo usuário) e o Syntra ainda não
 PLANNED = {
-    "mouse": ("<b>Botões</b> (1 a 8 e roda), <b>DPI</b> (5 níveis), <b>taxa de polling</b> (125 a 1000 Hz), "
-              "<b>5 perfis</b> e <b>luz</b> (respiração, arco-íris, acesa, onda, sem rastro, reativo, pisca, desligada; "
-              "brilho e velocidade)."),
+    "mouse": ("<b>Botões</b> e <b>macros</b>, <b>DPI</b> (estágios), <b>taxa de polling</b>, <b>perfis</b>, <b>bateria</b> e "
+              "<b>luz</b> (fixa, respiração, neon, fluxo, desligada; brilho, velocidade, cor RGB, efeito do logo e do DPI)."),
     "headset": ("<b>Equalizador</b>, <b>Footstep Booster</b>, <b>som espacial</b>, <b>microfone</b> (ganho e tom lateral), "
                 "<b>iluminação</b>, volume e bateria."),
 }

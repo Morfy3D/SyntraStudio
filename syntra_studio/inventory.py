@@ -4,12 +4,10 @@ Nada aqui escreve em aparelho nem abre o USB: é a lista do próprio Windows (``
 ``Win32_PhysicalMemory`` e ``Get-PnpDevice``). A parte que interpreta os dados (``parse``) é pura e testada com
 dados simulados; só ``query`` chama o PowerShell (no Windows).
 
-Evidência dos IDs conhecidos (``KNOWN_USB``): o software oficial do mouse (instalador "M720-RGB Gaming Mouse",
-da família Redragon/Holtek) procura o aparelho com VID 04D9 e PID FC5D (constantes lidas do ``hid.exe`` dele, sem
-executá-lo). Nada diz que o dongle ou o Bluetooth do M686 tri-mode usem o mesmo PID: por isso o mouse também é
-reconhecido pelo nome ("M686"), e qualquer outro mouse vem na lista com o VID:PID dele.
-Fone: 0ECB:205C ("JBL Quantum610 Wireless Chat" na lista USB do usuário); o driver do instalador do JBL QuantumEngine
-2.9.4 (``QuantumUSBAudio.inf``) lista 0ECB:205C como "Quantum 610".
+Evidência dos IDs conhecidos (``KNOWN_USB``): o instalador do software oficial do M686 ("Redragon M686 RGB", v3.1) traz
+um ``Cfg.ini`` com ``VID=0x25A7``, ``PID=0xFA35`` e ``PID2=0xFA34`` (lido sem executar nada). O ``25A7:FA34`` também está
+na lista USB do usuário, e ele confirmou que ``3554:FA09`` é o mesmo mouse (outro modo de conexão). O ``04D9:FC5D`` é do
+software "M720-RGB" (outro mouse) e não é o do M686. Qualquer outro mouse vem na lista com o VID:PID dele.
 """
 
 from __future__ import annotations
@@ -22,9 +20,10 @@ from dataclasses import dataclass, field
 
 # (VID, PID) -> (tipo, nome, de onde vem a informação)
 KNOWN_USB: dict[tuple[str, str], tuple[str, str, str]] = {
-    ("04D9", "FC5D"): ("mouse", "Redragon Vampire Elite M686", "ID usado pelo software oficial do mouse"),
-    ("3554", "FA09"): ("mouse", "Redragon Vampire Elite M686", "ID confirmado pelo usuário (os dois IDs são do mesmo mouse)"),
-    ("25A7", "FA34"): ("mouse", "Redragon Vampire Elite M686", "ID confirmado pelo usuário (os dois IDs são do mesmo mouse)"),
+    ("04D9", "FC5D"): ("mouse", "Redragon Vampire M720 (software M720-RGB)", "ID usado pelo software M720-RGB; não é o do M686"),
+    ("25A7", "FA35"): ("mouse", "Redragon Vampire Elite M686", "ID do Cfg.ini do software oficial do M686 (VID/PID)"),
+    ("25A7", "FA34"): ("mouse", "Redragon Vampire Elite M686", "ID do Cfg.ini do software oficial do M686 (PID2) e da lista do usuário"),
+    ("3554", "FA09"): ("mouse", "Redragon Vampire Elite M686", "ID confirmado pelo usuário (funciona no mouse dele)"),
     ("0ECB", "205C"): ("headset", "JBL Quantum 610", "ID da lista USB do usuário; o driver da JBL lista 0ECB:205C como Quantum 610"),
 }
 # trechos do nome que identificam o aparelho mesmo sem ID conhecido: (trecho, tipo, nome mostrado)
