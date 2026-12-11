@@ -215,3 +215,18 @@ def test_redragon_k619_is_named_by_its_usb_id_and_not_merged_into_the_generic_ke
 def test_k619_is_also_recognised_by_its_windows_name_without_a_usb_id():
     raw = {"pnp": [{"FriendlyName": "Redragon Horus K619 RGB", "InstanceId": "BTHENUM\\DEV_1\\7", "Class": "Keyboard"}]}
     assert [(p.kind, p.name) for p in inventory.parse(raw).peripherals] == [("keyboard", "Redragon Horus K619 RGB")]
+
+
+def test_same_mouse_listed_with_two_names_is_one_card_and_a_wacom_tablet_is_not_a_mouse():
+    raw = {"pnp": [
+        {"FriendlyName": "Logitech G203 Lightsync", "InstanceId": "HID\\VID_046D&PID_C092&MI_00\\7", "Class": "Mouse"},
+        {"FriendlyName": "Mouse HID", "InstanceId": "USB\\VID_046D&PID_C092\\5", "Class": "USB", "Desc": "G203 LIGHTSYNC Gaming Mouse"},
+        {"FriendlyName": "Logitech G203 Lightsync", "InstanceId": "HID\\VID_046D&PID_C09D&MI_00\\8", "Class": "Mouse",
+         "Desc": "G203 LIGHTSYNC Gaming Mouse"},
+        {"FriendlyName": "HID-compliant mouse", "InstanceId": "HID\\VID_056A&PID_037A&MI_00\\9", "Class": "Mouse", "Desc": "CTL-472"},
+    ]}
+    found = inventory.parse(raw).peripherals
+    mice = [p for p in found if p.kind == "mouse"]
+    assert len(mice) == 1 and "G203" in mice[0].name
+    assert set(mice[0].ids.split(", ")) == {"046D:C092", "046D:C09D"}
+    assert not any("CTL-472" in p.name for p in found)

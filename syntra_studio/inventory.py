@@ -37,6 +37,8 @@ KNOWN_USB: dict[tuple[str, str], tuple[str, str, str]] = {
     ("046D", "C05A"): ("mouse", "Logitech M90", "ID 046D:C05A = M90/M100 na lista pública usb.ids; mouse sem software nem luz"),
     **rapoo_model.known_usb(),
 }
+# fabricantes de mesas digitalizadoras: aparecem como "mouse" no Windows (caneta), mas não são mouse nem teclado
+TABLET_VENDORS = {"056A"}  # Wacom
 # único mouse cujo protocolo o Syntra conhece (leitura/gravação, bateria): os outros só têm os ajustes do Windows
 M686_NAME = "Redragon Vampire Elite M686"
 GENERIC_KEYBOARD = "Teclado Genérico"
@@ -177,6 +179,19 @@ def _says_mouse(group: list[dict]) -> bool:
     return any(_has(_text(e.get("Desc")), "mouse") for e in group)
 
 
+_BRAND_WORDS = re.compile(r"\b(logitech|gaming|mouse|wireless|optical|usb)\b")
+
+
+def _same_device_key(p: "Peripheral") -> str:
+    """Chave para juntar o mesmo mouse que o Windows lista com nomes diferentes ("Logitech G203 Lightsync" e
+    "G203 LIGHTSYNC Gaming Mouse"): sem marca nem palavras genéricas, só letras e números. Outros tipos usam o nome inteiro."""
+    name = _text(p.name).lower()
+    if p.kind != "mouse":
+        return name
+    core = re.sub(r"[^a-z0-9]+", "", _BRAND_WORDS.sub(" ", name))
+    return core or name
+
+
 def _tail(serial) -> str:
     s = re.sub(r"[\s_.-]", "", _text(serial))
     return s[-4:] if s else ""
@@ -256,6 +271,8 @@ def parse_peripherals(rows) -> list[Peripheral]:
         if m:
             by_id.setdefault((m.group(1).upper(), m.group(2).upper()), []).append(e)
     for key, group in by_id.items():
+        if key[0] in TABLET_VENDORS and key not in KNOWN_USB:
+            continue
         ids = f"{key[0]}:{key[1]}"
         names = [_text(e.get("FriendlyName")) for e in group if _text(e.get("FriendlyName"))]
         classes = {_text(e.get("Class")).lower() for e in group}
@@ -288,9 +305,9 @@ def parse_peripherals(rows) -> list[Peripheral]:
     # junta o que é o mesmo aparelho (mesmo tipo e nome): os IDs viram uma lista
     merged: dict[tuple[str, str], Peripheral] = {}
     for p in found:
-        cur = merged.get((p.kind, p.name.lower()))
+        cur = merged.get((p.kind, _same_device_key(p)))
         if cur is None:
-            merged[(p.kind, p.name.lower())] = Peripheral(p.kind, p.name, p.ids, p.note, p.known)
+            merged[(p.kind, _same_device_key(p))] = Peripheral(p.kind, p.name, p.ids, p.note, p.known)
             continue
         ids = [i for i in (cur.ids.split(", ") + p.ids.split(", ")) if i]
         cur.ids = ", ".join(sorted(set(ids)))
