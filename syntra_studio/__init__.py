@@ -1,3 +1,3 @@
 """Syntra Studio — controle de RGB, ventoinhas e periféricos."""
 
-__version__ = "0.9.22.3"
+__version__ = "0.9.22.4"
