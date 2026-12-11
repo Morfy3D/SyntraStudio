@@ -697,8 +697,15 @@ class MainWindow(QMainWindow):
                    (getattr(d, "kind", "") == "openrgb" and getattr(d, "type_name", "") == "Teclado")
                    for d in self.devices)
 
+    def _controlled_mice(self) -> list:
+        """Mouses que o Syntra já controla por outro caminho (OpenRGB tipo Mouse): ele aparece como aparelho com luz."""
+        return [d for d in self.devices if getattr(d, "kind", "") == "openrgb" and getattr(d, "type_name", "") == "Mouse"]
+
     def _visible_peripherals(self, found) -> list:
         """Tira dos teclados do Windows os IDs que já são de um aparelho controlado (um teclado só some se todos forem).
+
+        O mouse que o Syntra já controla (OpenRGB) também não aparece de novo pelo Windows, nem os mouses de nome genérico
+        ("2.4G Mouse") enquanto houver um assim.
 
         O card "Teclado Genérico" também some quando o Syntra já controla um teclado com luz por outro caminho (OpenRGB,
         Ucal) ou quando há na lista um teclado com nome próprio (ex.: K619): o mesmo teclado costuma aparecer no Windows
@@ -710,10 +717,19 @@ class MainWindow(QMainWindow):
         owned = self._owned_usb_ids()
         has_keyboard = self._controls_keyboard() or any(
             p.kind == "keyboard" and p.name != inventory.GENERIC_KEYBOARD for p in found)
+        mice = self._controlled_mice()
+        mouse_keys = {inventory.same_device_key(inventory.Peripheral("mouse", d.name, "")) for d in mice}
         out = []
         for p in found:
             if p.kind == "keyboard" and p.name == inventory.GENERIC_KEYBOARD and has_keyboard:
                 continue
+            if p.kind == "mouse" and not p.controllable:
+                # o mouse com luz já é um aparelho (OpenRGB): o mesmo mouse listado pelo Windows (mesmo ID ou mesmo nome) não
+                # vira segundo card, e um mouse de nome genérico ("2.4G Mouse") é interface/receptor dele
+                ids = [i for i in p.ids.split(", ") if i]
+                if (ids and all(i in owned for i in ids)) or inventory.same_device_key(p) in mouse_keys \
+                        or (mice and inventory.is_generic_mouse(p)):
+                    continue
             if p.kind == "keyboard":
                 mine = [i for i in p.ids.split(", ") if i and i not in owned]
                 if not mine:

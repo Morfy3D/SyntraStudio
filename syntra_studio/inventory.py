@@ -182,7 +182,7 @@ def _says_mouse(group: list[dict]) -> bool:
 _BRAND_WORDS = re.compile(r"\b(logitech|gaming|mouse|wireless|optical|usb)\b")
 
 
-def _same_device_key(p: "Peripheral") -> str:
+def same_device_key(p: "Peripheral") -> str:
     """Chave para juntar o mesmo mouse que o Windows lista com nomes diferentes ("Logitech G203 Lightsync" e
     "G203 LIGHTSYNC Gaming Mouse"): sem marca nem palavras genéricas, só letras e números. Outros tipos usam o nome inteiro."""
     name = _text(p.name).lower()
@@ -195,7 +195,7 @@ def _same_device_key(p: "Peripheral") -> str:
 _GENERIC_MOUSE = re.compile(r"^(|24g|24ghz|hid|hidcompliant|receiver|dongle|pointer|input|device)$")
 
 
-def _generic_mouse(p: "Peripheral") -> bool:
+def is_generic_mouse(p: "Peripheral") -> bool:
     """Nome que não diz qual mouse é ("2.4G Mouse", "USB Optical Mouse", "Mouse"): costuma ser outra interface do mesmo aparelho."""
     core = re.sub(r"[^a-z0-9]+", "", _BRAND_WORDS.sub(" ", _text(p.name).lower()))
     return p.kind == "mouse" and not p.known and bool(_GENERIC_MOUSE.match(core))
@@ -318,9 +318,9 @@ def parse_peripherals(rows) -> list[Peripheral]:
     # junta o que é o mesmo aparelho (mesmo tipo e nome): os IDs viram uma lista
     merged: dict[tuple[str, str], Peripheral] = {}
     for p in found:
-        cur = merged.get((p.kind, _same_device_key(p)))
+        cur = merged.get((p.kind, same_device_key(p)))
         if cur is None:
-            merged[(p.kind, _same_device_key(p))] = Peripheral(p.kind, p.name, p.ids, p.note, p.known)
+            merged[(p.kind, same_device_key(p))] = Peripheral(p.kind, p.name, p.ids, p.note, p.known)
             continue
         ids = [i for i in (cur.ids.split(", ") + p.ids.split(", ")) if i]
         cur.ids = ", ".join(sorted(set(ids)))
@@ -328,8 +328,8 @@ def parse_peripherals(rows) -> list[Peripheral]:
     out = list(merged.values())
 
     # mouse de nome genérico ("2.4G Mouse") do mesmo fabricante (VID) de outro mouse com nome próprio: é outra interface dele
-    for g in [p for p in out if _generic_mouse(p)]:
-        owner = next((p for p in out if p is not g and p.kind == "mouse" and not _generic_mouse(p) and _vendors(p) & _vendors(g)), None)
+    for g in [p for p in out if is_generic_mouse(p)]:
+        owner = next((p for p in out if p is not g and p.kind == "mouse" and not is_generic_mouse(p) and _vendors(p) & _vendors(g)), None)
         if owner:
             owner.ids = ", ".join(sorted({i for i in (owner.ids.split(", ") + g.ids.split(", ")) if i}))
             out.remove(g)

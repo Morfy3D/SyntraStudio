@@ -1275,6 +1275,7 @@ def test_mouse_and_headset_cards_appear_in_strip_and_home(qapp, window, monkeypa
     from tests.test_inventory import RAW
 
     win = window
+    monkeypatch.setattr(win, "_controlled_mice", lambda: [])               # sem mouse com luz pelo OpenRGB nesta prova
     found = inventory.parse(RAW).peripherals
     win._periph_done(found)
     keys = {f"periph:{p.key}" for p in found}
@@ -2384,3 +2385,30 @@ def test_generic_keyboard_card_is_hidden_next_to_a_named_keyboard_like_the_k619(
     assert [p.name for p in win.peripherals] == ["Redragon Horus K619 RGB"]
     win._periph_done([p for p in found if p.name == "Teclado Genérico"])          # K619 desligado: o genérico volta
     assert [p.name for p in win.peripherals] == ["Teclado Genérico"]
+
+
+def test_mouse_already_controlled_by_syntra_is_not_listed_again_from_windows(qapp, window, monkeypatch):
+    """OpenRGB já mostra o G203 como aparelho com luz: o mesmo mouse (mesmo ID) e o "2.4G Mouse" não viram cards à parte."""
+    from syntra_studio import inventory
+
+    win = window
+    kb = next(d for d in win.devices)
+    controlled: list = []
+    monkeypatch.setattr(win, "_controlled_mice", lambda: list(controlled))
+    raw = {"pnp": [
+        {"FriendlyName": "HID-compliant mouse", "InstanceId": "HID\\VID_046D&PID_C092&MI_00\\7", "Class": "Mouse",
+         "Desc": "G203 LIGHTSYNC Gaming Mouse"},
+        {"FriendlyName": "HID-compliant mouse", "InstanceId": "HID\\VID_1A2C&PID_0001&MI_00\\8", "Class": "Mouse", "Desc": "2.4G Mouse"},
+        {"FriendlyName": "HID-compliant mouse", "InstanceId": "HID\\VID_1234&PID_0002&MI_00\\9", "Class": "Mouse", "Desc": "Trackball Pro X"},
+    ]}
+    found = inventory.parse(raw).peripherals
+    win._periph_done(found)
+    assert {p.name for p in win.peripherals} == {"G203 LIGHTSYNC Gaming Mouse", "2.4G Mouse", "Trackball Pro X"}   # sem mouse controlado
+    controlled.append(kb)                                                     # agora o OpenRGB entrega um mouse com luz
+    monkeypatch.setattr(kb, "usb_ids", (0x046D, 0xC092), raising=False)
+    win._periph_apply(win._periph_raw)
+    assert [p.name for p in win.peripherals] == ["Trackball Pro X"]          # só some o duplicado e o genérico
+    monkeypatch.setattr(kb, "usb_ids", None, raising=False)
+    monkeypatch.setattr(kb, "name", "Logitech G203 Lightsync", raising=False)   # sem ID: o mesmo nome (sem marca) também junta
+    win._periph_apply(win._periph_raw)
+    assert [p.name for p in win.peripherals] == ["Trackball Pro X"]
