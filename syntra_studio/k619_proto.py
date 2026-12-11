@@ -17,6 +17,9 @@ Bloco **C6** (o relatório de dados, ID 6, tem ``06 <op> <bloco> 00 00 00 00 00`
 Bloco **C8** (paleta; só escrita no software, não há leitura): cabeçalho ``08 C8 00 40 00 00 00``, 21 bytes zero e, para cada modo,
 7 cores de R,G,B (21 bytes). O Syntra só escreve cores que a pessoa escolheu e usa as 7 cores padrão do software nos demais modos.
 
+**Hipóteses ainda não vistas no teclado real:** que ``rec[7] = 0`` desliga a luz (vem de ``LedOpt22`` ter índice 0 e do par ``00 10`` do modo 22),
+que velocidade maior é mais rápida e como a paleta C8 aparece de fato.
+
 Nenhum outro bloco (``D8`` = teclas, ``CC``/``D0``, macros) é montado aqui: gravar tecla errada pode deixar o teclado sem teclas.
 """
 from __future__ import annotations

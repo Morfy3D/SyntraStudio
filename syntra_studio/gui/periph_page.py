@@ -53,8 +53,9 @@ class PeriphPage(QWidget):
         photo.clicked.connect(lambda: photo_menu(win, self.dev_id, photo, photo.mapToGlobal(photo.rect().bottomLeft())))
         rows = [("Nome", periph.name), ("ID USB (VID:PID)", periph.ids or "não aparece como USB (conexão sem fio ou Bluetooth)"),
                 ("Como foi reconhecido", periph.note or "pelo ID")]
-        self.card = _Card(name, KIND_ICON.get(periph.kind, "generic"), lambda: win.photos.image(self.dev_id))
         if periph.kind == "keyboard":
+            self.card = _Card(name, KIND_ICON.get(periph.kind, "generic"), lambda: win.photos.image(self.dev_id))
+            self.card.setParent(self)
             # a foto já aparece na faixa de aparelhos lá em cima: aqui só uma linha, para as abas ficarem logo à vista
             info, il = section()
             il.setContentsMargins(18, 12, 18, 12)
@@ -66,6 +67,7 @@ class PeriphPage(QWidget):
             self.card.hide()
             lay.addWidget(info)
         else:
+            self.card = _Card(name, KIND_ICON.get(periph.kind, "generic"), lambda: win.photos.image(self.dev_id))
             info, il = section("Identificação")
             top = QHBoxLayout()
             top.setSpacing(22)

@@ -103,5 +103,6 @@ modo. Esta parte **não tem releitura** (não existe leitura da paleta no softwa
 - **Personalizado (modo 21, cor por tecla)**: o formato das cores por tecla não é conhecido (as páginas `CC`/`D0` do software parecem ser das teclas
   de jogo "Gaoshou"). Fica só rascunho.
 - Teclas (`D8`), macros, teclas de jogo e perfis 1-4. A lista `WRITE_ALLOWED` de `k619_hid.py` só aceita C6 e C8.
+- **Hipóteses**: que `rec[7] = 0` desliga a luz (`LedOpt22` tem índice 0 e o par do modo 22 é `00 10`) e que velocidade maior é mais rápida.
 - **Não testado no teclado real**: a escrita foi feita a partir do disassembly e conferida contra a leitura; a primeira gravação no K619 do
   usuário ainda precisa ser vista. "Voltar ao que estava" devolve o C6 guardado (a paleta C8 não tem como ser lida de volta).

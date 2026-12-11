@@ -465,7 +465,10 @@ class K619Light(QWidget):
             self, "Gravar no teclado",
             "O Syntra vai ler o perfil de luz do K619, guardar um backup e gravar: " + ", ".join(what) + ".\n"
             "Depois relê a memória do teclado para conferir. Nada além da luz é alterado (teclas e macros ficam como estão)."
-            "\n\nContinuar?")
+            + ("\n\nAtenção: a paleta de cores de TODOS os modos será regravada (as 7 cores padrão do software oficial, com a sua "
+               "cor no modo escolhido). A paleta não dá para ler de volta nem desfazer; \"Voltar ao que estava\" só devolve o modo, "
+               "o brilho e a velocidade." if custom else "")
+            + "\n\nContinuar?")
         if ask != QMessageBox.Yes:
             return
         self._busy(True, "Gravando…")
