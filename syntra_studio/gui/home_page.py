@@ -612,8 +612,9 @@ class HomePage(QWidget):
             share = max(0.0, min(1.0, rd.ram / rd.ram_total))
             self.ram_pct.setText(f"{share:.0%}")
             self.ram_bar.set_share(share)
-        stats = self.win.overlay.fps.current() if self.win.overlay.fps.running else None
-        fps = stats[1].get("fps") if stats else None
+        # current() devolve (processo, None) quando nenhum jogo desenha: sem estatística não há FPS (isso derrubava o Início)
+        _pid, stats = self.win.overlay.fps.current() if self.win.overlay.fps.running else (0, None)
+        fps = stats.get("fps") if stats else None
         self.fps_text.setText("—" if not fps else f"{fps:.0f}")
         self.fps_text.setToolTip("" if fps else "O FPS aparece com o overlay ligado e um jogo aberto")
         note = "" if snap.metrics else (snap.error or "Lendo os sensores…")
