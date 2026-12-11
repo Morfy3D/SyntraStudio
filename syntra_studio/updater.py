@@ -13,6 +13,8 @@ import re
 import subprocess
 import sys
 import tempfile
+import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
@@ -64,8 +66,43 @@ def parse_release(data: dict) -> Release:
     )
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):  # noqa: D401 - devolve a resposta 302 em vez de segui-la
+        return None
+
+
+def fetch_latest_without_api(timeout: float = 10.0) -> Release | None:
+    """Descobre a última release sem a API do GitHub (que limita a 60 consultas por hora por IP).
+
+    ``github.com/<repo>/releases/latest`` redireciona para ``.../releases/tag/vX.Y.Z``: o número vem do redirecionamento
+    e o instalador tem nome e endereço previsíveis (``SyntraStudio-Setup-X.Y.Z.exe``). Sem notas nem tamanho do arquivo.
+    """
+    req = urllib.request.Request(RELEASES_PAGE, headers={"User-Agent": USER_AGENT})
+    opener = urllib.request.build_opener(_NoRedirect)
+    try:
+        resp = opener.open(req, timeout=timeout)
+        resp.close()
+        return None                                   # sem redirecionamento: não há release publicada
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            return None
+        location = exc.headers.get("Location", "") if exc.code in (301, 302, 303, 307, 308) else ""
+    m = re.search(r"/releases/tag/([^/?#]+)", location)
+    if not m:
+        return None
+    tag = urllib.parse.unquote(m.group(1))
+    version = tag.lstrip("vV")
+    name = f"SyntraStudio-Setup-{version}.exe"
+    base = f"https://github.com/{REPO}/releases"
+    return Release(version=version, notes="", page_url=f"{base}/tag/{tag}", asset_name=name,
+                   asset_url=f"{base}/download/{tag}/{name}")
+
+
 def fetch_latest(timeout: float = 10.0) -> Release | None:
-    """Retorna a última release, ou None se não houver nenhuma publicada."""
+    """Retorna a última release, ou None se não houver nenhuma publicada.
+
+    Se a API do GitHub recusar (403/429: limite de consultas por IP, comum em rede compartilhada), usa o caminho sem API.
+    """
     req = urllib.request.Request(API_LATEST, headers={"User-Agent": USER_AGENT, "Accept": "application/vnd.github+json"})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
@@ -73,6 +110,8 @@ def fetch_latest(timeout: float = 10.0) -> Release | None:
     except urllib.error.HTTPError as exc:
         if exc.code == 404:
             return None
+        if exc.code in (403, 429):
+            return fetch_latest_without_api(timeout)
         raise
     return parse_release(data)
 
@@ -100,7 +139,8 @@ def download(release: Release, progress: Callable[[int, int], None] | None = Non
             done += len(chunk)
             if progress:
                 progress(done, total)
-    if release.asset_size and tmp.stat().st_size != release.asset_size:
+    expected = release.asset_size or total             # sem a API não há tamanho: vale o Content-Length da resposta
+    if expected and tmp.stat().st_size != expected:
         tmp.unlink(missing_ok=True)
         raise RuntimeError("download incompleto, tente de novo")
     os.replace(tmp, dest)
