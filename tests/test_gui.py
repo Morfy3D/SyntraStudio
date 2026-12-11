@@ -2277,13 +2277,24 @@ def test_rapoo_key_capture_and_recorder_widgets(qapp):
 
 
 def test_home_survives_fps_monitor_running_without_a_game(qapp, window, monkeypatch):
-    """Overlay ligado e nenhum jogo desenhando: ``fps.current()`` dá (pid, None); o Início abria com AttributeError."""
-    fps = window.overlay.fps
-    monkeypatch.setattr(type(fps), "running", property(lambda self: True), raising=False)
-    monkeypatch.setattr(fps, "current", lambda: (4242, None))
+    """Overlay ligado e nenhum jogo desenhando: ``fps.current()`` dá (pid, None); o Início abria com AttributeError.
+
+    Usa um medidor falso: ligar o real (ETW) no teste derruba o Windows ao encerrar a janela."""
+    class FakeFps:
+        running = True
+        stats = None
+
+        def current(self):
+            return 4242, self.stats
+
+        def stop(self):
+            pass
+
+    fake = FakeFps()
+    monkeypatch.setattr(window.overlay, "fps", fake)
     window.go("home")
     window.home_page.refresh()
     assert window.home_page.fps_text.text() == "—"
-    monkeypatch.setattr(fps, "current", lambda: (4242, {"fps": 143.6}))
+    fake.stats = {"fps": 143.6}
     window.home_page.refresh()
     assert window.home_page.fps_text.text() == "144"
