@@ -802,16 +802,30 @@ class DevicePage(QWidget):
         stack.setContentsMargins(0, 0, 0, 0)
         stack.setSpacing(16)
         stack.addWidget(effects, 1)
+        self.is_mouse = getattr(d, "type_name", "") == "Mouse"
+        self.calibration = None
         if not getattr(d, "static_only", False):  # o Ucal grava na memória interna: sem correção ao vivo
             from .calibration_box import CalibrationBox
 
-            stack.addWidget(CalibrationBox(win, d))
+            if self.is_mouse:   # mouse: linha só com o resumo, depois de cores e controles
+                self.calibration = CalibrationBox(win, d, collapsed=True)
+            else:
+                stack.addWidget(CalibrationBox(win, d))
         self.columns.addWidget(left, 0, 0)
         self.columns.addWidget(self.side, 0, 1)
         self._narrow = None
+        # mouse: foto à esquerda e abas Luz | Ponteiro e rolagem (os ajustes do Windows), tudo numa tela só
+        self.mouse_card = None
+        self.mouse_tabs = None
+        self.pointer_box = None
         self._arrange(False)
-        lay.addWidget(self.main)
+        if self.is_mouse:
+            self._mouse_layout(lay)
+        else:
+            lay.addWidget(self.main)
         self._controlled: list[QWidget] = [self.bar, self.main]
+        if self.mouse_card is not None:   # a luz ao vivo já está no logo do cartão
+            self._controlled.remove(self.bar)
         self._ucal_edit_sections = [effects, colors, self.editor.sliders] if getattr(d, "kind", "") == "ucal" else []
 
         self.layers_box = None
@@ -902,6 +916,55 @@ class DevicePage(QWidget):
             self.sync_changed(False)
         self.refresh()
 
+    def _mouse_layout(self, lay: QVBoxLayout) -> None:
+        """Mouse: cartão com a foto (contorno nos botões, luz no logo) e abas Luz | Ponteiro e rolagem."""
+        from .. import winmouse
+        from . import mouse_card
+
+        spec = mouse_card.spec_for(self.device)
+        if spec is not None:
+            self.mouse_card = mouse_card.MouseCard(spec)
+            self.mouse_frame, mv = section("Seu mouse")
+            mv.addWidget(self.mouse_card)
+            self.mouse_frame.setFixedWidth(400)
+            self.art.hide()   # a foto e a luz já estão no cartão: o cabeçalho fica baixo e tudo cabe numa tela
+            self.bar.hide()
+        right = QWidget()
+        right.setObjectName("clear")
+        rv = QVBoxLayout(right)
+        rv.setContentsMargins(0, 0, 0, 0)
+        rv.setSpacing(12)
+        rv.addWidget(self.main)
+        if self.calibration is not None:
+            rv.addWidget(self.calibration)
+        if winmouse.supported():
+            box, bl = section("Ponteiro e rolagem", "Os mesmos ajustes do Painel de Controle do Windows; valem para "
+                                                    "todos os mouses e o Windows guarda sozinho.")
+            self.pointer_box = mouse_card.WinMouseBox()
+            bl.addWidget(self.pointer_box)
+            self.pointer_section = box
+            rv.addWidget(box)
+            rv.addStretch()
+            self.mouse_tabs = SegmentedTabs([("light", "Luz", "sparkles"), ("mouse", "Ponteiro e rolagem", "mouse")], "light")
+            self.mouse_tabs.changed.connect(self.show_mouse_tab)
+            lay.addWidget(self.mouse_tabs, 0, Qt.AlignLeft)
+            self.show_mouse_tab("light")
+        body = QHBoxLayout()
+        body.setSpacing(16)
+        if self.mouse_card is not None:
+            body.addWidget(self.mouse_frame, 0, Qt.AlignTop)
+        body.addWidget(right, 1)
+        lay.addLayout(body)
+
+    def show_mouse_tab(self, key: str) -> None:
+        if self.mouse_tabs is not None:
+            self.mouse_tabs.set_value(key)
+        light = key == "light" and not self.win.manager.settings(self.device).released
+        self.main.setVisible(light)
+        if self.calibration is not None:
+            self.calibration.setVisible(light)
+        self.pointer_section.setVisible(key != "light")
+
     def _arrange(self, narrow: bool) -> None:
         """Janela estreita: cores e controles descem para baixo dos efeitos."""
         if narrow == self._narrow:
@@ -915,8 +978,8 @@ class DevicePage(QWidget):
 
     def resizeEvent(self, ev) -> None:  # noqa: N802
         super().resizeEvent(ev)
-        self._arrange(self.width() < 1100)
-        self.art.setVisible(self.width() >= 960)
+        self._arrange(self.width() < (1400 if self.mouse_card is not None else 1100))
+        self.art.setVisible(self.width() >= 960 and self.mouse_card is None)
 
     def _store_ucal_memory(self) -> None:
         """Grava o rascunho uma única vez (botão explícito); o controlador lê de volta e confere antes de dar sucesso."""
@@ -1031,6 +1094,10 @@ class DevicePage(QWidget):
         self.released_note.setVisible(released)
         for w in self._controlled:
             w.setVisible(not released)
+        if self.mouse_tabs is not None:
+            self.show_mouse_tab(self.mouse_tabs.value)   # na aba do ponteiro só a caixa do Windows aparece
+        elif self.is_mouse and self.calibration is not None:
+            self.calibration.setVisible(not released)
         err = self.win.device_errors.get(self.device.id)
         self.err.setText(f"Não foi possível aplicar: {err}" if err else "")
         self.err.setVisible(bool(err))
@@ -1045,6 +1112,9 @@ class DevicePage(QWidget):
         colors = [c for zi in sorted(frame) for c in frame[zi]]
         self.bar.set_colors(colors)
         self.art.set_colors(colors)
+        if self.mouse_card is not None:
+            self.mouse_card.set_colors(colors if len(colors) <= 4 else
+                                       [colors[round(i * (len(colors) - 1) / 3)] for i in range(4)])
         if self.keys is not None:
             self.keys.colors = frame.get(0, [])
             self.keys.update()

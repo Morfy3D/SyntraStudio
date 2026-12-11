@@ -3,14 +3,15 @@ from __future__ import annotations
 
 from PySide6.QtCore import QRectF, Qt
 from PySide6.QtGui import QPainter
-from PySide6.QtWidgets import QHBoxLayout, QSlider, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QHBoxLayout, QVBoxLayout, QWidget
 
 from .. import inventory, winmouse
+from .mouse_card import WinMouseBox
 from .device_photos import photo_menu
 from .mouse_panel import MousePanel
 from .rapoo_panel import RapooPanel
 from .pages import page_base, section
-from .widgets import SegmentedTabs, ThemedWidget, ToggleSwitch, button, label, paint_device_card
+from .widgets import SegmentedTabs, ThemedWidget, button, label, paint_device_card
 
 KIND_ICON = {"mouse": "mouse", "headset": "headset", "keyboard": "keyboard"}
 KIND_NAME = {"mouse": "Mouse", "headset": "Fone", "keyboard": "Teclado"}
@@ -155,48 +156,13 @@ class PeriphPage(QWidget):
     def _windows_section(self) -> QWidget:
         box, bl = section("Ajustes do mouse no Windows",
                           "São os mesmos do Painel de Controle e valem para todos os mouses; o Windows guarda sozinho.")
-        self.wm = winmouse.WinMouse()
-        cur = self.wm.read()
-        self._wm_busy = True
-
-        def row(text: str, lo: int, hi: int, val: int, unit: str, on_change) -> None:
-            line = QHBoxLayout()
-            line.addWidget(label(text, "field"))
-            sl = QSlider(Qt.Horizontal)
-            sl.setRange(lo, hi)
-            sl.setValue(val)
-            sl.setMinimumWidth(180)
-            vl = label(f"{val}{unit}", "value")
-            sl.valueChanged.connect(lambda v: vl.setText(f"{v}{unit}"))
-            sl.valueChanged.connect(lambda v: None if self._wm_busy or sl.isSliderDown() else on_change(v))
-            sl.sliderReleased.connect(lambda: on_change(sl.value()))
-            line.addWidget(sl, 1)
-            line.addWidget(vl)
-            bl.addLayout(line)
-            self._wm_rows.append((sl, vl, unit))
-
-        self._wm_rows: list = []
-        row("Velocidade do ponteiro", *winmouse.SPEED_RANGE, cur.speed, "", self.wm.set_speed)
-        row("Rolagem (linhas por clique)", *winmouse.SCROLL_RANGE, cur.scroll, "", self.wm.set_scroll)
-        row("Duplo clique", *winmouse.DOUBLE_CLICK_RANGE, cur.double_click, " ms", self.wm.set_double_click)
-        self.precision = ToggleSwitch("Aceleração (aprimorar a precisão do ponteiro)", cur.precision)
-        self.precision.toggled.connect(lambda on: None if self._wm_busy else self.wm.set_precision(on))
-        bl.addWidget(self.precision)
-        reset = button("Restaurar padrão do Windows", "quiet")
-        reset.clicked.connect(self._wm_reset)
-        bl.addWidget(reset, 0, Qt.AlignLeft)
-        self._wm_busy = False
+        self.win_box = WinMouseBox()
+        self.wm, self._wm_rows, self.precision = self.win_box.wm, self.win_box.rows, self.win_box.precision
+        bl.addWidget(self.win_box)
         return box
 
     def _wm_reset(self) -> None:
-        self.wm.reset()
-        cur = self.wm.read()
-        self._wm_busy = True
-        for (sl, vl, unit), v in zip(self._wm_rows, (cur.speed, cur.scroll, cur.double_click)):
-            sl.setValue(v)
-            vl.setText(f"{v}{unit}")
-        self.precision.setChecked(cur.precision)
-        self._wm_busy = False
+        self.win_box.reset()
 
     @property
     def dev_id(self) -> str:

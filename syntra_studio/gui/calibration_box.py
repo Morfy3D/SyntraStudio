@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QHBoxLayout, QSlider, QVBoxLayout
+from PySide6.QtWidgets import QHBoxLayout, QSlider, QVBoxLayout, QWidget
 
 from ..color import RGB
 from .widgets import ChipGroup, Section, button, label
@@ -20,18 +20,33 @@ TESTS = (("", "Desligada", None), ("white", "Branco", RGB(255, 255, 255)), ("red
 
 
 class CalibrationBox(Section):
-    def __init__(self, win: "MainWindow", device) -> None:
+    def __init__(self, win: "MainWindow", device, collapsed: bool = False) -> None:
+        """``collapsed``: uma linha só com o resumo e "Ajustar"; os controles abrem ao clicar (página do mouse)."""
         super().__init__()
         self.win, self.device = win, device
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(22, 18, 22, 20)
-        lay.setSpacing(10)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(22, 14 if collapsed else 18, 22, 14 if collapsed else 20)
+        outer.setSpacing(10)
         head = QHBoxLayout()
-        head.addWidget(label("Calibração de cor", "h2"), 1)
+        head.addWidget(label("Calibração de cor", "h2"), 0 if collapsed else 1)
+        self.summary = label("", "small")
+        if collapsed:
+            head.addWidget(self.summary, 1)
         reset = button("Zerar", "quiet", tip="Voltar a mandar a cor sem correção")
         reset.clicked.connect(self._reset)
         head.addWidget(reset)
-        lay.addLayout(head)
+        self.toggle = button("Ajustar ▾", "quiet")
+        self.toggle.setVisible(collapsed)
+        self.toggle.clicked.connect(self._toggle_body)
+        head.addWidget(self.toggle)
+        outer.addLayout(head)
+        self.body = QWidget()
+        self.body.setObjectName("clear")
+        lay = QVBoxLayout(self.body)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(10)
+        outer.addWidget(self.body)
+        self.body.setVisible(not collapsed)
         lay.addWidget(label("Se este aparelho puxa para uma cor, baixe o canal dela até ficar no mesmo tom dos "
                             "outros. Vale só para ele.", "small", wrap=True))
         gains = win.manager.config.calibration.get(device.id) or [1.0, 1.0, 1.0]
@@ -64,6 +79,16 @@ class CalibrationBox(Section):
                               next((key for key, _, color in TESTS if color == current), ""))
         self.test.changed.connect(self._test)
         lay.addWidget(self.test)
+        self._summarize()
+
+    def _toggle_body(self) -> None:
+        show = not self.body.isVisibleTo(self)
+        self.body.setVisible(show)
+        self.toggle.setText("Fechar ▴" if show else "Ajustar ▾")
+
+    def _summarize(self) -> None:
+        values = [s.value() for s in self.sliders]
+        self.summary.setText(" · ".join(f"{v}%" for v in values) + ("  (padrão)" if values == [100, 100, 100] else ""))
 
     def _test(self, key: str) -> None:
         self.win.manager.set_test_color(next((color for k, _, color in TESTS if k == key), None))
@@ -72,6 +97,7 @@ class CalibrationBox(Section):
     def _changed(self, final: bool) -> None:
         for s, value in zip(self.sliders, self.values):
             value.setText(f"{s.value()}%")
+        self._summarize()
         self.win.manager.set_calibration(self.device, [s.value() / 100 for s in self.sliders])
         if final:  # modos do próprio aparelho recebem a cor só ao aplicar
             if self.win.manager.settings(self.device).mode.startswith("hw:"):

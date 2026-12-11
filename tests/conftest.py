@@ -50,3 +50,21 @@ def _discard_windows():
             app.removeEventFilter(child)
             child.deleteLater()
     QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+
+
+@pytest.fixture(autouse=True)
+def _no_real_pointer_settings(monkeypatch):
+    """Nenhum teste muda a velocidade do ponteiro, a rolagem ou o duplo clique do Windows de verdade."""
+    from syntra_studio import winmouse
+
+    class Harmless:
+        def spi(self, *_a, **_k):
+            return True
+
+        def get_double_click(self):
+            return 500
+
+        def set_double_click(self, _ms):
+            return True
+
+    monkeypatch.setattr(winmouse, "_User32", Harmless)

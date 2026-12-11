@@ -2412,3 +2412,124 @@ def test_mouse_already_controlled_by_syntra_is_not_listed_again_from_windows(qap
     monkeypatch.setattr(kb, "name", "Logitech G203 Lightsync", raising=False)   # sem ID: o mesmo nome (sem marca) também junta
     win._periph_apply(win._periph_raw)
     assert [p.name for p in win.peripherals] == ["Trackball Pro X"]
+
+
+# ------------------------------------------------------------ cartão do mouse (foto, contornos, logo, ajustes do Windows)
+def _g203_page(win, monkeypatch):
+    from syntra_studio import winmouse
+    from syntra_studio.gui import mouse_card as mc, pages
+
+    class Fake:
+        calls = []
+
+        def read(self):
+            return winmouse.MouseSettings(speed=7, scroll=4, double_click=450, precision=False)
+
+        def set_speed(self, v):
+            self.calls.append(("speed", v)); return True
+
+        def __getattr__(self, name):
+            return lambda *a: True
+
+    fake = Fake()
+    monkeypatch.setattr(winmouse, "supported", lambda: True)
+    monkeypatch.setattr(winmouse, "WinMouse", lambda: fake)
+    monkeypatch.setattr(mc, "spec_for", lambda d: mc.g203())
+    mouse = next(d for d in win.devices if d.type_name == "Mouse")
+    win.go(f"dev:{mouse.id}")
+    page = next(p for p in win.findChildren(pages.DevicePage) if p.device is mouse)
+    return page, fake
+
+
+def test_mouse_device_page_has_card_and_light_and_pointer_tabs(qapp, window, monkeypatch):
+    win = window
+    page, fake = _g203_page(win, monkeypatch)
+    assert page.mouse_card is not None and page.mouse_tabs is not None and page.pointer_box is not None
+    page.show_mouse_tab("light")
+    assert not page.main.isHidden() and page.pointer_section.isHidden()
+    page.show_mouse_tab("mouse")
+    assert page.main.isHidden() and not page.pointer_section.isHidden()
+    sl = page.pointer_box.rows[0][0]
+    assert sl.value() == 7 and not page.pointer_box.precision.isChecked()      # lê o que o Windows tem
+    assert fake.calls == []                                                   # abrir a página não grava nada
+    sl.setValue(12)
+    assert ("speed", 12) in fake.calls
+    page.refresh()
+    assert page.main.isHidden()                                              # atualizar não traz a aba da luz de volta
+    page.mouse_card.set_colors(list(win.frames.get(page.device.id, {0: []}).get(0, [])) or ["#112233"])
+
+
+def test_mouse_card_outlines_light_on_click_and_scroll_arrows(qapp):
+    from PySide6.QtCore import QPoint, QPointF, Qt
+    from PySide6.QtGui import QWheelEvent
+    from PySide6.QtTest import QTest
+
+    from syntra_studio.gui import mouse_card as mc
+
+    card = mc.MouseCard(mc.g203())
+    card.show()
+    shot = card.shot
+    for name in shot.spec.buttons:                                            # cada contorno está sobre a foto
+        r = shot.path(name).boundingRect()
+        assert r.width() > 4 and r.height() > 4 and r.left() > -2 and r.right() < shot.width() + 2
+    pos = lambda n: shot.path(n).boundingRect().center().toPoint()            # noqa: E731
+    assert [shot.hit(QPointF(pos(n))) for n in ("Esquerdo", "Direito", "Roda", "DPI", "Lateral 1", "Lateral 2")] == [
+        "Esquerdo", "Direito", "Roda", "DPI", "Lateral 1", "Lateral 2"]
+    QTest.mousePress(shot, Qt.LeftButton, Qt.NoModifier, pos("Esquerdo"))
+    assert shot.pressed == {"Esquerdo"}
+    card._refresh_legend()
+    assert card.legend["Esquerdo"].text().startswith("●")
+    QTest.mouseRelease(shot, Qt.LeftButton, Qt.NoModifier, pos("Esquerdo"))
+    assert shot.pressed == set() and "Esquerdo" in shot.seen
+    QTest.mousePress(shot, Qt.MiddleButton, Qt.NoModifier, pos("Roda"))
+    assert "Roda" in shot.pressed
+    QTest.mouseRelease(shot, Qt.MiddleButton, Qt.NoModifier, pos("Roda"))
+    QTest.mousePress(shot, Qt.ForwardButton, Qt.NoModifier, pos("Lateral 1"))
+    assert "Lateral 1" in shot.pressed
+    QTest.mouseRelease(shot, Qt.ForwardButton, Qt.NoModifier, pos("Lateral 1"))
+    ev = QWheelEvent(QPointF(pos("Roda")), QPointF(pos("Roda")), QPoint(0, 0), QPoint(0, 120), Qt.NoButton, Qt.NoModifier,
+                     Qt.NoScrollPhase, False)
+    shot.wheelEvent(ev)
+    assert shot._scroll is not None and shot._scroll[0] == 1                  # setinha para cima
+    shot.wheelEvent(QWheelEvent(QPointF(pos("Roda")), QPointF(pos("Roda")), QPoint(0, 0), QPoint(0, -120), Qt.NoButton,
+                                Qt.NoModifier, Qt.NoScrollPhase, False))
+    assert shot._scroll[0] == -1
+    card.test.setChecked(False)                                               # teste desligado: nada acende
+    QTest.mousePress(shot, Qt.LeftButton, Qt.NoModifier, pos("Esquerdo"))
+    assert shot.pressed == set() and shot._scroll is None
+    shot.grab()                                                               # desenha sem erro
+
+
+def test_mouse_card_logo_color_stays_inside_the_g(qapp):
+    """A luz do logo só pinta dentro do desenho do G (máscara tirada da própria foto), nada vaza para fora."""
+    from PySide6.QtGui import QColor
+
+    from syntra_studio.gui import mouse_card as mc
+
+    spec = mc.g203()
+    photo, mask, box = mc._prepare(spec)
+    covered = sum(1 for y in range(mask.height()) for x in range(mask.width()) if mask.pixelColor(x, y).alpha() > 0)
+    assert 800 < covered < mask.width() * mask.height() * 0.6                # o G, não a caixa inteira
+    layer = mc._colorize(mask, [QColor("#ff0000"), QColor("#0000ff")]).toImage()
+    for y in range(mask.height()):
+        for x in range(mask.width()):
+            if mask.pixelColor(x, y).alpha() == 0:
+                assert layer.pixelColor(x, y).alpha() == 0               # fora do G: transparente
+    assert mc.spec_for(type("D", (), {"name": "Logitech G502 HERO"})()) is None
+    assert mc.spec_for(type("D", (), {"name": "Logitech G203 Lightsync"})()) is not None
+
+
+def test_mouse_calibration_is_one_row_until_opened(qapp, window, monkeypatch):
+    win = window
+    page, _ = _g203_page(win, monkeypatch)
+    cal = page.calibration
+    assert cal is not None and cal.toggle.isVisibleTo(cal) and not cal.body.isVisibleTo(cal)
+    assert "100%" in cal.summary.text() and "(padrão)" in cal.summary.text()
+    cal.toggle.click()
+    assert cal.body.isVisibleTo(cal)
+    cal.sliders[0].setValue(80)
+    assert cal.summary.text().startswith("80%") and "(padrão)" not in cal.summary.text()
+    cal.toggle.click()
+    assert not cal.body.isVisibleTo(cal)
+    page.show_mouse_tab("mouse")
+    assert cal.isHidden()                                            # na aba do ponteiro só a caixa do Windows
