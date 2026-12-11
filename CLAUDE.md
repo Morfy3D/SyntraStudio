@@ -2,7 +2,7 @@
 
 App próprio (Windows) para controlar o RGB dos periféricos do usuário. Comunicação com o usuário em **português (pt-BR)**, direto ao ponto.
 
-## Situação atual (código 0.9.22.4; K619 com luz gravável, ainda não testado no teclado real)
+## Situação atual (código 0.9.22.5; K619 com luz gravável, ainda não testado no teclado real)
 
 - **Todos os dispositivos vêm do OpenRGB 1.1 embutido.** Decisão do usuário em 27/11/2026: os drivers próprios do Razer e da Nollie foram removidos.
 - **OpenRGB 1.1 embutido**: o núcleo do OpenRGB (detecção + ~200 famílias de drivers, sem Qt) é compilado como `prisma_openrgb.dll` (`native/`) e carregado via ctypes (`syntra_studio/devices/openrgb.py`). O usuário **não quer depender do OpenRGB instalado/aberto**: foi uma decisão explícita.
@@ -21,7 +21,8 @@ App próprio (Windows) para controlar o RGB dos periféricos do usuário. Comuni
 
 - **0.9.22.1** (11/12/2026, correção): o Início caía com `AttributeError: 'NoneType' object has no attribute 'get'` (`home_page._refresh_sensors`) quando o overlay estava ligado e nenhum jogo desenhava: `FpsMonitor.current()` devolve `(pid, None)`, não `None`. Não tinha relação com o mouse Rapoo (bug do 0.8.0 em diante, só aparece com o medidor de FPS rodando). Teste: `test_home_survives_fps_monitor_running_without_a_game`. Qualquer uso novo de `fps.current()` precisa tratar a estatística `None`.
 
-- **0.9.22.4** (11/12/2026): (1) `updater.fetch_latest` cai para `fetch_latest_without_api` (redirecionamento de `github.com/<repo>/releases/latest` + endereço previsível do instalador) quando a API do GitHub responde 403/429 (limite de 60 consultas/h por IP, rede compartilhada); sem notas nem tamanho, a checagem de download usa o Content-Length. (2) `inventory.parse_peripherals`: o mesmo mouse com nomes diferentes (`_same_device_key`: sem marca nem palavras genéricas) vira um card só; mouse de nome genérico ("2.4G Mouse") do mesmo VID de outro mouse com nome é outra interface dele (`_generic_mouse`); fabricantes de mesa digitalizadora (`TABLET_VENDORS`, Wacom `056A`) não são mouse. Logitech G203 Lightsync do usuário (`046D:C092`, IDs reais não vistos); foto do G203 ainda por vincular.
+- **0.9.22.4** (11/12/2026): (1) `updater.fetch_latest` cai para `fetch_latest_without_api` (redirecionamento de `github.com/<repo>/releases/latest` + endereço previsível do instalador) quando a API do GitHub responde 403/429 (limite de 60 consultas/h por IP, rede compartilhada); sem notas nem tamanho, a checagem de download usa o Content-Length. (2) `inventory.parse_peripherals`: o mesmo mouse com nomes diferentes (`_same_device_key`: sem marca nem palavras genéricas) vira um card só; mouse de nome genérico ("2.4G Mouse") do mesmo VID de outro mouse com nome é outra interface dele (`_generic_mouse`); fabricantes de mesa digitalizadora (`TABLET_VENDORS`, Wacom `056A`) não são mouse. Logitech G203 Lightsync do usuário (`046D:C092`, IDs reais não vistos); foto do G203 em `assets/devices/logitech-g203-lightsync.png` (`usb:046D:C092`, `contem:G203`).
+- **0.9.22.5** (11/12/2026): o G203 aparecia duas vezes: como aparelho com luz do OpenRGB ("3 LEDs") e como card do Windows (`046D:C092`). `MainWindow._visible_peripherals` agora esconde o mouse do Windows quando o ID está em `_owned_usb_ids` ou o nome (`inventory.same_device_key`) é o de um mouse controlado (`_controlled_mice`: OpenRGB tipo Mouse), e esconde mouses de nome genérico (`inventory.is_generic_mouse`, ex. "2.4G Mouse", de outro VID) enquanto houver um mouse controlado. Efeito colateral aceito: um 2º mouse sem fio de nome genérico some enquanto o mouse com luz estiver ativo.
 
 ## Decisões do usuário
 
