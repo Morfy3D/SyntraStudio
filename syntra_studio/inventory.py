@@ -192,6 +192,19 @@ def _same_device_key(p: "Peripheral") -> str:
     return core or name
 
 
+_GENERIC_MOUSE = re.compile(r"^(|24g|24ghz|hid|hidcompliant|receiver|dongle|pointer|input|device)$")
+
+
+def _generic_mouse(p: "Peripheral") -> bool:
+    """Nome que não diz qual mouse é ("2.4G Mouse", "USB Optical Mouse", "Mouse"): costuma ser outra interface do mesmo aparelho."""
+    core = re.sub(r"[^a-z0-9]+", "", _BRAND_WORDS.sub(" ", _text(p.name).lower()))
+    return p.kind == "mouse" and not p.known and bool(_GENERIC_MOUSE.match(core))
+
+
+def _vendors(p: "Peripheral") -> set[str]:
+    return {i.split(":")[0] for i in p.ids.split(", ") if ":" in i}
+
+
 def _tail(serial) -> str:
     s = re.sub(r"[\s_.-]", "", _text(serial))
     return s[-4:] if s else ""
@@ -313,6 +326,13 @@ def parse_peripherals(rows) -> list[Peripheral]:
         cur.ids = ", ".join(sorted(set(ids)))
         cur.known = cur.known or p.known
     out = list(merged.values())
+
+    # mouse de nome genérico ("2.4G Mouse") do mesmo fabricante (VID) de outro mouse com nome próprio: é outra interface dele
+    for g in [p for p in out if _generic_mouse(p)]:
+        owner = next((p for p in out if p is not g and p.kind == "mouse" and not _generic_mouse(p) and _vendors(p) & _vendors(g)), None)
+        if owner:
+            owner.ids = ", ".join(sorted({i for i in (owner.ids.split(", ") + g.ids.split(", ")) if i}))
+            out.remove(g)
 
     # fone desligado: o receptor USB segue plugado, mas as entradas de áudio dele não estão ativas
     def powered(p: Peripheral) -> bool:

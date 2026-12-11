@@ -230,3 +230,15 @@ def test_same_mouse_listed_with_two_names_is_one_card_and_a_wacom_tablet_is_not_
     assert len(mice) == 1 and "G203" in mice[0].name
     assert set(mice[0].ids.split(", ")) == {"046D:C092", "046D:C09D"}
     assert not any("CTL-472" in p.name for p in found)
+
+
+def test_generic_named_mouse_of_the_same_vendor_is_another_interface_of_the_named_one():
+    raw = {"pnp": [
+        {"FriendlyName": "Logitech G203 Lightsync", "InstanceId": "HID\\VID_046D&PID_C092&MI_00\\7", "Class": "Mouse"},
+        {"FriendlyName": "HID-compliant mouse", "InstanceId": "HID\\VID_046D&PID_C539&MI_00\\8", "Class": "Mouse", "Desc": "2.4G Mouse"},
+    ]}
+    mice = [p for p in inventory.parse(raw).peripherals if p.kind == "mouse"]
+    assert len(mice) == 1 and "G203" in mice[0].name and set(mice[0].ids.split(", ")) == {"046D:C092", "046D:C539"}
+    # outro fabricante: continua sendo um aparelho à parte (pode ser um mouse de verdade)
+    raw["pnp"][1]["InstanceId"] = "HID\\VID_1234&PID_0001&MI_00\\8"
+    assert len([p for p in inventory.parse(raw).peripherals if p.kind == "mouse"]) == 2
