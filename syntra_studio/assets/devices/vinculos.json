@@ -105,5 +105,10 @@
     "usb:24AE:4411",
     "usb:24AE:1211",
     "contem:VT9 PRO"
+  ],
+  "logitech-g203-lightsync.png": [
+    "usb:046D:C092",
+    "usb:046D:C084",
+    "contem:G203"
   ]
 }
