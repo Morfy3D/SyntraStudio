@@ -1909,9 +1909,9 @@ def test_k619_light_modes_paint_select_and_persist(qapp, window, tmp_path, monke
     # o seletor tem os 22 modos e escolher um muda o rascunho
     assert len(page.tiles.buttons) == 22
     page._set_mode(5)
-    assert page.draft.mode == 5 and page.speed.isEnabled() and not page.dir_label.isEnabled()
-    page._set_mode(14)
-    assert page.direction.isEnabled()
+    assert page.draft.mode == 5 and page.speed.isEnabled() and not hasattr(page, "direction")   # o K619 não tem direção
+    page._set_mode(1)
+    assert not page.speed.isEnabled() and page.color.isEnabled()
     page._set_mode(3)
     assert not page.color.isEnabled()                      # arco-íris não tem cor
     # pintar uma tecla vira Personalizado e usa a cor escolhida
@@ -1947,18 +1947,83 @@ def test_k619_light_modes_paint_select_and_persist(qapp, window, tmp_path, monke
     assert km.load(tmp_path / "k619-luz.json").mode == km.CUSTOM
 
 
-def test_k619_light_only_draft_never_writes_to_the_keyboard(qapp, window, tmp_path, monkeypatch):
+def test_k619_light_only_the_store_button_writes_and_only_after_confirming(qapp, window, tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+
     from syntra_studio import k619_hid
 
     page, km = _k619_light(qapp, window, tmp_path, monkeypatch)
     called = []
-    monkeypatch.setattr(k619_hid, "read_keyboard", lambda *a, **k: called.append("read"))
+    for name in ("read_keyboard", "read_keyboard_light", "write_keyboard_light", "restore_keyboard_light"):
+        monkeypatch.setattr(k619_hid, name, lambda *a, _n=name, **k: called.append(_n))
     monkeypatch.setattr(k619_hid.WinTransport, "send_command", lambda *a, **k: called.append("send") or False, raising=False)
-    for _ in range(5):
+    for _ in range(5):                           # editar a tela, pintar, trocar de modo: nada vai ao teclado
         page._set_mode(21)
         page._fill_all()
+        page._set_mode(5)
+        page._set("brightness", 0.3)
+        page._set("speed", 0.8)
     assert not called
-    assert not page.store_btn.isEnabled()
+    page._set_mode(21)
+    assert not page.store_btn.isEnabled()        # Personalizado (cor por tecla) ainda não grava
+    page.store()
+    assert not called
+    page._set_mode(5)
+    assert page.store_btn.isEnabled()
+    monkeypatch.setattr(QMessageBox, "question", staticmethod(lambda *a, **k: QMessageBox.No))
+    page.store()
+    assert not called and not page.busy          # sem confirmar, nada acontece
+
+
+def test_k619_light_store_read_and_restore_flow(qapp, window, tmp_path, monkeypatch):
+    from pathlib import Path
+
+    from PySide6.QtWidgets import QMessageBox
+
+    from syntra_studio import k619_hid, k619_proto as kp
+
+    page, km = _k619_light(qapp, window, tmp_path, monkeypatch)
+    monkeypatch.setattr(QMessageBox, "question", staticmethod(lambda *a, **k: QMessageBox.Yes))
+    dump = (Path(__file__).parent / "fixtures" / "k619-leitura-real.txt").read_text(encoding="utf-8")
+    original = kp.data_of(kp.parse_dump(dump, "C6"))
+    seen = []
+
+    def fake_write(mode, look, custom, backup):
+        seen.append((mode, look, dict(custom)))
+        return k619_hid.WriteResult(True, "Gravado e conferido na memória do teclado", original, original, True, bool(custom))
+
+    monkeypatch.setattr(k619_hid, "write_keyboard_light", fake_write)
+    page._set_mode(5)
+    page.draft.color = "#ff8000"
+    page._set("brightness", 0.5)
+    page._set("speed", 1.0)
+    page.store()
+    assert _wait(qapp, lambda: not page.busy)
+    assert seen == [(5, kp.Look(speed=4, bright=4, color=0), {5: (255, 128, 0)})]
+    assert page.pill.text() == "Gravado no teclado" and page.pill.property("tone") == "ok"
+    assert page.restore_data == original and page.undo_btn.isEnabled() and page.draft.mode_colors == {5: "#ff8000"}
+    page._set("brightness", 0.9)                                  # mexer na tela de novo volta a ser rascunho
+    assert page.pill.text().startswith("Rascunho")
+    # falha: avisa e não esconde
+    monkeypatch.setattr(k619_hid, "write_keyboard_light", lambda *a, **k: k619_hid.WriteResult(False, "Nada foi gravado: x"))
+    page.store()
+    assert _wait(qapp, lambda: not page.busy)
+    assert page.pill.text() == "Não gravou" and page.pill.property("tone") == "error" and "Nada foi gravado" in page.result.text()
+    # ler do teclado passa o modo e a luz para a tela
+    monkeypatch.setattr(k619_hid, "read_keyboard_light", lambda *a, **k: (original, ""))
+    page.read_from_keyboard()
+    assert _wait(qapp, lambda: not page.busy)
+    assert page.draft.mode == 11 and page.pill.text() == "Lido do teclado" and page.draft.brightness == 1.0
+    monkeypatch.setattr(k619_hid, "read_keyboard_light", lambda *a, **k: (None, "sem teclado"))
+    page.read_from_keyboard()
+    assert _wait(qapp, lambda: not page.busy)
+    assert page.pill.text() == "Não consegui ler o teclado" and page.result.text() == "sem teclado"
+    # voltar ao que estava devolve o bloco guardado
+    got = []
+    monkeypatch.setattr(k619_hid, "restore_keyboard_light", lambda data: got.append(data) or k619_hid.WriteResult(True, "Luz restaurada e conferida", b"", data, True))
+    page.restore()
+    assert _wait(qapp, lambda: not page.busy)
+    assert got == [original] and page.pill.text() == "Gravado no teclado"
 
 
 def test_k619_page_shows_light_editor_first(qapp, window):
@@ -1971,7 +2036,11 @@ def test_k619_page_shows_light_editor_first(qapp, window):
     window.go(f"periph:{found[0].key}")
     page = window.periph_page
     assert page.k619_light.draft.mode in {i for i, _ in km.MODES}
-    assert len(page.k619_light.tiles.buttons) == 22 and not page.k619_light.store_btn.isEnabled()
+    assert len(page.k619_light.tiles.buttons) == 22 and page.k619_light.store_btn.isEnabled()
+    assert page.tabs.value == "light" and list(page.tabs.buttons) == ["light", "keys", "macros", "click", "read"]
+    assert not page.tab_pages["light"].isHidden() and page.tab_pages["macros"].isHidden()   # só a aba escolhida aparece
+    page.show_tab("macros")
+    assert not page.tab_pages["macros"].isHidden() and page.tab_pages["light"].isHidden()
 
 
 def test_k619_light_mouse_press_and_moves_over_one_key_count_once(qapp, window, tmp_path, monkeypatch):

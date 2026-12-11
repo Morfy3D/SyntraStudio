@@ -3,14 +3,14 @@ from __future__ import annotations
 
 from PySide6.QtCore import QRectF, Qt
 from PySide6.QtGui import QPainter
-from PySide6.QtWidgets import QHBoxLayout, QSlider, QWidget
+from PySide6.QtWidgets import QHBoxLayout, QSlider, QVBoxLayout, QWidget
 
 from .. import inventory, winmouse
 from .device_photos import photo_menu
 from .mouse_panel import MousePanel
 from .rapoo_panel import RapooPanel
 from .pages import page_base, section
-from .widgets import ThemedWidget, ToggleSwitch, button, label, paint_device_card
+from .widgets import SegmentedTabs, ThemedWidget, ToggleSwitch, button, label, paint_device_card
 
 KIND_ICON = {"mouse": "mouse", "headset": "headset", "keyboard": "keyboard"}
 KIND_NAME = {"mouse": "Mouse", "headset": "Fone", "keyboard": "Teclado"}
@@ -49,43 +49,41 @@ class PeriphPage(QWidget):
         page, lay = page_base(label(name, "h1"), f"{KIND_NAME.get(periph.kind, 'Aparelho')} identificado pelo Windows")
         outer.addWidget(page)
 
-        info, il = section("Identificação")
-        self.card = _Card(name, KIND_ICON.get(periph.kind, "generic"), lambda: win.photos.image(self.dev_id))
-        il.addWidget(self.card, 0, Qt.AlignLeft)
-        rows = [("Nome", periph.name), ("ID USB (VID:PID)", periph.ids or "não aparece como USB (conexão sem fio ou Bluetooth)"),
-                ("Como foi reconhecido", periph.note or "pelo ID")]
-        for k, v in rows:
-            il.addWidget(label(f"<b>{k}:</b> {v}", None, wrap=True))
         photo = button("Foto…", "quiet")
         photo.clicked.connect(lambda: photo_menu(win, self.dev_id, photo, photo.mapToGlobal(photo.rect().bottomLeft())))
-        il.addWidget(photo, 0, Qt.AlignLeft)
-        lay.addWidget(info)
+        rows = [("Nome", periph.name), ("ID USB (VID:PID)", periph.ids or "não aparece como USB (conexão sem fio ou Bluetooth)"),
+                ("Como foi reconhecido", periph.note or "pelo ID")]
+        self.card = _Card(name, KIND_ICON.get(periph.kind, "generic"), lambda: win.photos.image(self.dev_id))
+        if periph.kind == "keyboard":
+            # a foto já aparece na faixa de aparelhos lá em cima: aqui só uma linha, para as abas ficarem logo à vista
+            info, il = section()
+            il.setContentsMargins(18, 12, 18, 12)
+            line = QHBoxLayout()
+            line.setSpacing(16)
+            line.addWidget(label(" · ".join(f"<b>{k}:</b> {v}" for k, v in rows[:2]) + f"<br>{rows[2][1]}", "small", wrap=True), 1)
+            line.addWidget(photo, 0, Qt.AlignVCenter)
+            il.addLayout(line)
+            self.card.hide()
+            lay.addWidget(info)
+        else:
+            info, il = section("Identificação")
+            top = QHBoxLayout()
+            top.setSpacing(22)
+            top.addWidget(self.card, 0, Qt.AlignTop)
+            col = QVBoxLayout()
+            col.setSpacing(8)
+            for k, v in rows:
+                col.addWidget(label(f"<b>{k}:</b> {v}", None, wrap=True))
+            col.addWidget(photo, 0, Qt.AlignLeft)
+            col.addStretch(1)
+            top.addLayout(col, 1)
+            il.addLayout(top)
+            lay.addWidget(info)
 
         if periph.kind == "mouse" and winmouse.supported() and not periph.rapoo:   # no Rapoo vai depois do painel
             lay.addWidget(self._windows_section())
         if periph.kind == "keyboard":
-            from .keyboard_boxes import AutoClickBox, MacrosBox, StickyLocksBox
-
-            if periph.name == inventory.K619_NAME:
-                from . import k619_light
-
-                self.k619_light = k619_light.build(win)
-                lay.addWidget(self.k619_light)
-            self.keys_box = StickyLocksBox(win)
-            lay.addWidget(self.keys_box)
-            lay.addWidget(MacrosBox(win))
-            lay.addWidget(AutoClickBox(win))
-            if periph.name == inventory.K619_NAME:
-                from . import k619_box
-
-                box, self.k619 = k619_box.build(win)
-                lay.addWidget(box)
-            elif periph.name != inventory.GENERIC_KEYBOARD:
-                note, nl = section("Luz do teclado", "O software oficial deste modelo controla a luz; o Syntra Studio ainda não.")
-                nl.addWidget(label("O Syntra reconhece o modelo, mas o protocolo de luz dele ainda não foi mapeado: nada é enviado ao "
-                                   "teclado. Tecla de Aderência, travas, macros e auto clique acima funcionam por software, no Windows.",
-                                   "small", wrap=True))
-                lay.addWidget(note)
+            self._keyboard_tabs(win, periph, lay)
         elif periph.controllable:
             self.panel = MousePanel(win, self.dev_id)
             lay.addWidget(self.panel)
@@ -106,6 +104,50 @@ class PeriphPage(QWidget):
                                "A luz, quando chegar, será personalizável (cores e efeitos à sua escolha).", "small", wrap=True))
             lay.addWidget(light)
         lay.addStretch()
+
+    # -- teclado: abas em vez de uma lista comprida ------------------------------------------------------------------
+    def _keyboard_tabs(self, win, periph, lay) -> None:
+        from .keyboard_boxes import AutoClickBox, MacrosBox, StickyLocksBox
+
+        k619 = periph.name == inventory.K619_NAME
+        self.keys_box = StickyLocksBox(win)
+        pages: list[tuple[str, str, str, QWidget]] = []
+        if k619:
+            from . import k619_light
+
+            self.k619_light = k619_light.build(win)
+            pages.append(("light", "Luz", "sparkles", self.k619_light))
+        elif periph.name != inventory.GENERIC_KEYBOARD:
+            note, nl = section("Luz do teclado", "O software oficial deste modelo controla a luz; o Syntra Studio ainda não.")
+            nl.addWidget(label("O Syntra reconhece o modelo, mas o protocolo de luz dele ainda não foi mapeado: nada é enviado ao "
+                               "teclado. Tecla de Aderência, travas, macros e auto clique funcionam por software, no Windows.",
+                               "small", wrap=True))
+            pages.append(("light", "Luz", "sparkles", note))
+        pages += [("keys", "Teclas e travas", "keyboard", self.keys_box), ("macros", "Macros", "play", MacrosBox(win)),
+                  ("click", "Auto clique", "pulse", AutoClickBox(win))]
+        if k619:
+            from . import k619_box
+
+            box, self.k619 = k619_box.build(win)
+            pages.append(("read", "Leitura", "info", box))
+        self.tabs = SegmentedTabs([(k, t, i) for k, t, i, _w in pages], pages[0][0])
+        self.tabs.changed.connect(self.show_tab)
+        lay.addWidget(self.tabs, 0, Qt.AlignLeft)
+        self.tab_pages: dict[str, QWidget] = {}
+        for key, _t, _i, widget in pages:
+            holder = QWidget()
+            holder.setObjectName("clear")
+            hl = QVBoxLayout(holder)
+            hl.setContentsMargins(0, 0, 0, 0)
+            hl.addWidget(widget)
+            lay.addWidget(holder)
+            self.tab_pages[key] = holder
+        self.show_tab(pages[0][0])
+
+    def show_tab(self, key: str) -> None:
+        self.tabs.set_value(key)
+        for k, holder in self.tab_pages.items():
+            holder.setVisible(k == key)
 
     # -- ajustes do Windows (valem para qualquer mouse) --------------------------------------------------------
     def _windows_section(self) -> QWidget:

@@ -1,23 +1,26 @@
-"""Luz do Redragon Horus K619 RGB: 22 modos e o teclado inteiro para selecionar teclas e pintar cada uma.
+"""Luz do Redragon Horus K619 RGB: 22 modos, ajustes e o teclado inteiro para selecionar teclas e pintar cada uma.
 
-**Só rascunho.** O formato da memória do teclado ainda não foi decifrado (``docs/hardware/redragon-k619.md``): nada
-daqui é enviado ao aparelho. O que a pessoa escolhe fica guardado (``k619-luz.json``) e a tela mostra uma aproximação.
-A gravação só será ligada depois de uma leitura real do teclado, com lista branca, releitura e backup.
+Tudo fica em rascunho (``k619-luz.json``) e a tela mostra uma aproximação. **Só o botão "Gravar no teclado" envia algo** ao aparelho:
+modo, brilho, velocidade e cor, no formato decifrado em ``k619_proto.py`` (lê, confere, guarda backup, grava e relê). Pintar tecla a
+tecla (modo Personalizado) segue só rascunho: o formato dessas cores ainda não é conhecido.
 """
 
 from __future__ import annotations
 
 import dataclasses
+import threading
+import time
 
-from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
+from PySide6.QtCore import QObject, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QLinearGradient, QPainter, QPen
-from PySide6.QtWidgets import QHBoxLayout, QSlider, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QBoxLayout, QHBoxLayout, QMessageBox, QSlider, QVBoxLayout, QWidget
 
+from .. import config, k619_hid, k619_proto
 from .. import k619_model as km
 from ..color import RGB
 from .effect_tiles import EffectTiles
 from .pages import section
-from .widgets import ColorButton, KeyMap, button, label, readable_on
+from .widgets import ColorButton, FlowLayout, KeyMap, button, label, readable_on, repolish
 
 FRAME_MS = 50
 
@@ -172,8 +175,12 @@ class SelectableKeys(KeyMap):
         g.end()
 
 
+class _Bridge(QObject):
+    done = Signal(str, object)
+
+
 class K619Light(QWidget):
-    """Seção completa: modos, ajustes, teclado inteiro e o aviso de que ainda não grava."""
+    """Seção completa: teclado inteiro, modos, ajustes e a memória do teclado (gravar, ler, voltar)."""
 
     def __init__(self, win, draft: km.Draft | None = None, persist: bool = True) -> None:
         super().__init__()
@@ -192,52 +199,13 @@ class K619Light(QWidget):
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(14)
 
-        # ----- modos ---------------------------------------------------------------------------------
-        self.modes_box, ml = section("Modos de luz", "Os 22 modos do software oficial. O Personalizado deixa pintar tecla por tecla.")
-        self.pill = label("Rascunho: nada é enviado ao teclado", "syncPill")
-        self.pill.setProperty("tone", "info")
-        pill_row = QHBoxLayout()
-        pill_row.addWidget(self.pill)
-        pill_row.addStretch()
-        ml.addLayout(pill_row)
-        self.tiles = EffectTiles([(str(i), n) for i, n in km.MODES], columns=6)
-        self.tiles.changed.connect(lambda k: self._set_mode(int(k)))
-        ml.addWidget(self.tiles)
-        root.addWidget(self.modes_box)
-
-        # ----- ajustes ---------------------------------------------------------------------------------
-        self.adjust_box, al = section("Cor, brilho e velocidade")
-        recent = lambda: win.prefs.recent_colors
-        pal = lambda: win.palette
-        crow = QHBoxLayout()
-        crow.setSpacing(10)
-        self.color_label = label("Cor", "field")
-        self.color = ColorButton(self.draft.color, "Cor do efeito", recent, pal)
-        self.color.committed.connect(self._color_committed)
-        self.color.changing.connect(self._color_changing)
-        self.multi = Pills([("one", "Uma cor"), ("multi", "Várias cores")])
-        self.multi.changed.connect(lambda k: self._set("multicolor", k == "multi"))
-        crow.addWidget(self.color_label)
-        crow.addWidget(self.color)
-        crow.addWidget(self.multi)
-        crow.addStretch()
-        al.addLayout(crow)
-        self.bright, self.bright_v = self._slider(al, "Brilho", 0, 100, lambda v: self._set("brightness", v / 100))
-        self.speed, self.speed_v = self._slider(al, "Velocidade", 0, 100, lambda v: self._set("speed", v / 100))
-        drow = QHBoxLayout()
-        self.dir_label = label("Direção", "field")
-        self.direction = Pills([("left", "Para a esquerda"), ("right", "Para a direita")])
-        self.direction.changed.connect(lambda k: self._set("direction", k))
-        drow.addWidget(self.dir_label)
-        drow.addWidget(self.direction)
-        drow.addStretch()
-        al.addLayout(drow)
-        root.addWidget(self.adjust_box)
-
-        # ----- teclado inteiro ---------------------------------------------------------------------
-        self.keys_box, kl = section("Teclado", "Clique para pintar ou selecionar. Pintar usa a cor escolhida acima e passa o modo para Personalizado.")
-        tools = QHBoxLayout()
-        tools.setSpacing(8)
+        # ----- teclado inteiro (sempre à vista: mostra o modo escolhido e deixa pintar tecla a tecla) -------------------
+        self.keys_box, kl = section("Teclado", "Prévia do modo escolhido. Clique numa tecla para pintar ou selecionar (isso passa o modo "
+                                               "para Personalizado, que por enquanto fica só no Syntra).")
+        tools_box = QWidget()          # quebra linha quando a janela é estreita, em vez de empurrar a página para o lado
+        tools_box.setObjectName("clear")
+        tools = FlowLayout(8)
+        tools_box.setLayout(tools)
         self.tools = Pills([("paint", "Pintar"), ("select", "Selecionar")], "paint")
         self.tools.changed.connect(self._set_tool)
         tools.addWidget(self.tools)
@@ -251,8 +219,7 @@ class K619Light(QWidget):
                       (self.btn_fill, self._fill_all), (self.btn_off, self._clear_all), (self.btn_rainbow, self._rainbow)):
             b.clicked.connect(fn)
             tools.addWidget(b)
-        tools.addStretch()
-        kl.addLayout(tools)
+        kl.addWidget(tools_box)
         self.keys = SelectableKeys(self.zone)
         self.keys.painted.connect(self._key_clicked)
         win.theme_widget(self.keys)
@@ -261,19 +228,76 @@ class K619Light(QWidget):
         kl.addWidget(self.sel_info)
         root.addWidget(self.keys_box)
 
-        # ----- memória do teclado ------------------------------------------------------------------
+        # ----- embaixo: modos à esquerda; ajustes e memória do teclado à direita -------------------------------------------
+        self.modes_box, ml = section("Modos de luz", "Os 22 modos do software oficial.")
+        self.tiles = EffectTiles([(str(i), n) for i, n in km.MODES], columns=4)
+        self.tiles.changed.connect(lambda k: self._set_mode(int(k)))
+        ml.addWidget(self.tiles)
+
+        self.adjust_box, al = section("Cor, brilho e velocidade")
+        recent = lambda: win.prefs.recent_colors
+        pal = lambda: win.palette
+        crow = QHBoxLayout()
+        crow.setSpacing(10)
+        self.color_label = label("Cor", "field")
+        self.color = ColorButton(self.draft.color, "Cor do efeito", recent, pal)
+        self.color.committed.connect(self._color_committed)
+        self.color.changing.connect(self._color_changing)
+        self.multi = Pills([("one", "Uma cor"), ("multi", "Colorido")])
+        self.multi.changed.connect(lambda k: self._set("multicolor", k == "multi"))
+        crow.addWidget(self.color_label)
+        crow.addWidget(self.color)
+        crow.addWidget(self.multi)
+        crow.addStretch()
+        al.addLayout(crow)
+        self.bright, self.bright_v = self._slider(al, "Brilho", 0, 100, lambda v: self._set("brightness", v / 100))
+        self.speed, self.speed_v = self._slider(al, "Velocidade", 0, 100, lambda v: self._set("speed", v / 100))
+        self.levels = label("", "muted", wrap=True)
+        al.addWidget(self.levels)
+
         self.memory_box, mm = section("Memória do teclado")
-        mm.addWidget(label("O que você escolhe aqui fica salvo no Syntra, mas ainda não vai para o teclado: o formato da memória dele "
-                           "ainda não foi decifrado e o Syntra não manda nada que não tenha sido confirmado. Use \"Ler do teclado\" "
-                           "(abaixo) e envie o arquivo para liberar a gravação.", "small", wrap=True))
+        self.pill = label("Rascunho: ainda não gravado no teclado", "syncPill")
+        self.pill.setProperty("tone", "info")
+        pill_row = QHBoxLayout()
+        pill_row.addWidget(self.pill)
+        pill_row.addStretch()
+        mm.addLayout(pill_row)
+        self.memory_note = label("Nada vai ao teclado enquanto você não apertar \"Gravar no teclado\". O Syntra lê o que o teclado "
+                                 "guarda, guarda um backup, troca só o modo, a cor, o brilho e a velocidade, grava e confere. "
+                                 "Feche o software do fabricante antes.", "small", wrap=True)
+        mm.addWidget(self.memory_note)
         row = QHBoxLayout()
+        row.setSpacing(8)
         self.store_btn = button("Gravar no teclado", "primary")
-        self.store_btn.setEnabled(False)
-        self.store_btn.setToolTip("Indisponível: o formato da memória do K619 ainda não foi confirmado.")
-        row.addWidget(self.store_btn)
+        self.store_btn.clicked.connect(self.store)
+        self.read_btn = button("Ler luz do teclado")
+        self.read_btn.clicked.connect(self.read_from_keyboard)
+        self.undo_btn = button("Voltar ao que estava", "quiet")
+        self.undo_btn.clicked.connect(self.restore)
+        self.undo_btn.setEnabled(False)
+        self.undo_btn.setToolTip("Devolve o perfil de luz que o teclado tinha antes da primeira gravação desta sessão.")
+        for b in (self.store_btn, self.read_btn, self.undo_btn):
+            row.addWidget(b)
         row.addStretch()
         mm.addLayout(row)
-        root.addWidget(self.memory_box)
+        self.result = label("", "muted", wrap=True)
+        mm.addWidget(self.result)
+
+        right = QVBoxLayout()
+        right.setSpacing(14)
+        right.addWidget(self.adjust_box)
+        right.addWidget(self.memory_box)
+        right.addStretch(1)
+        self.body = QBoxLayout(QBoxLayout.LeftToRight)
+        self.body.setSpacing(14)
+        self.body.addWidget(self.modes_box, 5, Qt.AlignTop)
+        self.body.addLayout(right, 4)
+        root.addLayout(self.body)
+
+        self.busy = False
+        self.restore_data: bytes | None = None
+        self._bridge = _Bridge()
+        self._bridge.done.connect(self._finished)
 
         self.timer = QTimer(self)
         self.timer.setInterval(FRAME_MS)
@@ -325,6 +349,8 @@ class K619Light(QWidget):
         self._changed()
 
     def _changed(self) -> None:
+        if self.pill.text() in ("Gravado no teclado", "Enviado ao teclado", "Lido do teclado") and not self.busy:
+            self._tone("Rascunho: ainda não gravado no teclado", "info")
         self.refresh()
         if self.persist:
             self._save_timer.start()
@@ -343,7 +369,6 @@ class K619Light(QWidget):
         self.multi.set_value("multi" if d.multicolor else "one")
         self.bright.setValue(round(d.brightness * 100))
         self.speed.setValue(round(d.speed * 100))
-        self.direction.set_value(d.direction)
         self._block = False
         has_color = mode not in km.NO_COLOR
         for w in (self.color_label, self.color):
@@ -352,8 +377,9 @@ class K619Light(QWidget):
         self.bright.setEnabled(mode != km.OFF)
         self.speed.setEnabled(mode not in km.NO_SPEED)
         self.speed.caption.setEnabled(mode not in km.NO_SPEED)  # type: ignore[attr-defined]
-        self.dir_label.setEnabled(mode in km.DIRECTIONAL)
-        self.direction.setEnabled(mode in km.DIRECTIONAL)
+        self._levels_text()
+        self.store_btn.setEnabled(km.writable(d) and not self.busy)
+        self.store_btn.setToolTip("" if km.writable(d) else "O modo Personalizado (cor por tecla) ainda não pode ser gravado no teclado.")
         self.btn_apply.setEnabled(bool(self.keys.selected))
         self.btn_none.setEnabled(bool(self.keys.selected))
         self._selection_text()
@@ -364,6 +390,17 @@ class K619Light(QWidget):
         elif not animated:
             self.timer.stop()
 
+    def _levels_text(self) -> None:
+        """Mostra o que o teclado realmente guarda: ele só tem 4 velocidades e 10 níveis de brilho."""
+        d = self.draft
+        parts = []
+        if d.mode != km.OFF:
+            parts.append(f"brilho {k619_proto.bright_level(d.brightness)} de {k619_proto.MAX_BRIGHT}")
+        if d.mode not in km.NO_SPEED:
+            parts.append(f"velocidade {k619_proto.speed_level(d.speed)} de {k619_proto.SPEED_LEVELS}")
+        self.levels.setText("No teclado: " + ", ".join(parts) + "." if parts else "")
+        self.levels.setVisible(bool(parts))
+
     def _selection_text(self) -> None:
         n = len(self.keys.selected)
         if self.draft.mode == km.CUSTOM:
@@ -372,6 +409,122 @@ class K619Light(QWidget):
         else:
             base = f"{km.MODE_NAME.get(self.draft.mode, '')}: prévia aproximada do que o teclado faz sozinho."
         self.sel_info.setText(base + (f" {n} selecionadas." if n else ""))
+
+    # -- memória do teclado ------------------------------------------------------------------------------------
+    def _tone(self, text: str, tone: str) -> None:
+        self.pill.setText(text)
+        if self.pill.property("tone") != tone:
+            self.pill.setProperty("tone", tone)
+            repolish(self.pill)
+
+    def _busy(self, on: bool, text: str = "") -> None:
+        self.busy = on
+        self.read_btn.setEnabled(not on)
+        self.undo_btn.setEnabled(not on and self.restore_data is not None)
+        self.store_btn.setEnabled(not on and km.writable(self.draft))
+        if text:
+            self.result.setText(text)
+
+    def _run(self, kind: str, fn) -> None:
+        def work() -> None:
+            try:
+                out = fn()
+            except Exception as e:  # noqa: BLE001 - qualquer falha vira texto na tela, nunca derruba o app
+                out = k619_hid.WriteResult(False, f"Falhou: {e}")
+            try:
+                self._bridge.done.emit(kind, out)
+            except RuntimeError:   # a janela foi destruída no meio
+                pass
+
+        threading.Thread(target=work, name=f"k619-{kind}", daemon=True).start()
+
+    @staticmethod
+    def _backup(data: bytes) -> object:
+        """Guarda o C6 lido antes de gravar (arquivo de texto com os bytes), para poder voltar mesmo depois de fechar o app."""
+        target = config.config_dir() / f"k619-luz-backup-{time.strftime('%Y%m%d-%H%M%S')}.txt"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        lines = ["Redragon Horus K619 RGB: perfil de luz (bloco C6) antes de uma gravação do Syntra Studio", ""]
+        lines += [f"{i:04X}: {data[i:i + 16].hex(' ')}" for i in range(0, len(data), 16)]
+        target.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        return target
+
+    def store(self) -> None:
+        """Grava modo, brilho, velocidade e cor na memória do teclado (só pelo botão, depois de confirmar)."""
+        d = self.draft
+        if self.busy or not km.writable(d):
+            return
+        look, custom = km.look_for(d), km.palette_for(d)
+        what = [f"modo {d.mode} ({km.MODE_NAME[d.mode]})"]
+        if d.mode != km.OFF:
+            what.append(f"brilho {look.bright} de {k619_proto.MAX_BRIGHT}")
+        if d.mode not in km.NO_SPEED:
+            what.append(f"velocidade {look.speed} de {k619_proto.SPEED_LEVELS}")
+        if d.mode in k619_proto.MODE_OPTS and k619_proto.MODE_OPTS[d.mode].color:
+            what.append("colorido" if look.color == k619_proto.MULTI else f"cor {d.color}")
+        ask = QMessageBox.question(
+            self, "Gravar no teclado",
+            "O Syntra vai ler o perfil de luz do K619, guardar um backup e gravar: " + ", ".join(what) + ".\n"
+            "Depois relê a memória do teclado para conferir. Nada além da luz é alterado (teclas e macros ficam como estão)."
+            "\n\nContinuar?")
+        if ask != QMessageBox.Yes:
+            return
+        self._busy(True, "Gravando…")
+        self._run("write", lambda: k619_hid.write_keyboard_light(d.mode, look, custom, self._backup))
+
+    def read_from_keyboard(self) -> None:
+        """Lê o perfil de luz que o teclado guarda e passa para a tela (só leitura)."""
+        if self.busy:
+            return
+        self._busy(True, "Lendo o teclado…")
+        self._run("read", lambda: k619_hid.read_keyboard_light())
+
+    def restore(self) -> None:
+        if self.busy or self.restore_data is None:
+            return
+        ask = QMessageBox.question(self, "Voltar ao que estava",
+                                   "Devolver ao teclado o perfil de luz que ele tinha antes da primeira gravação desta sessão?")
+        if ask != QMessageBox.Yes:
+            return
+        data = self.restore_data
+        self._busy(True, "Restaurando…")
+        self._run("restore", lambda: k619_hid.restore_keyboard_light(data))
+
+    def _finished(self, kind: str, out) -> None:
+        self._busy(False)
+        if kind == "read":
+            data, why = out
+            if data is None:
+                self._tone("Não consegui ler o teclado", "error")
+                self.result.setText(why)
+                return
+            if self.restore_data is None:
+                self.restore_data = data
+            ok = km.adopt(self.draft, data)
+            self._changed()
+            self._tone("Lido do teclado" if ok else "Bloco de luz desconhecido", "ok" if ok else "warn")
+            self.result.setText("A tela agora mostra o que o teclado guarda (a cor vem da paleta padrão do software oficial)."
+                                if ok else "O teclado devolveu um modo que o Syntra não conhece; nada foi alterado na tela.")
+            return
+        res = out
+        if res.before and self.restore_data is None:
+            self.restore_data = res.before
+        self.undo_btn.setEnabled(self.restore_data is not None)
+        if res.ok:
+            if kind == "write":
+                km.remember_sent_color(self.draft)
+                self._changed()
+            self._tone("Gravado no teclado" if res.verified else "Enviado ao teclado", "ok" if res.verified else "warn")
+        else:
+            self._tone("Não gravou", "error")
+        self.result.setText(res.message)
+        self.win.toast(res.message, "success" if res.ok and res.verified else "error" if not res.ok else "info")
+
+    # -- layout ---------------------------------------------------------------------------------------------------
+    def resizeEvent(self, ev) -> None:  # noqa: N802
+        super().resizeEvent(ev)
+        want = QBoxLayout.LeftToRight if self.width() >= 980 else QBoxLayout.TopToBottom
+        if self.body.direction() != want:
+            self.body.setDirection(want)
 
     # -- animação -------------------------------------------------------------------------------------------
     def _frame(self) -> None:

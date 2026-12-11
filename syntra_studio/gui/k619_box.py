@@ -1,7 +1,7 @@
 """Caixa "Leitura do teclado" do Redragon Horus K619 RGB: lista as interfaces e **lê** os blocos de configuração.
 
-Só leitura: os mesmos pedidos que o software oficial faz ao abrir. Nada é gravado no teclado. O resultado vai para a tela e para
-um arquivo em ``%APPDATA%\\syntra-studio`` (para mandar ao desenvolvimento e decifrar o formato antes de qualquer gravação).
+Só leitura (diagnóstico): os mesmos pedidos que o software oficial faz ao abrir. Nada é gravado por aqui; a luz é gravada pela aba
+Luz. O resultado vai para a tela e para um arquivo em ``%APPDATA%\\syntra-studio`` (útil para mandar ao desenvolvimento).
 """
 from __future__ import annotations
 
@@ -22,7 +22,8 @@ class _Bridge(QObject):
 
 def build(win):
     box, lay = section("Leitura do teclado",
-                       "O software oficial deste modelo controla a luz, as teclas e as macros; o Syntra Studio ainda não grava nada nele.")
+                       "Diagnóstico: mostra o que o teclado guarda e salva num arquivo. A luz se grava na aba Luz; teclas e macros do "
+                       "teclado o Syntra não altera.")
     reader = K619Reader(win, box, lay)
     return box, reader
 
@@ -35,9 +36,9 @@ class K619Reader(QObject):
         self.busy = False
         self._bridge = _Bridge()
         self._bridge.done.connect(self._done)
-        lay.addWidget(label("Para o Syntra aprender a controlar a luz, preciso conhecer o que o teclado guarda. O botão abaixo "
-                            "<b>só lê</b> (os mesmos pedidos de leitura do software oficial) e salva o resultado num arquivo. "
-                            "Feche o software do fabricante antes. Nada é gravado no teclado.", "small", wrap=True))
+        lay.addWidget(label("O botão abaixo <b>só lê</b> (os mesmos pedidos de leitura do software oficial) e salva o resultado num "
+                            "arquivo, útil para mandar ao desenvolvimento se algo não funcionar. Feche o software do fabricante "
+                            "antes. Nada é gravado no teclado.", "small", wrap=True))
         row = QHBoxLayout()
         self.read_btn = button("Ler do teclado", "accent")
         self.read_btn.clicked.connect(self.start)

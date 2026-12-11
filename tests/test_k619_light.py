@@ -48,15 +48,42 @@ def test_every_mode_previews_one_color_per_led_and_off_is_dark():
     assert sum(1 for c in custom if c.r + c.g + c.b) == 1
 
 
-def test_direction_mirrors_only_directional_modes():
+def test_no_k619_mode_has_a_direction_and_the_flags_come_from_the_official_config():
+    """O Cfg.ini do software oficial tem direção 0 em todos os modos: a prévia nunca espelha."""
+    assert km.DIRECTIONAL == set()
     z = km.layout_zone()
     mirror = km.mirror_map(z)
-    right = km.preview(km.Draft(mode=14, direction="right"), z, 0.4, mirror)
-    left = km.preview(km.Draft(mode=14, direction="left"), z, 0.4, mirror)
-    assert right != left
-    fixed_r = km.preview(km.Draft(mode=2, direction="right"), z, 0.4, mirror)
-    fixed_l = km.preview(km.Draft(mode=2, direction="left"), z, 0.4, mirror)
-    assert fixed_r == fixed_l
+    for mode in (2, 14):
+        assert km.preview(km.Draft(mode=mode, direction="right"), z, 0.4, mirror) == \
+            km.preview(km.Draft(mode=mode, direction="left"), z, 0.4, mirror)
+    assert km.NO_SPEED == {1, 21, 22} and km.RAINBOW_ONLY == {3, 6, 15, 16, 17}
+    assert km.NO_COLOR == km.RAINBOW_ONLY | {21, 22}
+
+
+def test_look_palette_and_adopt_translate_between_draft_and_keyboard():
+    from pathlib import Path
+
+    from syntra_studio import k619_proto as kp
+
+    d = km.Draft(mode=5, brightness=0.5, speed=1.0, color="#ff8000")
+    assert km.look_for(d) == kp.Look(speed=4, bright=4, color=0) and km.palette_for(d) == {5: (255, 128, 0)}
+    d.multicolor = True
+    assert km.look_for(d).color == kp.MULTI and km.palette_for(d) == {}
+    d.multicolor = False
+    km.remember_sent_color(d)
+    d.mode = 7
+    assert km.palette_for(d) == {5: (255, 128, 0), 7: (255, 128, 0)}
+    assert km.Draft.from_dict(d.to_dict()).mode_colors == {5: "#ff8000"}
+    assert km.look_for(km.Draft(mode=3)).color == 0           # Arco-íris não tem cor: nada vai para a paleta
+    assert km.palette_for(km.Draft(mode=3)) == {} and km.palette_for(km.Draft(mode=km.OFF)) == {}
+    # o que o teclado do usuário guarda vira o rascunho
+    dump = (Path(__file__).parent / "fixtures" / "k619-leitura-real.txt").read_text(encoding="utf-8")
+    data = kp.data_of(kp.parse_dump(dump, "C6"))
+    fresh = km.Draft(mode=1, brightness=0.2, speed=0.1)
+    assert km.adopt(fresh, data) and fresh.mode == 11 and fresh.brightness == 1.0 and fresh.multicolor
+    assert fresh.speed == pytest.approx(2 / 3)
+    assert not km.adopt(fresh, b"\x00" * 136)
+    assert km.writable(km.Draft(mode=5)) and not km.writable(km.Draft(mode=km.CUSTOM))
 
 
 def test_draft_roundtrip_and_hostile_input(tmp_path):

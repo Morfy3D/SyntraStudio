@@ -1,4 +1,4 @@
-"""HID do Redragon Horus K619 RGB (``258A:0049``): **só leitura** dos blocos de configuração do teclado.
+"""HID do Redragon Horus K619 RGB (``258A:0049``): leitura dos blocos de configuração e **gravação só da luz** (C6 e C8).
 
 Tudo aqui vem do disassembly estático do ``KeyboardDrv.exe``/``Lowerdev.dll`` do software oficial (nada foi executado), ver
 ``docs/hardware/redragon-k619.md``. O software abre três coleções HID da página ``0xFF00``, uso 1, e as distingue pelo tamanho do
@@ -11,8 +11,11 @@ Antes dos blocos o software faz a pergunta de "senha" (``GetPassword``): ``05`` 
 (primeiro byte ``01`` = ok). É a primeira coisa que ele faz ao conectar; aqui ela vem primeiro, e o resultado vai para o arquivo, mas
 a leitura dos blocos segue mesmo que ela falhe.
 
-**Nada aqui grava no teclado.** A gravação (op ``0x03``/``0x04``…) existe no software oficial, mas o significado dos bytes ainda não
-foi decifrado, e por isso o Syntra não a envia. A lógica fica separada do transporte (``Transport``) para ser testada com um falso.
+**Gravação (11/12/2026):** depois de uma leitura real do teclado do usuário, o bloco ``C6`` (perfil de luz) e a paleta ``C8`` foram
+decifrados (``k619_proto.py``). ``write_light`` lê o ``C6``, confere o formato, guarda um backup, troca só os bytes de modo/cor/brilho/
+velocidade, grava e **relê para conferir**. Só esses dois blocos podem ser gravados (``WRITE_ALLOWED``): o ``D8`` (teclas), ``CC``/``D0``
+e macros nunca são enviados, porque um byte errado deixaria o teclado sem teclas. A lógica fica separada do transporte (``Transport``)
+para ser testada com um falso.
 """
 from __future__ import annotations
 
@@ -23,6 +26,8 @@ import time
 from dataclasses import dataclass, field
 from typing import Callable, Protocol
 
+from . import k619_proto
+
 log = logging.getLogger(__name__)
 
 VID, PID = 0x258A, 0x0049
@@ -32,6 +37,9 @@ REPORT_CMD, REPORT_DATA = 5, 6
 SEND_TRIES, SEND_PAUSE_S, READ_WAIT_S = 3, 0.1, 0.02
 # (nome, op de leitura, id do bloco): os mesmos pedidos que o software oficial faz antes de editar
 BLOCKS = (("C6", 0x83, 0xC6), ("D8", 0x84, 0xD8))
+# (op, bloco) que este módulo aceita enviar. Tudo o mais (teclas D8, páginas CC/D0, macros) fica proibido.
+WRITE_ALLOWED = {(0x03, 0xC6), (0x08, 0xC8)}
+WRITE_PAUSE_S, VERIFY_WAIT_S, VERIFY_TRIES = 0.05, 0.1, 3
 _ID = re.compile(r"vid_([0-9a-f]{4})&pid_([0-9a-f]{4})", re.I)
 
 
@@ -86,6 +94,7 @@ class Transport(Protocol):
     def send_command(self, report: bytes) -> bool: ...
     def read_command(self) -> bytes | None: ...
     def read_data(self) -> bytes | None: ...
+    def send_data(self, report: bytes) -> bool: ...
     def close(self) -> None: ...
 
 
@@ -210,6 +219,9 @@ class WinTransport:
     def read_data(self) -> bytes | None:
         return self._hid.get_feature(self._data, REPORT_DATA, DATA_FEATURE_LEN)
 
+    def send_data(self, report: bytes) -> bool:
+        return self._hid.set_feature(self._data, report)
+
     def last_error(self) -> int:
         return self._hid.last_error()
 
@@ -241,3 +253,177 @@ def read_keyboard(open_transport: Callable[[Collection, Collection], Transport] 
     finally:
         t.close()
     return d
+
+
+# --------------------------------------------------------------------------- gravação da luz
+@dataclass
+class WriteResult:
+    ok: bool
+    message: str
+    before: bytes = b""     # os 136 bytes do C6 antes de gravar (para desfazer)
+    after: bytes = b""      # os 136 bytes do C6 relidos depois de gravar
+    verified: bool = False
+    palette_sent: bool = False
+
+
+def read_c6(t: Transport, sleep: Callable[[float], None] = time.sleep) -> bytes:
+    """Lê o C6 e devolve os 136 bytes úteis. Levanta ``OSError``/``ProtocolError`` se o teclado não responder como esperado."""
+    name, op, block = BLOCKS[0]
+    req = request(op, block)
+    for _ in range(SEND_TRIES):
+        if t.send_command(req):
+            break
+        sleep(SEND_PAUSE_S)
+    else:
+        raise OSError("o teclado não aceitou o pedido de leitura" + _why(t))
+    sleep(READ_WAIT_S)
+    got = None
+    for _ in range(SEND_TRIES):
+        got = t.read_data()
+        if got:
+            break
+        sleep(SEND_PAUSE_S)
+    if not got:
+        raise OSError("o teclado não respondeu à leitura" + _why(t))
+    return k619_proto.data_of(got)
+
+
+def _send_data(t: Transport, report: bytes, sleep: Callable[[float], None]) -> bool:
+    """Envia um relatório de dados; só aceita os dois blocos de luz e o tamanho exato do software oficial."""
+    if len(report) != DATA_FEATURE_LEN or report[0] != REPORT_DATA or (report[1], report[2]) not in WRITE_ALLOWED:
+        raise ValueError("este módulo só grava os blocos de luz C6 e C8")
+    for _ in range(SEND_TRIES):
+        if t.send_data(report):
+            return True
+        sleep(SEND_PAUSE_S)
+    return False
+
+
+def write_light(t: Transport, mode: int, look: "k619_proto.Look | None", custom: dict[int, tuple[int, int, int]] | None = None,
+                backup: Callable[[bytes], object] | None = None,
+                sleep: Callable[[float], None] = time.sleep) -> WriteResult:
+    """Lê, confere, guarda backup, grava a paleta (se há cores escolhidas) e o C6, e relê o C6 para comparar."""
+    handshake(t, sleep)
+    try:
+        before = read_c6(t, sleep)
+        k619_proto.validate(before)
+        new = k619_proto.with_mode(before, mode, look)
+        c6 = k619_proto.c6_report(new)
+        c8 = k619_proto.c8_report(custom) if custom else b""
+    except (OSError, k619_proto.ProtocolError) as e:
+        return WriteResult(False, f"Nada foi gravado: {e}")
+    if backup is not None:
+        try:
+            backup(before)
+        except OSError as e:
+            return WriteResult(False, f"Nada foi gravado: não consegui guardar o backup ({e})", before)
+    sent_palette = False
+    if c8:
+        if not _send_data(t, c8, sleep):
+            return WriteResult(False, "O teclado não aceitou a paleta de cores" + _why(t), before)
+        sent_palette = True
+        sleep(WRITE_PAUSE_S)
+    if not _send_data(t, c6, sleep):
+        return WriteResult(False, "O teclado não aceitou a gravação da luz" + _why(t), before, palette_sent=sent_palette)
+    after, err = _reread(t, new, sleep)
+    if after is None:
+        return WriteResult(True, f"Enviado, mas não consegui reler para conferir ({err})", before, palette_sent=sent_palette)
+    if after != new:
+        diff = [i for i, (a, b) in enumerate(zip(new, after)) if a != b]
+        return WriteResult(False, f"O teclado devolveu bytes diferentes dos enviados (posições {diff[:8]})", before, after,
+                           palette_sent=sent_palette)
+    return WriteResult(True, "Gravado e conferido na memória do teclado", before, after, True, sent_palette)
+
+
+def _reread(t: Transport, expected: bytes, sleep: Callable[[float], None]) -> tuple[bytes | None, str]:
+    """Relê o C6 até 3 vezes (a gravação pode levar um instante para aparecer) e devolve o último que leu."""
+    last, err = None, ""
+    for _ in range(VERIFY_TRIES):
+        sleep(VERIFY_WAIT_S)
+        try:
+            last = read_c6(t, sleep)
+        except (OSError, k619_proto.ProtocolError) as e:
+            err = str(e)
+            continue
+        if last == expected:
+            break
+    return last, err
+
+
+def restore_light(t: Transport, data: bytes, sleep: Callable[[float], None] = time.sleep) -> WriteResult:
+    """Devolve ao teclado o C6 guardado antes (só o perfil de luz; a paleta C8 não tem como ser lida de volta)."""
+    handshake(t, sleep)
+    try:
+        k619_proto.validate(data)
+        current = read_c6(t, sleep)
+        k619_proto.validate(current)
+        report = k619_proto.c6_report(data)
+    except (OSError, k619_proto.ProtocolError) as e:
+        return WriteResult(False, f"Nada foi gravado: {e}")
+    if not _send_data(t, report, sleep):
+        return WriteResult(False, "O teclado não aceitou a gravação" + _why(t), current)
+    after, err = _reread(t, data, sleep)
+    if after is None:
+        return WriteResult(True, f"Enviado, mas não consegui reler para conferir ({err})", current)
+    ok = after == data
+    return WriteResult(ok, "Luz restaurada e conferida" if ok else "O teclado devolveu bytes diferentes dos enviados", current, after, ok)
+
+
+def _open() -> tuple[Transport | None, str]:
+    cmd, data = pick(list_collections())
+    if not (cmd and data):
+        return None, "Não achei o par de interfaces do K619 (conexão por cabo? software do fabricante aberto?)"
+    try:
+        return WinTransport(cmd, data), ""
+    except OSError as e:
+        return None, str(e)
+
+
+def write_keyboard_light(mode: int, look, custom=None, backup=None,
+                         open_transport: Callable[[], tuple[Transport | None, str]] = _open,
+                         sleep: Callable[[float], None] = time.sleep) -> WriteResult:
+    """Abre o teclado, grava a luz e fecha. Nunca levanta."""
+    t, why = open_transport()
+    if t is None:
+        return WriteResult(False, why)
+    try:
+        return write_light(t, mode, look, custom, backup, sleep)
+    except Exception as e:  # noqa: BLE001 - qualquer falha vira texto na tela
+        log.exception("gravação da luz do K619")
+        return WriteResult(False, f"Falhou: {e}")
+    finally:
+        t.close()
+
+
+def read_keyboard_light(open_transport: Callable[[], tuple[Transport | None, str]] = _open,
+                        sleep: Callable[[float], None] = time.sleep) -> tuple[bytes | None, str]:
+    """Lê só o C6 (para mostrar o que o teclado guarda). Devolve (dados, mensagem)."""
+    t, why = open_transport()
+    if t is None:
+        return None, why
+    try:
+        handshake(t, sleep)
+        data = read_c6(t, sleep)
+        k619_proto.validate(data)
+        return data, ""
+    except (OSError, k619_proto.ProtocolError) as e:
+        return None, str(e)
+    except Exception as e:  # noqa: BLE001
+        log.exception("leitura da luz do K619")
+        return None, f"Falhou: {e}"
+    finally:
+        t.close()
+
+
+def restore_keyboard_light(data: bytes, open_transport: Callable[[], tuple[Transport | None, str]] = _open,
+                           sleep: Callable[[float], None] = time.sleep) -> WriteResult:
+    t, why = open_transport()
+    if t is None:
+        return WriteResult(False, why)
+    try:
+        return restore_light(t, data, sleep)
+    except Exception as e:  # noqa: BLE001
+        log.exception("restauração da luz do K619")
+        return WriteResult(False, f"Falhou: {e}")
+    finally:
+        t.close()

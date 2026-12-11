@@ -17,7 +17,8 @@ Análise **estática** (nada foi executado) dos arquivos enviados pelo usuário 
 
 - Reconhece o teclado (card "Redragon Horus K619 RGB", foto em `assets/devices/redragon-k619.png`) e dá a ele as funções de
   software do Windows: Tecla de Aderência, travas, macros e auto clique.
-- **Não envia nada ao teclado**: o protocolo de luz (relatórios HID, memória do controlador) não foi mapeado.
+- Desde 11/12/2026 grava a **luz** (modo, brilho, velocidade e cor) pelo botão "Gravar no teclado", ver "Formato decifrado" abaixo.
+  Teclas (`D8`), macros e o resto da memória **nunca** são enviados.
 
 ## Próximo passo, se for controlar a luz
 
@@ -67,6 +68,40 @@ antes, lista branca e releitura, como foi feito no mouse M686. Não gravar palpi
 
 ## Luz no Syntra (rascunho)
 
-A aba de luz do K619 (`syntra_studio/gui/k619_light.py`) já tem os 22 modos do software oficial (ordem e nomes do `Text/Portuguese/text.xml`), ajustes de cor/brilho/velocidade/direção e o teclado ABNT2 inteiro para selecionar e pintar tecla por tecla. É só rascunho salvo em `k619-luz.json`; a animação é uma aproximação (a mesma prévia do Ucal Pro) e **nada é enviado ao teclado**. A gravação só entra depois que os blocos `0xC6`/`0xD8` forem decifrados com uma leitura real, com lista branca, releitura e backup.
+A aba de luz do K619 (`syntra_studio/gui/k619_light.py`) já tem os 22 modos do software oficial (ordem e nomes do `Text/Portuguese/text.xml`), ajustes de cor/brilho/velocidade/direção e o teclado ABNT2 inteiro para selecionar e pintar tecla por tecla. O rascunho fica em `k619-luz.json`; a animação é uma aproximação (a mesma prévia do Ucal Pro); **só o botão "Gravar no teclado" envia algo**. O modo, brilho, velocidade e cor já são gravados (ver "Formato decifrado"); o Personalizado (cor por tecla) segue só rascunho.
 
 Teclas com LED: o desenho do Syntra segue a imagem do teclado enviada pelo usuário (ANSI; G1-G5 e M1-M4/MR redondos com anel aceso entram como pintáveis; botões redondos de mídia, indicadores, roda de volume e plaqueta só no desenho). As listas do software oficial (`ET/*.txt`, `Cartoon/*.txt`) citam só teclas de digitação, F1-F12, PrtSc/ScrLk/Pause, Ins..PgDn, setas e numérico, sem G/M: **não confirmado** que G/M acendem. Quais modos aceitam cor, velocidade e direção são **hipóteses** tiradas do Ucal Pro.
+
+
+## Formato decifrado (11/12/2026, leitura real do teclado do usuário + `KeyboardDrv.exe` lido sem executar)
+
+A leitura real está em `tests/fixtures/k619-leitura-real.txt`; `syntra_studio/k619_proto.py` tem o formato e `k619_hid.write_light` a gravação.
+
+**Resposta de leitura** (ID 6, 0x408 bytes): `06 <op> <bloco> 00 00 00 00 00` + dados (os blocos úteis começam no byte 8).
+**Gravação** = o mesmo relatório com o op de escrita (`0x03` para C6, `0x08` para C8, `0x04` para D8) e `HidD_SetFeature` de 0x408 bytes,
+sem comando de "confirmar" depois (`KeyboardDrv.exe`, `0x446cd0`/`0x4470a0`).
+
+### Bloco C6 (136 bytes úteis): perfil de luz
+- `dados[0]` = perfil ativo (0). Cada perfil tem `0x7B` (123) bytes a partir de `dados[6]`; só o perfil 0 cabe nos 136 bytes.
+- `rec[0:2]` = `5A A5`; `rec[6]` = 0 e **`rec[7]` = modo atual** (número da linha `LedOptN` do `Cfg.ini`, 1-21; **0 = desligado**).
+  Leitura do usuário: `rec[7]` = 11 (Fluxo neon), que é `DefLedIndex=10` + 1 do `Cfg.ini`. É o que a função "trocar de modo" do software grava
+  (`0x447230`: `rec[6]=0`, `rec[7]=índice`).
+- `rec[22:24]` = `FF FF`; de `rec[24]` em diante, **um par de bytes por modo** (modo N em `rec[24 + 2(N-1)]`): `byte0 = (direção<<4) | cor`
+  (cor 0-6 = posição na paleta do modo, 7 = colorido) e `byte1 = (velocidade<<4) | brilho` (velocidade 1-4, brilho 0-9). O par do modo 21
+  fica sob a assinatura `5A A5` de `rec[64:66]`. Leitura do usuário: `07 39` (colorido, velocidade 3, brilho 9) quase em todos, `00 10` no
+  modo 22 (desligado, brilho 0), `00 39` no modo 1 (cor 0).
+- Quais controles cada modo aceita vem do `Cfg.ini` (`LedOptN`: velocidade, brilho, direção, colorido, cor). **Nenhum modo tem direção.**
+  Sem velocidade: 1, 21, 22. Sem cor (sempre arco-íris): 3, 6, 15, 16, 17.
+- O Syntra só troca `rec[6]`, `rec[7]` e os 2 bytes do modo escolhido; o resto volta como o teclado devolveu.
+
+### Bloco C8: paleta (só escrita; o software não lê)
+`08 C8 00 40 00 00 00` + 21 bytes zero + para cada modo 7 cores de R,G,B (21 bytes). O software reescreve a tabela inteira (as 7 cores padrão
+`FF0000, 0000FF, 00FF00, 8000FF, FAC603, FA036A, FA00FA`) sempre que muda; o Syntra faz o mesmo e só põe a cor escolhida na posição 0 do
+modo. Esta parte **não tem releitura** (não existe leitura da paleta no software oficial): a confirmação dela é visual.
+
+### O que ainda não é gravado
+- **Personalizado (modo 21, cor por tecla)**: o formato das cores por tecla não é conhecido (as páginas `CC`/`D0` do software parecem ser das teclas
+  de jogo "Gaoshou"). Fica só rascunho.
+- Teclas (`D8`), macros, teclas de jogo e perfis 1-4. A lista `WRITE_ALLOWED` de `k619_hid.py` só aceita C6 e C8.
+- **Não testado no teclado real**: a escrita foi feita a partir do disassembly e conferida contra a leitura; a primeira gravação no K619 do
+  usuário ainda precisa ser vista. "Voltar ao que estava" devolve o C6 guardado (a paleta C8 não tem como ser lida de volta).

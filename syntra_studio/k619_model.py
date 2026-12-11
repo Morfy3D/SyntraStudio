@@ -1,9 +1,8 @@
 """Luz do Redragon Horus K619 RGB: layout, modos e rascunho (sem Qt, sem USB).
 
-**Tudo aqui é rascunho.** O formato dos blocos de configuração do teclado ainda não foi decifrado (ver
-``docs/hardware/redragon-k619.md``), então nada daqui é enviado ao aparelho: o modelo só guarda o que a pessoa
-escolheu e desenha uma APROXIMAÇÃO na tela. Quando o formato for confirmado com uma leitura real, a gravação entra
-com lista branca, releitura e backup.
+O rascunho guarda o que a pessoa escolheu e desenha uma APROXIMAÇÃO na tela. Desde 11/12/2026 o modo, o brilho, a velocidade e a cor
+(``k619_proto.py``, decifrado e conferido com uma leitura real do teclado) podem ser gravados na memória do teclado, só pelo botão
+"Gravar no teclado". O modo Personalizado (cor por tecla) continua só rascunho: o formato dessas cores ainda não é conhecido.
 
 * Os 22 modos e a ordem vêm do ``text.xml`` (Portuguese) do software oficial K619-RGB v1.6.6.
 * O desenho do teclado (ANSI, como na imagem enviada pelo usuário: G1-G5 e M1-M4/MR redondos, Enter largo, numérico, botões de mídia,
@@ -19,6 +18,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import config
+from . import k619_proto as proto
 from .color import BLACK, RGB
 from .devices.base import Zone
 
@@ -35,14 +35,12 @@ MODES: list[tuple[int, str]] = [
 ]
 MODE_NAME = dict(MODES)
 CUSTOM, OFF = 21, 22
-# HIPÓTESES, não confirmadas no K619: quais modos aceitam cor/velocidade/direção. Vieram do Ucal Pro (mesma família de
-# firmware, mesmos nomes e ordem) e do desenho dos modos; só servem para ligar/desligar controles na tela.
-# Modos sem escolha de cor no software do fabricante (sempre arco-íris), como no Ucal Pro.
-RAINBOW_ONLY = {3, 15, 16, 17}
-NO_SPEED = {1, CUSTOM, OFF}
-NO_COLOR = RAINBOW_ONLY | {CUSTOM, OFF}
-# Modos que andam para um lado (HIPÓTESE: o software oficial tem controle de direção, mas não se sabe em quais modos vale).
-DIRECTIONAL = {7, 10, 11, 13, 14}
+# O que o software oficial permite em cada modo (``LedOptN`` do ``Cfg.ini``, ver ``k619_proto.MODE_OPTS``): velocidade, cor e
+# colorido. Nenhum modo do K619 tem controle de direção, então ``DIRECTIONAL`` fica vazio.
+NO_SPEED = {m for m, o in proto.MODE_OPTS.items() if not o.speed}
+NO_COLOR = {m for m, o in proto.MODE_OPTS.items() if not (o.color or o.multi)}
+RAINBOW_ONLY = NO_COLOR - {CUSTOM, OFF}   # sempre arco-íris: Arco-íris, Roda de arco-íris, Moinho, Cachoeira, Florescer
+DIRECTIONAL: set[int] = set()
 
 
 def _row(y, start, keys):
@@ -163,6 +161,7 @@ class Draft:
     color: str = DEFAULT_COLOR
     multicolor: bool = False
     keys: dict[str, str] = field(default_factory=dict)  # nome da tecla -> "#rrggbb" (só vale no modo Personalizado)
+    mode_colors: dict[int, str] = field(default_factory=dict)  # modo -> cor já enviada para a paleta do teclado ("#rrggbb")
 
     @classmethod
     def from_dict(cls, raw) -> "Draft":
@@ -171,13 +170,18 @@ class Draft:
         keys = {k: _hex(v, "#000000") for k, v in (raw.get("keys") or {}).items() if k in valid} \
             if isinstance(raw.get("keys"), dict) else {}
         mode = raw.get("mode")
+        sent = raw.get("mode_colors") if isinstance(raw.get("mode_colors"), dict) else {}
+        mode_colors = {int(k): _hex(v, "#000000") for k, v in sent.items()
+                       if str(k).isdigit() and int(k) in MODE_NAME and int(k) not in (CUSTOM, OFF)}
         return cls(mode=mode if mode in MODE_NAME else 1, brightness=_unit(raw.get("brightness"), 1.0),
                    speed=_unit(raw.get("speed"), 0.5), direction="left" if raw.get("direction") == "left" else "right",
-                   color=_hex(raw.get("color"), DEFAULT_COLOR), multicolor=bool(raw.get("multicolor", False)), keys=keys)
+                   color=_hex(raw.get("color"), DEFAULT_COLOR), multicolor=bool(raw.get("multicolor", False)), keys=keys,
+                   mode_colors=mode_colors)
 
     def to_dict(self) -> dict:
         return {"mode": self.mode, "brightness": round(self.brightness, 3), "speed": round(self.speed, 3),
-                "direction": self.direction, "color": self.color, "multicolor": self.multicolor, "keys": dict(self.keys)}
+                "direction": self.direction, "color": self.color, "multicolor": self.multicolor, "keys": dict(self.keys),
+                "mode_colors": {str(k): v for k, v in sorted(self.mode_colors.items())}}
 
 
 def path() -> Path:
@@ -235,3 +239,66 @@ def preview(draft: Draft, zone: Zone, t: float, mirror: list[int] | None = None)
     if mirror and draft.direction == "left" and draft.mode in DIRECTIONAL:
         cells = [cells[j] for j in mirror]
     return cells
+
+
+# --------------------------------------------------------------------------- gravação (a tradução fica em k619_proto)
+def writable(draft: Draft) -> bool:
+    """O Personalizado (cor por tecla) ainda não tem formato conhecido: não é gravado."""
+    return draft.mode != CUSTOM
+
+
+def look_for(draft: Draft) -> proto.Look:
+    """O visual do rascunho no formato do teclado: velocidade 1-4, brilho 0-9, cor = posição 0 da paleta ou colorido (7)."""
+    opt = proto.MODE_OPTS.get(draft.mode)
+    multi = bool(opt and opt.multi and (draft.multicolor or not opt.color))
+    return proto.Look(speed=proto.speed_level(draft.speed), bright=proto.bright_level(draft.brightness),
+                      color=proto.MULTI if multi else 0)
+
+
+def palette_for(draft: Draft) -> dict[int, tuple[int, int, int]]:
+    """Cores escolhidas por modo que vão para a paleta C8: as já enviadas antes mais a do modo atual (se usa uma cor só)."""
+    out = {m: _rgb(c) for m, c in draft.mode_colors.items()}
+    opt = proto.MODE_OPTS.get(draft.mode)
+    if opt and opt.color and not look_for(draft).color == proto.MULTI:
+        out[draft.mode] = _rgb(draft.color)
+    return out
+
+
+def _rgb(hex_color: str) -> tuple[int, int, int]:
+    c = RGB.from_hex(hex_color)
+    return (c.r, c.g, c.b)
+
+
+def remember_sent_color(draft: Draft) -> None:
+    """Depois de gravar com sucesso: guarda a cor que ficou na paleta do modo (para reenviar nas próximas gravações)."""
+    opt = proto.MODE_OPTS.get(draft.mode)
+    if opt and opt.color and look_for(draft).color != proto.MULTI:
+        draft.mode_colors[draft.mode] = draft.color
+
+
+def adopt(draft: Draft, data: bytes) -> bool:
+    """Passa para o rascunho o que o teclado guarda (modo, velocidade, brilho e cor). Devolve se entendeu o bloco."""
+    try:
+        proto.validate(data)
+    except proto.ProtocolError:
+        return False
+    mode = proto.mode_of(data)
+    if mode is None:
+        return False
+    draft.mode = mode
+    look = proto.read_look(data, mode)
+    if look is None:
+        return True
+    opt = proto.MODE_OPTS[mode]
+    if opt.light:
+        draft.brightness = proto.bright_value(look.bright)
+    if opt.speed:
+        draft.speed = proto.speed_value(look.speed)
+    if opt.color or opt.multi:
+        draft.multicolor = look.color == proto.MULTI
+        if look.color == 0 and mode in draft.mode_colors:
+            draft.color = draft.mode_colors[mode]
+        elif 0 <= look.color < proto.PAL_SLOTS:
+            r, g, b = proto.DEFAULT_PALETTE[look.color]
+            draft.color = RGB(r, g, b).to_hex()
+    return True
