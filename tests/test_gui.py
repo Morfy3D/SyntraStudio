@@ -1954,7 +1954,7 @@ def test_k619_light_only_the_store_button_writes_and_only_after_confirming(qapp,
 
     page, km = _k619_light(qapp, window, tmp_path, monkeypatch)
     called = []
-    for name in ("read_keyboard", "read_keyboard_light", "write_keyboard_light", "restore_keyboard_light"):
+    for name in ("read_keyboard", "read_keyboard_light", "write_keyboard_light", "write_keyboard_custom", "restore_keyboard_light"):
         monkeypatch.setattr(k619_hid, name, lambda *a, _n=name, **k: called.append(_n))
     monkeypatch.setattr(k619_hid.WinTransport, "send_command", lambda *a, **k: called.append("send") or False, raising=False)
     for _ in range(5):                           # editar a tela, pintar, trocar de modo: nada vai ao teclado
@@ -1964,15 +1964,15 @@ def test_k619_light_only_the_store_button_writes_and_only_after_confirming(qapp,
         page._set("brightness", 0.3)
         page._set("speed", 0.8)
     assert not called
-    page._set_mode(21)
-    assert not page.store_btn.isEnabled()        # Personalizado (cor por tecla) ainda não grava
-    page.store()
-    assert not called
-    page._set_mode(5)
-    assert page.store_btn.isEnabled()
     monkeypatch.setattr(QMessageBox, "question", staticmethod(lambda *a, **k: QMessageBox.No))
+    page._set_mode(21)
+    assert page.store_btn.isEnabled()            # o Personalizado também grava, mas só pelo botão e depois de confirmar
     page.store()
     assert not called and not page.busy          # sem confirmar, nada acontece
+    page._set_mode(5)
+    assert page.store_btn.isEnabled()
+    page.store()
+    assert not called and not page.busy
 
 
 def test_k619_light_store_read_and_restore_flow(qapp, window, tmp_path, monkeypatch):
@@ -2091,9 +2091,10 @@ def test_k619_light_custom_start_does_not_apply_brightness_twice(qapp, window, t
     page._set("brightness", 0.5)
     page._key_clicked(page.index["Q"])                        # entra no Personalizado a partir do Fixo
     assert page.draft.mode == km.CUSTOM
-    assert page.draft.keys["W"] == "#ff0000"                  # cor cheia: o brilho de 50% entra só na prévia
+    assert page.draft.keys["W"] == "#ff0000"                  # cor cheia; no Personalizado vale a cor exata de cada tecla
     shown = page.keys.colors[page.index["W"]]
-    assert (shown.r, shown.g, shown.b) == (128, 0, 0) or shown.r in (127, 128)
+    assert (shown.r, shown.g, shown.b) == (255, 0, 0)
+    assert not page.bright.isEnabled()                         # sem barra de brilho nesse modo
 
 
 def _rapoo_found(pid="1200"):
@@ -2367,3 +2368,19 @@ def test_home_survives_fps_monitor_running_without_a_game(qapp, window, monkeypa
     fake.stats = {"fps": 143.6}
     window.home_page.refresh()
     assert window.home_page.fps_text.text() == "144"
+
+
+def test_generic_keyboard_card_is_hidden_next_to_a_named_keyboard_like_the_k619(qapp, window):
+    """Interface extra do mesmo teclado (outro VID:PID) não vira um segundo card ao lado do K619."""
+    from syntra_studio import inventory
+
+    win = window
+    win.devices = [d for d in win.devices if getattr(d, "kind", "") != "openrgb"]   # nenhum teclado com luz pelo OpenRGB
+    raw = {"pnp": [{"FriendlyName": "Teclado HID padrão", "InstanceId": "HID\\VID_258A&PID_0049&MI_00\\7", "Class": "Keyboard"},
+                   {"FriendlyName": "Teclado HID padrão", "InstanceId": "HID\\VID_1234&PID_5678&MI_00\\8", "Class": "Keyboard"}]}
+    found = inventory.parse(raw).peripherals
+    assert {p.name for p in found} == {"Redragon Horus K619 RGB", "Teclado Genérico"}
+    win._periph_done(found)
+    assert [p.name for p in win.peripherals] == ["Redragon Horus K619 RGB"]
+    win._periph_done([p for p in found if p.name == "Teclado Genérico"])          # K619 desligado: o genérico volta
+    assert [p.name for p in win.peripherals] == ["Teclado Genérico"]

@@ -232,3 +232,98 @@ def test_verification_waits_for_a_slow_commit_but_does_not_hide_a_real_mismatch(
     assert r.ok and r.verified and kb.reads_after_write == 2
     stuck = FakeKeyboard(corrupt_after_write=True)
     assert not kh.write_light(stuck, 5, kp.Look(2, 6, 3), None, None, NOSLEEP).ok
+
+
+# ------------------------------------------------------------------------- Personalizado (cor por tecla)
+def test_custom_table_has_five_groups_of_three_planes_indexed_by_row_and_column():
+    table = kp.custom_table({"Escape": (1, 2, 3), "Q": (10, 20, 30), "Num ."  : (7, 8, 9), "G1": (255, 255, 255)})
+    assert len(table) == kp.TABLE_LEN == 1890
+    for g in range(kp.GROUPS):                                # a mesma imagem nos 5 grupos
+        base = g * kp.GROUP_LEN
+        assert table[base:base + 3 * kp.PLANE] == table[:3 * kp.PLANE]
+    # Esc = linha 0, coluna 0 -> 0; Q = linha 2, coluna 1 -> 43; Num . = linha 5, coluna 19 -> 124 (planos R, G, B de 126 bytes)
+    for slot, rgb in ((0, (1, 2, 3)), (43, (10, 20, 30)), (124, (7, 8, 9))):
+        assert tuple(table[p * kp.PLANE + slot] for p in range(3)) == rgb
+    assert sum(1 for b in table[:kp.GROUP_LEN] if b) == 9    # só as 3 teclas com LED; G1 não tem posição e fica de fora
+    assert kp.custom_table({}) == bytes(kp.TABLE_LEN)
+    with pytest.raises(kp.ProtocolError):
+        kp.custom_table({"Escape": (256, 0, 0)})
+
+
+def test_custom_slots_follow_the_row_times_21_plus_column_grid_of_the_official_config():
+    """``linha * 21 + coluna``: a primeira tecla de cada fileira é múltipla de 21 e as vizinhas andam de 1 em 1."""
+    s = kp.KEY_SLOTS
+    assert [s[k][0] for k in ("Escape", "`", "Tab", "Caps Lock", "Left Shift", "Left Control")] == [0, 21, 42, 63, 84, 105]
+    assert [s[k][0] for k in "QWERTYUIOP"] == list(range(43, 53))
+    assert all(0 <= v < kp.PLANE for slots in s.values() for v in slots)
+    assert len({v for slots in s.values() for v in slots}) == sum(len(v) for v in s.values())   # nenhuma posição repetida
+
+
+def test_custom_pages_are_cc_then_d0_with_the_table_split_at_1024_bytes():
+    table = bytes(range(256)) * 7 + bytes(98)                 # 1890 bytes distintos
+    assert len(table) == kp.TABLE_LEN
+    cc, d0 = kp.page_reports(table)
+    for rep, block in ((cc, 0xCC), (d0, 0xD0)):
+        assert len(rep) == 0x408 and rep[:8] == bytes([6, 9, block, 0, 0x40, 0, 0, 0])
+    assert cc[8:] == table[:1024]
+    assert d0[8:8 + 866] == table[1024:] and d0[8 + 866:] == bytes(1024 - 866)
+    with pytest.raises(kp.ProtocolError):
+        kp.page_reports(table[:-1])
+
+
+def test_with_custom_changes_only_flag_mode_and_group_bytes():
+    data = kp.data_of(REAL_C6)
+    new = kp.with_custom(data)
+    diff = [i for i, (a, b) in enumerate(zip(data, new)) if a != b]
+    assert diff == [kp.REC0 + 6, kp.REC0 + 7]                  # rec[8] já era 0x20 (grupo 0) na leitura real
+    assert new[kp.REC0 + 6] == 1 and new[kp.REC0 + 7] == kp.CUSTOM and new[kp.REC0 + 8] == kp.GROUP_BASE == data[kp.REC0 + 8]
+    assert kp.mode_of(new) == kp.CUSTOM
+    odd = bytearray(data)
+    odd[kp.REC0 + 8] = 0x7F                                    # grupo desconhecido: volta ao grupo 0
+    assert kp.with_custom(bytes(odd))[kp.REC0 + 8] == kp.GROUP_BASE
+    odd[kp.REC0 + 8] = 0x23                                    # grupo 3 conhecido: fica
+    assert kp.with_custom(bytes(odd))[kp.REC0 + 8] == 0x23
+    again = kp.with_mode(new, 5, kp.Look(2, 6, 3))             # sair do Personalizado volta a flag para 0
+    assert again[kp.REC0 + 6] == 0 and again[kp.REC0 + 7] == 5
+    with pytest.raises(kp.ProtocolError):
+        kp.with_custom(b"\x00" * 136)
+
+
+def test_write_custom_sends_cc_then_d0_then_c6_and_checks_the_mode():
+    kb = FakeKeyboard()
+    saved = []
+    colors = {"Escape": (255, 0, 0), "W": (0, 255, 0)}
+    r = kh.write_custom(kb, colors, saved.append, NOSLEEP)
+    assert r.ok and r.verified and r.pages_sent and saved == [kp.data_of(REAL_C6)]
+    assert [(s[1], s[2]) for s in kb.sent_data] == [(0x09, 0xCC), (0x09, 0xD0), (0x03, 0xC6)]   # a mesma ordem do software
+    table = kp.custom_table(colors)
+    assert kb.sent_data[0][8:] == table[:1024] and kb.sent_data[1][8:8 + 866] == table[1024:]
+    assert kp.mode_of(kp.data_of(bytes(kb.report))) == kp.CUSTOM and kb.report[8 + kp.REC0 + 6] == 1
+    assert all(len(s) == 0x408 for s in kb.sent_data)
+
+
+def test_write_custom_failures_and_wrapper():
+    r = kh.write_custom(FakeKeyboard(accept_data=False), {"W": (1, 1, 1)}, None, NOSLEEP)
+    assert not r.ok and "cores das teclas" in r.message and not r.pages_sent
+    r = kh.write_custom(FakeKeyboard(c6=bytes(1032)), {"W": (1, 1, 1)}, None, NOSLEEP)
+    assert not r.ok and "Nada foi gravado" in r.message
+    kb = FakeKeyboard()
+    r = kh.write_custom(kb, {"W": (1, 1, 1)}, lambda d: (_ for _ in ()).throw(OSError("disco cheio")), NOSLEEP)
+    assert not r.ok and "backup" in r.message and kb.sent_data == []
+    r = kh.write_custom(FakeKeyboard(corrupt_after_write=True), {"W": (1, 1, 1)}, None, NOSLEEP)
+    assert not r.ok and r.pages_sent and "diferentes" in r.message
+    kb = FakeKeyboard()
+    r = kh.write_keyboard_custom({"W": (1, 1, 1)}, open_transport=lambda: (kb, ""), sleep=NOSLEEP)
+    assert r.ok and kb.closed
+    r = kh.write_keyboard_custom({}, open_transport=lambda: (None, "sem teclado"), sleep=NOSLEEP)
+    assert not r.ok and r.message == "sem teclado"
+
+
+def test_keymap_and_macro_pages_are_still_never_sendable():
+    kb = FakeKeyboard()
+    for op, block in ((0x04, 0xD8), (0x05, 0x00), (0x09, 0xCD), (0x09, 0xD4), (0x09, 0xE4)):
+        rep = bytearray(0x408)
+        rep[0], rep[1], rep[2] = 6, op, block
+        with pytest.raises(ValueError):
+            kh._send_data(kb, bytes(rep), NOSLEEP)
+    assert kb.sent_data == []

@@ -1,8 +1,9 @@
 """Luz do Redragon Horus K619 RGB: 22 modos, ajustes e o teclado inteiro para selecionar teclas e pintar cada uma.
 
 Tudo fica em rascunho (``k619-luz.json``) e a tela mostra uma aproximação. **Só o botão "Gravar no teclado" envia algo** ao aparelho:
-modo, brilho, velocidade e cor, no formato decifrado em ``k619_proto.py`` (lê, confere, guarda backup, grava e relê). Pintar tecla a
-tecla (modo Personalizado) segue só rascunho: o formato dessas cores ainda não é conhecido.
+modo, brilho, velocidade e cor, no formato decifrado em ``k619_proto.py`` (lê, confere, guarda backup, grava e relê). No modo
+Personalizado (pintar tecla a tecla) o mesmo botão grava a imagem inteira: as cores vão nas páginas CC/D0 e o teclado passa para o
+modo 21 (as cores em si não podem ser relidas).
 """
 
 from __future__ import annotations
@@ -201,7 +202,7 @@ class K619Light(QWidget):
 
         # ----- teclado inteiro (sempre à vista: mostra o modo escolhido e deixa pintar tecla a tecla) -------------------
         self.keys_box, kl = section("Teclado", "Prévia do modo escolhido. Clique numa tecla para pintar ou selecionar (isso passa o modo "
-                                               "para Personalizado, que por enquanto fica só no Syntra).")
+                                               "para Personalizado). \"Gravar no teclado\" deixa a imagem fixa no teclado.")
         tools_box = QWidget()          # quebra linha quando a janela é estreita, em vez de empurrar a página para o lado
         tools_box.setObjectName("clear")
         tools = FlowLayout(8)
@@ -250,8 +251,11 @@ class K619Light(QWidget):
         crow.addWidget(self.multi)
         crow.addStretch()
         al.addLayout(crow)
-        self.bright, self.bright_v = self._slider(al, "Brilho", 0, 100, lambda v: self._set("brightness", v / 100))
-        self.speed, self.speed_v = self._slider(al, "Velocidade", 0, 100, lambda v: self._set("speed", v / 100))
+        # o teclado só tem 10 níveis de brilho (0-9) e 4 de velocidade (1-4): a barra anda nesses passos, e a prévia mostra o mesmo
+        self.bright, self.bright_v = self._slider(al, "Brilho", 0, k619_proto.MAX_BRIGHT,
+                                                  lambda v: self._set("brightness", k619_proto.bright_value(v)), f"/{k619_proto.MAX_BRIGHT}")
+        self.speed, self.speed_v = self._slider(al, "Velocidade", 1, k619_proto.SPEED_LEVELS,
+                                                lambda v: self._set("speed", k619_proto.speed_value(v)), f"/{k619_proto.SPEED_LEVELS}")
         self.levels = label("", "muted", wrap=True)
         al.addWidget(self.levels)
 
@@ -263,8 +267,8 @@ class K619Light(QWidget):
         pill_row.addStretch()
         mm.addLayout(pill_row)
         self.memory_note = label("Nada vai ao teclado enquanto você não apertar \"Gravar no teclado\". O Syntra lê o que o teclado "
-                                 "guarda, guarda um backup, troca só o modo, a cor, o brilho e a velocidade, grava e confere. "
-                                 "Feche o software do fabricante antes.", "small", wrap=True)
+                                 "guarda, guarda um backup, troca só o modo, a cor, o brilho e a velocidade (ou, no Personalizado, "
+                                 "as cores das teclas), grava e confere. Feche o software do fabricante antes.", "small", wrap=True)
         mm.addWidget(self.memory_note)
         row = QHBoxLayout()
         row.setSpacing(8)
@@ -309,7 +313,7 @@ class K619Light(QWidget):
         self.refresh()
 
     # -- construção -----------------------------------------------------------------------------------
-    def _slider(self, lay, name: str, lo: int, hi: int, fn):
+    def _slider(self, lay, name: str, lo: int, hi: int, fn, suffix: str = "%"):
         row = QHBoxLayout()
         caption = label(name, "field")
         caption.setMinimumWidth(90)
@@ -319,7 +323,8 @@ class K619Light(QWidget):
         v = label("", "value")
         v.setMinimumWidth(44)
         v.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-        s.valueChanged.connect(lambda x: (v.setText(f"{x}%"), None if self._block else fn(x)))
+        s.setPageStep(1)
+        s.valueChanged.connect(lambda x: (v.setText(f"{x}{suffix}"), None if self._block else fn(x)))
         row.addWidget(caption)
         row.addWidget(s, 1)
         row.addWidget(v)
@@ -367,19 +372,20 @@ class K619Light(QWidget):
         self.tiles.set_value(str(mode))
         self.color.set_color(d.color)
         self.multi.set_value("multi" if d.multicolor else "one")
-        self.bright.setValue(round(d.brightness * 100))
-        self.speed.setValue(round(d.speed * 100))
+        self.bright.setValue(k619_proto.bright_level(d.brightness))
+        self.speed.setValue(k619_proto.speed_level(d.speed))
         self._block = False
         has_color = mode not in km.NO_COLOR
         for w in (self.color_label, self.color):
             w.setEnabled(has_color or mode == km.CUSTOM)
         self.multi.setEnabled(has_color)
-        self.bright.setEnabled(mode != km.OFF)
+        self.bright.setEnabled(mode not in (km.OFF, km.CUSTOM))   # no Personalizado vale a cor exata de cada tecla
+        self.bright.caption.setEnabled(mode not in (km.OFF, km.CUSTOM))  # type: ignore[attr-defined]
         self.speed.setEnabled(mode not in km.NO_SPEED)
         self.speed.caption.setEnabled(mode not in km.NO_SPEED)  # type: ignore[attr-defined]
         self._levels_text()
         self.store_btn.setEnabled(km.writable(d) and not self.busy)
-        self.store_btn.setToolTip("" if km.writable(d) else "O modo Personalizado (cor por tecla) ainda não pode ser gravado no teclado.")
+        self.store_btn.setToolTip("Grava a imagem pintada no teclado (modo Personalizado)." if mode == km.CUSTOM else "")
         self.btn_apply.setEnabled(bool(self.keys.selected))
         self.btn_none.setEnabled(bool(self.keys.selected))
         self._selection_text()
@@ -393,6 +399,14 @@ class K619Light(QWidget):
     def _levels_text(self) -> None:
         """Mostra o que o teclado realmente guarda: ele só tem 4 velocidades e 10 níveis de brilho."""
         d = self.draft
+        if d.mode == km.CUSTOM:
+            skipped = km.skipped_keys(d)
+            note = "Cada tecla grava a cor exata que você pintou; tecla sem cor fica apagada."
+            if skipped:
+                note += f" {', '.join(skipped)}: o software oficial não tem LED para elas, então não são gravadas."
+            self.levels.setText(note)
+            self.levels.setVisible(True)
+            return
         parts = []
         if d.mode != km.OFF:
             parts.append(f"brilho {k619_proto.bright_level(d.brightness)} de {k619_proto.MAX_BRIGHT}")
@@ -453,6 +467,9 @@ class K619Light(QWidget):
         d = self.draft
         if self.busy or not km.writable(d):
             return
+        if d.mode == km.CUSTOM:
+            self._store_custom()
+            return
         look, custom = km.look_for(d), km.palette_for(d)
         what = [f"modo {d.mode} ({km.MODE_NAME[d.mode]})"]
         if d.mode != km.OFF:
@@ -473,6 +490,25 @@ class K619Light(QWidget):
             return
         self._busy(True, "Gravando…")
         self._run("write", lambda: k619_hid.write_keyboard_light(d.mode, look, custom, self._backup))
+
+    def _store_custom(self) -> None:
+        """Grava a imagem pintada (modo Personalizado): cores das teclas e modo 21, depois de confirmar."""
+        d = self.draft
+        colors = km.custom_colors(d)
+        skipped = km.skipped_keys(d)
+        ask = QMessageBox.question(
+            self, "Gravar no teclado",
+            f"O Syntra vai gravar no K619 a imagem pintada ({len(colors)} teclas com cor) e passar o teclado para o modo "
+            "Personalizado, depois de guardar um backup do perfil de luz.\n"
+            "A mesma imagem vai para os 5 grupos de cor por tecla da memória do teclado (os que vieram de fábrica são "
+            "substituídos) e as cores não podem ser relidas nem desfeitas por aqui: \"Voltar ao que estava\" só devolve o modo. "
+            "Nada além da luz é alterado (teclas e macros ficam como estão)."
+            + (f"\n\nSem LED no software oficial, não serão gravadas: {', '.join(skipped)}." if skipped else "")
+            + "\n\nContinuar?")
+        if ask != QMessageBox.Yes:
+            return
+        self._busy(True, "Gravando…")
+        self._run("write", lambda: k619_hid.write_keyboard_custom(colors, self._backup))
 
     def read_from_keyboard(self) -> None:
         """Lê o perfil de luz que o teclado guarda e passa para a tela (só leitura)."""
@@ -505,8 +541,12 @@ class K619Light(QWidget):
             ok = km.adopt(self.draft, data)
             self._changed()
             self._tone("Lido do teclado" if ok else "Bloco de luz desconhecido", "ok" if ok else "warn")
-            self.result.setText("A tela agora mostra o que o teclado guarda (a cor vem da paleta padrão do software oficial)."
-                                if ok else "O teclado devolveu um modo que o Syntra não conhece; nada foi alterado na tela.")
+            if ok and self.draft.mode == km.CUSTOM:
+                self.result.setText("O teclado está no modo Personalizado. As cores das teclas não podem ser lidas de volta: a tela "
+                                    "mostra o que você pintou aqui.")
+            else:
+                self.result.setText("A tela agora mostra o que o teclado guarda (a cor vem da paleta padrão do software oficial)."
+                                    if ok else "O teclado devolveu um modo que o Syntra não conhece; nada foi alterado na tela.")
             return
         res = out
         if res.before and self.restore_data is None:
@@ -514,7 +554,7 @@ class K619Light(QWidget):
         self.undo_btn.setEnabled(self.restore_data is not None)
         if res.ok:
             if kind == "write":
-                km.remember_sent_color(self.draft)
+                km.remember_sent_color(self.draft)     # no Personalizado não há cor de paleta: não faz nada
                 self._changed()
             self._tone("Gravado no teclado" if res.verified else "Enviado ao teclado", "ok" if res.verified else "warn")
         else:

@@ -1,4 +1,4 @@
-"""HID do Redragon Horus K619 RGB (``258A:0049``): leitura dos blocos de configuração e **gravação só da luz** (C6 e C8).
+"""HID do Redragon Horus K619 RGB (``258A:0049``): leitura dos blocos de configuração e **gravação só da luz** (C6, C8, CC e D0).
 
 Tudo aqui vem do disassembly estático do ``KeyboardDrv.exe``/``Lowerdev.dll`` do software oficial (nada foi executado), ver
 ``docs/hardware/redragon-k619.md``. O software abre três coleções HID da página ``0xFF00``, uso 1, e as distingue pelo tamanho do
@@ -13,9 +13,10 @@ a leitura dos blocos segue mesmo que ela falhe.
 
 **Gravação (11/12/2026):** depois de uma leitura real do teclado do usuário, o bloco ``C6`` (perfil de luz) e a paleta ``C8`` foram
 decifrados (``k619_proto.py``). ``write_light`` lê o ``C6``, confere o formato, guarda um backup, troca só os bytes de modo/cor/brilho/
-velocidade, grava e **relê para conferir**. Só esses dois blocos podem ser gravados (``WRITE_ALLOWED``): o ``D8`` (teclas), ``CC``/``D0``
-e macros nunca são enviados, porque um byte errado deixaria o teclado sem teclas. A lógica fica separada do transporte (``Transport``)
-para ser testada com um falso.
+velocidade, grava e **relê para conferir**. ``write_custom`` grava a imagem do modo Personalizado (cor por tecla): as páginas ``CC`` e
+``D0`` (cores, sem leitura no software) e depois o C6 com o modo 21, igual ao software oficial. Só esses blocos podem ser gravados
+(``WRITE_ALLOWED``): o ``D8`` (teclas) e as macros nunca são enviados, porque um byte errado deixaria o teclado sem teclas. A lógica
+fica separada do transporte (``Transport``) para ser testada com um falso.
 """
 from __future__ import annotations
 
@@ -37,8 +38,9 @@ REPORT_CMD, REPORT_DATA = 5, 6
 SEND_TRIES, SEND_PAUSE_S, READ_WAIT_S = 3, 0.1, 0.02
 # (nome, op de leitura, id do bloco): os mesmos pedidos que o software oficial faz antes de editar
 BLOCKS = (("C6", 0x83, 0xC6), ("D8", 0x84, 0xD8))
-# (op, bloco) que este módulo aceita enviar. Tudo o mais (teclas D8, páginas CC/D0, macros) fica proibido.
-WRITE_ALLOWED = {(0x03, 0xC6), (0x08, 0xC8)}
+# (op, bloco) que este módulo aceita enviar: perfil de luz (C6), paleta (C8) e as duas páginas de cor por tecla (CC, D0).
+# Tudo o mais (teclas D8, macros) fica proibido.
+WRITE_ALLOWED = {(0x03, 0xC6), (0x08, 0xC8), (0x09, 0xCC), (0x09, 0xD0)}
 WRITE_PAUSE_S, VERIFY_WAIT_S, VERIFY_TRIES = 0.05, 0.1, 3
 _ID = re.compile(r"vid_([0-9a-f]{4})&pid_([0-9a-f]{4})", re.I)
 
@@ -264,6 +266,7 @@ class WriteResult:
     after: bytes = b""      # os 136 bytes do C6 relidos depois de gravar
     verified: bool = False
     palette_sent: bool = False
+    pages_sent: bool = False      # páginas CC/D0 (cores por tecla): o software oficial não as lê, então não há como conferir
 
 
 def read_c6(t: Transport, sleep: Callable[[float], None] = time.sleep) -> bytes:
@@ -291,7 +294,7 @@ def read_c6(t: Transport, sleep: Callable[[float], None] = time.sleep) -> bytes:
 def _send_data(t: Transport, report: bytes, sleep: Callable[[float], None]) -> bool:
     """Envia um relatório de dados; só aceita os dois blocos de luz e o tamanho exato do software oficial."""
     if len(report) != DATA_FEATURE_LEN or report[0] != REPORT_DATA or (report[1], report[2]) not in WRITE_ALLOWED:
-        raise ValueError("este módulo só grava os blocos de luz C6 e C8")
+        raise ValueError("este módulo só grava os blocos de luz (C6, C8, CC e D0)")
     for _ in range(SEND_TRIES):
         if t.send_data(report):
             return True
@@ -333,6 +336,42 @@ def write_light(t: Transport, mode: int, look: "k619_proto.Look | None", custom:
         return WriteResult(False, f"O teclado devolveu bytes diferentes dos enviados (posições {diff[:8]})", before, after,
                            palette_sent=sent_palette)
     return WriteResult(True, "Gravado e conferido na memória do teclado", before, after, True, sent_palette)
+
+
+def write_custom(t: Transport, colors: dict[str, tuple[int, int, int]], backup: Callable[[bytes], object] | None = None,
+                 sleep: Callable[[float], None] = time.sleep) -> WriteResult:
+    """Grava a imagem por tecla (modo Personalizado): páginas CC e D0 e, por último, o C6 em modo 21 (a mesma ordem do software).
+
+    O C6 é relido e comparado; as páginas de cor não têm leitura no software oficial, então a confirmação delas é visual."""
+    handshake(t, sleep)
+    try:
+        before = read_c6(t, sleep)
+        k619_proto.validate(before)
+        new = k619_proto.with_custom(before)
+        pages = k619_proto.page_reports(k619_proto.custom_table(colors))
+        c6 = k619_proto.c6_report(new)
+    except (OSError, k619_proto.ProtocolError) as e:
+        return WriteResult(False, f"Nada foi gravado: {e}")
+    if backup is not None:
+        try:
+            backup(before)
+        except OSError as e:
+            return WriteResult(False, f"Nada foi gravado: não consegui guardar o backup ({e})", before)
+    for n, page in enumerate(pages):
+        if not _send_data(t, page, sleep):
+            return WriteResult(False, "O teclado não aceitou as cores das teclas" + _why(t), before, pages_sent=n > 0)
+        sleep(WRITE_PAUSE_S)
+    if not _send_data(t, c6, sleep):
+        return WriteResult(False, "O teclado não aceitou a gravação da luz" + _why(t), before, pages_sent=True)
+    after, err = _reread(t, new, sleep)
+    if after is None:
+        return WriteResult(True, f"Cores enviadas, mas não consegui reler o modo para conferir ({err})", before, pages_sent=True)
+    if after != new:
+        diff = [i for i, (a, b) in enumerate(zip(new, after)) if a != b]
+        return WriteResult(False, f"O teclado devolveu bytes diferentes dos enviados (posições {diff[:8]})", before, after,
+                           pages_sent=True)
+    return WriteResult(True, "Cores enviadas e modo Personalizado conferido (as cores em si não podem ser relidas)",
+                       before, after, True, pages_sent=True)
 
 
 def _reread(t: Transport, expected: bytes, sleep: Callable[[float], None]) -> tuple[bytes | None, str]:
@@ -390,6 +429,21 @@ def write_keyboard_light(mode: int, look, custom=None, backup=None,
         return write_light(t, mode, look, custom, backup, sleep)
     except Exception as e:  # noqa: BLE001 - qualquer falha vira texto na tela
         log.exception("gravação da luz do K619")
+        return WriteResult(False, f"Falhou: {e}")
+    finally:
+        t.close()
+
+
+def write_keyboard_custom(colors, backup=None, open_transport: Callable[[], tuple[Transport | None, str]] = _open,
+                          sleep: Callable[[float], None] = time.sleep) -> WriteResult:
+    """Abre o teclado, grava a imagem por tecla e fecha. Nunca levanta."""
+    t, why = open_transport()
+    if t is None:
+        return WriteResult(False, why)
+    try:
+        return write_custom(t, colors, backup, sleep)
+    except Exception as e:  # noqa: BLE001 - qualquer falha vira texto na tela
+        log.exception("gravação das cores por tecla do K619")
         return WriteResult(False, f"Falhou: {e}")
     finally:
         t.close()

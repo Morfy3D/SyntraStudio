@@ -20,7 +20,15 @@ Bloco **C8** (paleta; só escrita no software, não há leitura): cabeçalho ``0
 **Hipóteses ainda não vistas no teclado real:** que ``rec[7] = 0`` desliga a luz (vem de ``LedOpt22`` ter índice 0 e do par ``00 10`` do modo 22),
 que velocidade maior é mais rápida e como a paleta C8 aparece de fato.
 
-Nenhum outro bloco (``D8`` = teclas, ``CC``/``D0``, macros) é montado aqui: gravar tecla errada pode deixar o teclado sem teclas.
+**Personalizado (cor por tecla, modo 21)**, decifrado em 11/12/2026 (``0x40e210``/``0x40e0a0`` do ``KeyboardDrv.exe``): é o mesmo
+"Gaoshou" do ``Cfg.ini`` (``GaoshouIndex=20``, base 0). Para mostrar uma imagem por tecla o software grava, **antes** do C6, as páginas
+``CC`` e ``D0`` (cabeçalho ``09 <bloco> 00 40 00 00 00`` + 1024 bytes; sem leitura no software) e depois o C6 com ``rec[6] = 1``,
+``rec[7] = 21`` e ``rec[8] = 0x20 + grupo`` (``StartGp = 0x20``; a leitura real do usuário tem ``rec[8] = 0x20``, grupo 0). A tabela das
+duas páginas tem ``GaoshouGroupNum = 5`` grupos de 378 bytes (1890 no total, o resto da página ``D0`` é zero), cada um com três
+planos de 126 bytes (R, depois G, depois B), indexados pela posição da tecla na grade de 21 colunas x 6 linhas, ``linha * 21 + coluna``
+(o último número de cada linha ``Kn`` do ``Cfg.ini``). Tecla sem cor fica preta.
+
+Nenhum outro bloco (``D8`` = teclas, macros) é montado aqui: gravar tecla errada pode deixar o teclado sem teclas.
 """
 from __future__ import annotations
 
@@ -38,6 +46,11 @@ MULTI = 7                 # cor "colorido"
 PAL_SLOTS = 7
 HEAD_C6 = bytes([0x03, 0xC6, 0, 0, 0, 0, 0])     # op de escrita e bloco (igual ao software, função 0x446cd0)
 HEAD_C8 = bytes([0x08, 0xC8, 0, 0x40, 0, 0, 0])  # idem, função 0x4470a0
+PAGE_BLOCKS = (0xCC, 0xD0)                       # páginas da imagem por tecla (função 0x446e60: op 9, 1024 bytes cada)
+PAGE_LEN = 0x400
+GROUPS, PLANE, GROUP_LEN = 5, 126, 378           # grupos de cor por tecla, bytes de um plano e de um grupo (3 planos)
+TABLE_LEN = GROUPS * GROUP_LEN                   # 1890
+GROUP_BASE = 0x20                                # rec[8] = StartGp (0x20) + grupo
 
 # As 7 cores padrão da paleta do software oficial (``COLORREF`` do código, R,G,B).
 DEFAULT_PALETTE = [(255, 0, 0), (0, 0, 255), (0, 255, 0), (128, 0, 255), (250, 198, 3), (250, 3, 106), (250, 0, 250)]
@@ -65,6 +78,29 @@ MODE_OPTS: dict[int, ModeOpt] = {
     11: _opt(1, 1, 0, 1, 1), 12: _opt(1, 1, 0, 1, 1), 13: _opt(1, 1, 0, 1, 1), 14: _opt(1, 1, 0, 1, 1), 15: _opt(1, 1, 0, 0, 0),
     16: _opt(1, 1, 0, 0, 0), 17: _opt(1, 1, 0, 0, 0), 18: _opt(1, 1, 0, 1, 1), 19: _opt(1, 1, 0, 1, 1), 20: _opt(1, 1, 0, 1, 1),
     CUSTOM: _opt(0, 0, 0, 0, 0), OFF: _opt(0, 0, 0, 0, 0),
+}
+
+
+# Posição (linha * 21 + coluna) do LED de cada tecla do desenho, tirada das linhas ``Kn`` do ``Cfg.ini`` do software oficial. O
+# desenho do Syntra é ANSI e o ``Cfg.ini`` é do teclado completo ABNT/ISO: nas teclas que mudam de formato (Enter, \, Shift) vão as
+# posições dos dois formatos (LED que não existe no teclado é só ignorado). G1-G5 e M1-M4/MR não têm posição no software oficial.
+KEY_SLOTS: dict[str, tuple[int, ...]] = {
+    "Escape": (0,), "F1": (2,), "F2": (3,), "F3": (4,), "F4": (5,), "F5": (6,), "F6": (7,), "F7": (8,), "F8": (9,), "F9": (10,),
+    "F10": (11,), "F11": (12,), "F12": (13,), "PrtSc": (14,), "Scroll Lock": (15,), "Pause": (16,),
+    "`": (21,), "1": (22,), "2": (23,), "3": (24,), "4": (25,), "5": (26,), "6": (27,), "7": (28,), "8": (29,), "9": (30,),
+    "0": (31,), "-": (32,), "=": (33,), "Backspace": (34,), "Insert": (35,), "Home": (36,), "Page Up": (37,),
+    "Num Lock": (38,), "Num /": (39,), "Num *": (40,), "Num -": (41,),
+    "Tab": (42,), "Q": (43,), "W": (44,), "E": (45,), "R": (46,), "T": (47,), "Y": (48,), "U": (49,), "I": (50,), "O": (51,),
+    "P": (52,), "[": (53,), "]": (54,), "\\": (55,), "Delete": (56,), "End": (57,), "Page Down": (58,),
+    "Num 7": (59,), "Num 8": (60,), "Num 9": (61,), "Num +": (62,),
+    "Caps Lock": (63,), "A": (64,), "S": (65,), "D": (66,), "F": (67,), "G": (68,), "H": (69,), "J": (70,), "K": (71,),
+    "L": (72,), ";": (73,), "'": (74,), "Enter": (76, 75), "Num 4": (80,), "Num 5": (81,), "Num 6": (82,),
+    "Left Shift": (84, 85), "Z": (86,), "X": (87,), "C": (88,), "V": (89,), "B": (90,), "N": (91,), "M": (92,), ",": (93,),
+    ".": (94,), "/": (95,), "Right Shift": (97, 96), "Up Arrow": (99,), "Num 1": (101,), "Num 2": (102,), "Num 3": (103,),
+    "Num Enter": (104,),
+    "Left Control": (105,), "Left Windows": (106,), "Left Alt": (107,), "Space": (110,), "Right Alt": (113,), "Fn": (114,),
+    "Menu": (115,), "Right Control": (118,), "Left Arrow": (119,), "Down Arrow": (120,), "Right Arrow": (121,),
+    "Num 0": (122,), "Num .": (124,),
 }
 
 
@@ -149,7 +185,7 @@ def with_mode(data: bytes, mode: int, look: Look | None = None) -> bytes:
     são conhecidas)."""
     validate(data)
     if mode == CUSTOM:
-        raise ProtocolError("o modo Personalizado (cor por tecla) ainda não pode ser gravado")
+        raise ProtocolError("o modo Personalizado (cor por tecla) é gravado por with_custom, junto com as páginas de cor")
     if not 1 <= mode <= N_MODES:
         raise ProtocolError(f"modo {mode} desconhecido")
     out = bytearray(data)
@@ -179,6 +215,50 @@ def with_mode(data: bytes, mode: int, look: Look | None = None) -> bytes:
             bright = look.bright
         out[at], out[at + 1] = c, (speed << 4) | bright
     return bytes(out)
+
+
+def with_custom(data: bytes) -> bytes:
+    """Cópia de ``data`` no modo Personalizado: ``rec[6] = 1``, ``rec[7] = 21`` e o grupo de cores (``rec[8]``).
+
+    Só é preciso que o grupo escolhido seja um dos 5 conhecidos; se o teclado devolver outro valor, volta ao grupo 0. Todo o resto
+    fica como o teclado devolveu. As cores em si vão nas páginas ``CC``/``D0`` (``page_reports``), gravadas antes deste bloco."""
+    validate(data)
+    out = bytearray(data)
+    out[REC0 + 6] = 1
+    out[REC0 + 7] = CUSTOM
+    if not GROUP_BASE <= out[REC0 + 8] < GROUP_BASE + GROUPS:
+        out[REC0 + 8] = GROUP_BASE
+    return bytes(out)
+
+
+def custom_table(colors: dict[str, tuple[int, int, int]]) -> bytes:
+    """Tabela das páginas ``CC``/``D0``: a mesma imagem nos 5 grupos, três planos (R, G, B) de 126 posições cada. Sem cor = preto."""
+    plane = [bytearray(PLANE) for _ in range(3)]
+    for name, rgb in colors.items():
+        slots = KEY_SLOTS.get(name)
+        if slots is None:
+            continue                      # G1-G5, M1-M4 e MR não têm LED conhecido
+        if len(rgb) != 3 or not all(isinstance(v, int) and 0 <= v <= 255 for v in rgb):
+            raise ProtocolError("cor fora de 0-255")
+        for slot in slots:
+            for i in range(3):
+                plane[i][slot] = rgb[i]
+    group = bytes(plane[0]) + bytes(plane[1]) + bytes(plane[2])
+    return group * GROUPS
+
+
+def page_reports(table: bytes) -> list[bytes]:
+    """Os dois relatórios (ID 6 + 0x407 bytes) que gravam a tabela: ``CC`` com os 1024 primeiros bytes e ``D0`` com o resto."""
+    if len(table) != TABLE_LEN:
+        raise ProtocolError("tabela de cores com tamanho inesperado")
+    padded = table + bytes(2 * PAGE_LEN - TABLE_LEN)
+    out = []
+    for n, block in enumerate(PAGE_BLOCKS):
+        body = bytearray(0x407)
+        body[:7] = bytes([0x09, block, 0, 0x40, 0, 0, 0])
+        body[7:7 + PAGE_LEN] = padded[n * PAGE_LEN:(n + 1) * PAGE_LEN]
+        out.append(bytes([6]) + bytes(body))
+    return out
 
 
 def c6_report(data: bytes) -> bytes:

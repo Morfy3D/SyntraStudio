@@ -66,9 +66,9 @@ antes, lista branca e releitura, como foi feito no mouse M686. Não gravar palpi
   branca, releitura e backup, como no M686.
 
 
-## Luz no Syntra (rascunho)
+## Luz no Syntra
 
-A aba de luz do K619 (`syntra_studio/gui/k619_light.py`) já tem os 22 modos do software oficial (ordem e nomes do `Text/Portuguese/text.xml`), ajustes de cor/brilho/velocidade/direção e o teclado ABNT2 inteiro para selecionar e pintar tecla por tecla. O rascunho fica em `k619-luz.json`; a animação é uma aproximação (a mesma prévia do Ucal Pro); **só o botão "Gravar no teclado" envia algo**. O modo, brilho, velocidade e cor já são gravados (ver "Formato decifrado"); o Personalizado (cor por tecla) segue só rascunho.
+A aba de luz do K619 (`syntra_studio/gui/k619_light.py`) já tem os 22 modos do software oficial (ordem e nomes do `Text/Portuguese/text.xml`), ajustes de cor/brilho/velocidade/direção e o teclado ABNT2 inteiro para selecionar e pintar tecla por tecla. O rascunho fica em `k619-luz.json`; a animação é uma aproximação (a mesma prévia do Ucal Pro); **só o botão "Gravar no teclado" envia algo**. O modo, brilho, velocidade e cor já são gravados (ver "Formato decifrado"); o Personalizado (cor por tecla) também grava, pelas páginas `CC`/`D0` (ver "Personalizado").
 
 Teclas com LED: o desenho do Syntra segue a imagem do teclado enviada pelo usuário (ANSI; G1-G5 e M1-M4/MR redondos com anel aceso entram como pintáveis; botões redondos de mídia, indicadores, roda de volume e plaqueta só no desenho). As listas do software oficial (`ET/*.txt`, `Cartoon/*.txt`) citam só teclas de digitação, F1-F12, PrtSc/ScrLk/Pause, Ins..PgDn, setas e numérico, sem G/M: **não confirmado** que G/M acendem. Quais modos aceitam cor, velocidade e direção são **hipóteses** tiradas do Ucal Pro.
 
@@ -99,10 +99,23 @@ sem comando de "confirmar" depois (`KeyboardDrv.exe`, `0x446cd0`/`0x4470a0`).
 `FF0000, 0000FF, 00FF00, 8000FF, FAC603, FA036A, FA00FA`) sempre que muda; o Syntra faz o mesmo e só põe a cor escolhida na posição 0 do
 modo. Esta parte **não tem releitura** (não existe leitura da paleta no software oficial): a confirmação dela é visual.
 
+### Personalizado (modo 21, cor por tecla): páginas CC e D0 (0.9.22.3, do disassembly, não testado)
+- No `Cfg.ini`, `GaoshouIndex=20` (índice **a partir de zero**) é o `LedOpt21`, ou seja, o modo 21 "Personalizado". O mesmo vale para `DefLedIndex=10`
+  ↔ `rec[7]=11` e `RGBOFFIndex=21` ↔ `LedOpt22`.
+- O software troca para o Personalizado com `rec[6]=1`, `rec[7]=21` e `rec[8]=StartGp(0x20)+grupo` (grupo 0-4; a leitura real tem `rec[8]=0x20`). Para
+  qualquer outro modo `rec[6]=0`. No Personalizado o C8 (paleta) não é enviado. O C6 é escrito **por último**.
+- A imagem vai em duas páginas de dados: `09 CC 00 40 00 00 00` + 1024 bytes (`tabela[0:1024]`) e depois `09 D0 ...` (`tabela[1024:2048]`, a tabela tem
+  1890 bytes e o resto é zero). A tabela são 5 grupos de 378 bytes; cada grupo tem 3 planos de 126 bytes (R, depois G, depois B).
+- A posição de cada tecla dentro do plano é a linha × 21 + coluna (grade 21×6), o 9º campo `b` de cada `Kn=` do `[KEY]` do `Cfg.ini`. O Syntra
+  escreve a mesma imagem nos 5 grupos (não se sabe qual grupo o teclado mostra). Tabela de nomes em `k619_proto.KEY_SLOTS`.
+- O software nunca lê `CC`/`D0`: **não há como reler as cores**. O Syntra confere só o C6 (modo 21 e flag) depois de gravar e não consegue desfazer a
+  imagem ("Voltar ao que estava" volta só o modo).
+- **Limites**: G1-G5, M1-M4 e MR não têm posição de LED no `Cfg.ini` (ficam de fora e a tela avisa). O desenho do Syntra é ANSI e a placa do
+  software oficial é ABNT2: `\`, Enter e os Shifts podem acender outra tecla ou nenhuma. Hipóteses não verificadas: a ordem dos planos R/G/B e qual
+  grupo o teclado mostra.
+
 ### O que ainda não é gravado
-- **Personalizado (modo 21, cor por tecla)**: o formato das cores por tecla não é conhecido (as páginas `CC`/`D0` do software parecem ser das teclas
-  de jogo "Gaoshou"). Fica só rascunho.
-- Teclas (`D8`), macros, teclas de jogo e perfis 1-4. A lista `WRITE_ALLOWED` de `k619_hid.py` só aceita C6 e C8.
+- Teclas (`D8`), macros, teclas de jogo e perfis 1-4. A lista `WRITE_ALLOWED` de `k619_hid.py` aceita só C6, C8, CC e D0 (D8 e macros nunca).
 - **Hipóteses**: que `rec[7] = 0` desliga a luz (`LedOpt22` tem índice 0 e o par do modo 22 é `00 10`) e que velocidade maior é mais rápida.
 - **Não testado no teclado real**: a escrita foi feita a partir do disassembly e conferida contra a leitura; a primeira gravação no K619 do
   usuário ainda precisa ser vista. "Voltar ao que estava" devolve o C6 guardado (a paleta C8 não tem como ser lida de volta).

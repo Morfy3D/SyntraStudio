@@ -701,13 +701,15 @@ class MainWindow(QMainWindow):
         """Tira dos teclados do Windows os IDs que já são de um aparelho controlado (um teclado só some se todos forem).
 
         O card "Teclado Genérico" também some quando o Syntra já controla um teclado com luz por outro caminho (OpenRGB,
-        Ucal): o mesmo teclado costuma aparecer no Windows com outros IDs (receptor, interface extra) e não deve virar
-        um segundo card. Teclados com nome próprio (ex.: K619) continuam aparecendo.
+        Ucal) ou quando há na lista um teclado com nome próprio (ex.: K619): o mesmo teclado costuma aparecer no Windows
+        com outros IDs (interface extra de teclado/mídia, receptor) e não deve virar um segundo card. Os teclados com nome
+        próprio continuam aparecendo.
         """
         from .. import inventory
 
         owned = self._owned_usb_ids()
-        has_keyboard = self._controls_keyboard()
+        has_keyboard = self._controls_keyboard() or any(
+            p.kind == "keyboard" and p.name != inventory.GENERIC_KEYBOARD for p in found)
         out = []
         for p in found:
             if p.kind == "keyboard" and p.name == inventory.GENERIC_KEYBOARD and has_keyboard:

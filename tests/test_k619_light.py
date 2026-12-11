@@ -83,7 +83,7 @@ def test_look_palette_and_adopt_translate_between_draft_and_keyboard():
     assert km.adopt(fresh, data) and fresh.mode == 11 and fresh.brightness == 1.0 and fresh.multicolor
     assert fresh.speed == pytest.approx(2 / 3)
     assert not km.adopt(fresh, b"\x00" * 136)
-    assert km.writable(km.Draft(mode=5)) and not km.writable(km.Draft(mode=km.CUSTOM))
+    assert all(km.writable(km.Draft(mode=m)) for m in km.MODE_NAME)       # os 22 modos gravam, o Personalizado também
 
 
 def test_draft_roundtrip_and_hostile_input(tmp_path):
@@ -106,3 +106,34 @@ def test_model_never_touches_the_hardware_modules():
     import syntra_studio.k619_model as m
     src = open(m.__file__, encoding="utf-8").read()
     assert "hidwin" not in src and "k619_hid" not in src
+
+
+def test_preview_uses_the_keyboard_palette_speed_levels_and_brightness_levels():
+    """A prévia mostra o que o teclado vai fazer: paleta do software oficial, 4 velocidades e 10 brilhos."""
+    from syntra_studio import k619_proto as kp
+
+    zone = km.layout_zone()
+    d = km.Draft(mode=1, color="#00ff00", multicolor=False)
+    pal = km.preview_palette(d)
+    assert len(pal) == 7 and (pal[0].r, pal[0].g, pal[0].b) == (0, 255, 0)          # a cor escolhida vai para a posição 0
+    assert [(c.r, c.g, c.b) for c in pal[1:]] == list(kp.DEFAULT_PALETTE[1:])        # o resto é a paleta K619, não a do Ucal
+    multi = km.Draft(mode=1, color="#00ff00", multicolor=True)
+    assert km.preview_palette(multi)[0].r == 255                                   # colorido: a posição 0 é a que já está no teclado
+    multi.mode_colors[1] = "#123456"
+    assert km.preview_palette(multi)[0].to_hex() == "#123456"
+    assert km.preview_palette(km.Draft(mode=3, color="#00ff00"))[0].r == 255       # modo sem cor: paleta de fábrica
+    # brilho e velocidade andam nos mesmos degraus do teclado: valores entre dois níveis dão a mesma prévia
+    a = km.preview(km.Draft(mode=2, brightness=0.50), zone, 1.0)
+    b = km.preview(km.Draft(mode=2, brightness=0.45), zone, 1.0)
+    assert a == b
+    assert km.preview(km.Draft(mode=7, speed=0.50), zone, 1.7) == km.preview(km.Draft(mode=7, speed=0.55), zone, 1.7)
+
+
+def test_custom_preview_shows_the_exact_painted_colors_and_ignores_brightness():
+    zone = km.layout_zone()
+    d = km.Draft(mode=km.CUSTOM, brightness=0.3, keys={"Escape": "#ff8000", "G1": "#00ff00"})
+    out = km.preview(d, zone, 0.0)
+    esc = out[zone.keys.index("Escape")]
+    assert (esc.r, esc.g, esc.b) == (255, 128, 0)
+    assert km.custom_colors(d) == {"Escape": (255, 128, 0)} and km.skipped_keys(d) == ["G1"]
+    assert km.custom_colors(km.Draft(mode=km.CUSTOM, keys={"A": "#000000"})) == {}

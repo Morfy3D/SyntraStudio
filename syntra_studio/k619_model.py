@@ -2,7 +2,8 @@
 
 O rascunho guarda o que a pessoa escolheu e desenha uma APROXIMAÇÃO na tela. Desde 11/12/2026 o modo, o brilho, a velocidade e a cor
 (``k619_proto.py``, decifrado e conferido com uma leitura real do teclado) podem ser gravados na memória do teclado, só pelo botão
-"Gravar no teclado". O modo Personalizado (cor por tecla) continua só rascunho: o formato dessas cores ainda não é conhecido.
+"Gravar no teclado". O modo Personalizado (cor por tecla) também: as cores vão nas páginas CC/D0 (decifradas só do disassembly,
+sem leitura de volta) e o teclado passa para o modo 21.
 
 * Os 22 modos e a ordem vêm do ``text.xml`` (Portuguese) do software oficial K619-RGB v1.6.6.
 * O desenho do teclado (ANSI, como na imagem enviada pelo usuário: G1-G5 e M1-M4/MR redondos, Enter largo, numérico, botões de mídia,
@@ -225,17 +226,20 @@ def preview(draft: Draft, zone: Zone, t: float, mirror: list[int] | None = None)
     if draft.mode == OFF:
         return [BLACK] * n
     if draft.mode == CUSTOM:
+        # no Personalizado o teclado mostra exatamente a cor pintada em cada tecla (não há par de brilho/velocidade do modo 21)
         out = [BLACK] * n
         for i, k in enumerate(zone.keys):
             if k and k in draft.keys:
-                out[i] = RGB.from_hex(draft.keys[k]).scaled(draft.brightness)
+                out[i] = RGB.from_hex(draft.keys[k])
         return out
     from .gui.ucal_preview import native_preview  # só cálculo, sem Qt
 
-    color = RGB.from_hex(draft.color)
+    look = look_for(draft)
     effect = draft.mode if draft.mode <= 18 else 1  # Colisão/Perfeito: sem desenho próprio, cor escolhida parada
-    cells = native_preview(effect, zone, t, [color], 7 if draft.multicolor else 0,
-                           0.4 + 1.6 * draft.speed, max(0.05, draft.brightness))
+    # velocidade e brilho como o teclado os guarda (4 e 10 níveis), para a prévia mostrar o que será gravado
+    speed = proto.speed_value(look.speed)
+    bright = proto.bright_value(look.bright)
+    cells = native_preview(effect, zone, t, preview_palette(draft), look.color, 0.4 + 1.6 * speed, max(0.05, bright))
     if mirror and draft.direction == "left" and draft.mode in DIRECTIONAL:
         cells = [cells[j] for j in mirror]
     return cells
@@ -243,8 +247,18 @@ def preview(draft: Draft, zone: Zone, t: float, mirror: list[int] | None = None)
 
 # --------------------------------------------------------------------------- gravação (a tradução fica em k619_proto)
 def writable(draft: Draft) -> bool:
-    """O Personalizado (cor por tecla) ainda não tem formato conhecido: não é gravado."""
-    return draft.mode != CUSTOM
+    """Todos os 22 modos podem ser gravados (o Personalizado grava a imagem por tecla)."""
+    return draft.mode in MODE_NAME
+
+
+def custom_colors(draft: Draft) -> dict[str, tuple[int, int, int]]:
+    """As cores pintadas que têm LED conhecido (G1-G5 e M1-M4/MR ficam de fora), prontas para ``k619_proto.custom_table``."""
+    return {k: _rgb(c) for k, c in draft.keys.items() if k in proto.KEY_SLOTS and c.lower() != "#000000"}
+
+
+def skipped_keys(draft: Draft) -> list[str]:
+    """Teclas pintadas que o software oficial não mapeia (não são gravadas)."""
+    return sorted(k for k, c in draft.keys.items() if k not in proto.KEY_SLOTS and c.lower() != "#000000")
 
 
 def look_for(draft: Draft) -> proto.Look:
@@ -253,6 +267,16 @@ def look_for(draft: Draft) -> proto.Look:
     multi = bool(opt and opt.multi and (draft.multicolor or not opt.color))
     return proto.Look(speed=proto.speed_level(draft.speed), bright=proto.bright_level(draft.brightness),
                       color=proto.MULTI if multi else 0)
+
+
+def preview_palette(draft: Draft) -> list[RGB]:
+    """As 7 cores que o teclado vai usar no modo: a paleta de fábrica do software oficial, com a posição 0 trocada pela cor
+    escolhida (uma cor só) ou pela que já foi enviada para o modo (colorido). É o mesmo que ``palette_for`` grava."""
+    pal = [RGB(*c) for c in proto.DEFAULT_PALETTE]
+    sent = palette_for(draft).get(draft.mode)
+    if sent is not None:
+        pal[0] = RGB(*sent)
+    return pal
 
 
 def palette_for(draft: Draft) -> dict[int, tuple[int, int, int]]:
