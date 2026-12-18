@@ -9,3 +9,4 @@ native/third_party/
 native/build/
 native/out/
 *.whl
+native/syntra_native/target/

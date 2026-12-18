@@ -45,6 +45,15 @@ jobs:
       - name: Instalar dependências
         run: pip install ".[dev]" pyinstaller
 
+      # ---- Módulo nativo em Rust (cálculo de cores dos efeitos) ----
+      - name: Compilar módulo Rust
+        shell: pwsh
+        run: |
+          pip install maturin
+          maturin build --release --manifest-path native/syntra_native/Cargo.toml -o native/out/wheels
+          if ($LASTEXITCODE -ne 0) { throw "falha ao compilar o módulo Rust" }
+          pip install --force-reinstall (Get-ChildItem native/out/wheels/syntra_native-*.whl).FullName
+
       - name: Testes
         run: pytest -q
 

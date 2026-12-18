@@ -192,3 +192,32 @@ def test_ui_scale_for_large_screens():
     assert ui_scale_for(1080) == 1.0 and ui_scale_for(1152) == 1.0   # 1440p a 125% do Windows já fica certo
     assert ui_scale_for(1440) == 1.35                                 # QHD sem ampliação
     assert ui_scale_for(2160) == 1.5                                  # 4K sem ampliação (limite)
+
+
+def test_native_render_matches_python():
+    """O módulo Rust tem de dar os mesmos bytes que o cálculo em Python (ou não existir)."""
+    import random
+
+    import pytest
+
+    from syntra_studio import effects as fx
+    from syntra_studio.color import RGB
+    from syntra_studio.devices.base import Zone
+
+    native = pytest.importorskip("syntra_native")
+    rnd = random.Random(7)
+    for _ in range(600):
+        eff = rnd.choice(["off", "static", "gradient", "breathing", "rainbow", "spectrum", "color_wave"])
+        n, cols = rnd.choice([1, 7, 16, 120]), rnd.choice([0, 5, 21])
+        z = Zone("z", n, matrix=((n + cols - 1) // cols, cols) if cols else None)
+        t, sp, br = rnd.uniform(-5, 4000), rnd.choice([0.01, 1.0, 2.7]), rnd.choice([1.0, 0.3, 0.0])
+        c1, c2 = (RGB(*[rnd.randrange(256) for _ in range(3)]) for _ in range(2))
+        ref = fx._native
+        fx._native = None
+        try:
+            expected = fx.render(eff, 0, z, t, [c1, c2], sp, br)
+        finally:
+            fx._native = ref
+        got = native.render(eff, n, cols, t, (c1.r, c1.g, c1.b), (c2.r, c2.g, c2.b), sp, br)
+        assert got == bytes(v for c in expected for v in (c.r, c.g, c.b)), (eff, n, cols, t)
+    assert native.render("starlight", 3, 0, 0.0, (0, 0, 0), (0, 0, 0), 1.0, 1.0) is None  # fica em Python

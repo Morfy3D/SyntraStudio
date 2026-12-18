@@ -11,9 +11,18 @@ from dataclasses import dataclass, field
 from functools import lru_cache
 from typing import Callable
 
-from .color import BLACK, RGB, calibrate
+from .color import BLACK, RGB, calibrate, interned
 from . import layers as layers_mod
 from .devices.base import Device, Zone
+
+try:  # cálculo de cor em Rust (native/syntra_native); sem ele, tudo continua em Python
+    import syntra_native as _native
+except ImportError:  # pragma: no cover - depende do build
+    _native = None
+
+
+def _colors_from_bytes(buf: bytes) -> list[RGB]:
+    return [interned(k) for k in zip(buf[0::3], buf[1::3], buf[2::3])]
 
 log = logging.getLogger(__name__)
 
@@ -89,6 +98,11 @@ def render(
         return []
     c1 = colors[0] if colors else RGB(255, 255, 255)
     c2 = colors[1] if len(colors) > 1 else BLACK
+    if _native is not None:
+        buf = _native.render(effect, n, zone.matrix[1] if zone.matrix else 0, t, (c1.r, c1.g, c1.b),
+                             (c2.r, c2.g, c2.b), speed, brightness)
+        if buf is not None:
+            return _colors_from_bytes(buf)
     pos = _positions(zone)
     s = max(0.05, speed)
 

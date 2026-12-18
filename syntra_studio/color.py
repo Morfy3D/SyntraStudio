@@ -75,6 +75,22 @@ class RGB:
         return self.to_hex()
 
 
+_INTERNED: dict[tuple[int, int, int], RGB] = {}
+
+
+def interned(key: tuple[int, int, int]) -> RGB:
+    """RGB compartilhado e sem revalidar (vale só para valores já garantidos em 0-255, como os do cálculo de efeitos)."""
+    c = _INTERNED.get(key)
+    if c is None:
+        if len(_INTERNED) > 65536:
+            _INTERNED.clear()
+        c = object.__new__(RGB)
+        for name, v in zip("rgb", key):  # RGB é frozen (com slots): só object.__setattr__ escreve
+            object.__setattr__(c, name, v)
+        _INTERNED[key] = c
+    return c
+
+
 BLACK = RGB(0, 0, 0)
 WHITE = RGB(255, 255, 255)
 
@@ -86,4 +102,12 @@ def calibrate(colors: list[RGB], gains) -> list[RGB]:
     r, g, b = gains
     if r == g == b == 1.0:  # ganho neutro: o resultado seria idêntico, sem refazer cada cor
         return colors
-    return [RGB(round(c.r * r), round(c.g * g), round(c.b * b)) for c in colors]
+    memo: dict[tuple[int, int, int], RGB] = {}
+    out = []
+    for c in colors:
+        k = (c.r, c.g, c.b)
+        v = memo.get(k)
+        if v is None:
+            v = memo[k] = interned((min(255, round(c.r * r)), min(255, round(c.g * g)), min(255, round(c.b * b))))
+        out.append(v)
+    return out

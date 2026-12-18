@@ -43,6 +43,11 @@ if (!(Test-Path $py)) {
 }
 & $py -m pip install --quiet --upgrade pip
 & $py -m pip install --quiet -e ".[dev]" pyinstaller; Check "instalar dependências"
+if (Get-Command cargo -ErrorAction SilentlyContinue) {  # módulo Rust dos efeitos (sem ele o app usa Python, mais lento)
+    & $py -m pip install --quiet maturin; Check "instalar maturin"
+    & $py -m maturin build --release --manifest-path native/syntra_native/Cargo.toml -o native/out/wheels; Check "módulo Rust"
+    & $py -m pip install --quiet --force-reinstall (Get-ChildItem native/out/wheels/syntra_native-*.whl | Select-Object -First 1).FullName; Check "instalar módulo Rust"
+} else { Write-Host "cargo não encontrado: sem o módulo Rust (efeitos em Python)" }
 $version = (Select-String -Path syntra_studio/__init__.py -Pattern '__version__ = "(.+)"').Matches[0].Groups[1].Value
 Write-Host "Versão: $version"
 
