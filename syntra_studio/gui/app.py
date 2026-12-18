@@ -523,8 +523,14 @@ class MainWindow(QMainWindow):
                                 ("settings", "Ajustes", "settings")):
             lay.addWidget(self._nav_side(key, text, icon))
         lay.addStretch()
-        self.status = label("", "small")
+        from .side_cards import SideCard
+
+        self.status = SideCard()
+        self.version_card = SideCard()
+        self.version_card.clicked.connect(self._version_card_clicked)
         lay.addWidget(self.status)
+        lay.addSpacing(6)
+        lay.addWidget(self.version_card)
         return side
 
     def _build_device_header(self) -> QWidget:
@@ -1104,11 +1110,18 @@ class MainWindow(QMainWindow):
     def _update_found(self, release, asked: bool) -> None:
         self.last_update_check = time.time()
         self.titlebar.bell.set_news(release is not None)
+        QTimer.singleShot(0, self._update_status)
         if asked:
             if release is None:
                 self.toast(f"Você já está na versão mais recente ({__version__})")
             else:
                 self._open_notifications()
+
+    def _version_card_clicked(self) -> None:
+        if self.updates.release is not None:
+            self._open_notifications()
+        else:
+            self.updates.check(False)
 
     def _open_notifications(self) -> None:
         panel = NotificationsPanel(self)
@@ -1129,8 +1142,9 @@ class MainWindow(QMainWindow):
 
     def _update_status(self) -> None:
         cur = self.profiles.get(self.current_profile) if self.current_profile else None
+        news = self.updates.release.version if getattr(self, "updates", None) and self.updates.release else None
         key = (cur.name if cur else None, self.profile_dirty, self.lights_on, self.palette, self.openrgb_state(),
-               tuple((d.id, self.device_errors.get(d.id)) for d in self.devices))
+               tuple((d.id, self.device_errors.get(d.id)) for d in self.devices), news, bool(self.last_update_check))
         if key == getattr(self, "_status_key", None):
             return  # nada mudou: evita refazer o estilo (caro) a cada segundo
         self._status_key = key
@@ -1145,12 +1159,20 @@ class MainWindow(QMainWindow):
         color = {"ok": p.ok, "busy": p.warn, "error": p.error}[kind]
         shape = {"ok": "●", "busy": "◐", "error": "▲"}[kind]
         title, _, detail = text.partition(", ")
-        self.status.setText(f"<table><tr><td valign='middle'><span style='color:{color}; font-size:16px'>{shape}</span>&nbsp;&nbsp;</td>"
-                            f"<td><span style='color:{p.text}; font-size:14px'>{title}</span><br>"
-                            f"<span style='color:{p.muted}; font-size:12px'>{detail}</span></td></tr></table>")
-        self.status.setToolTip(text)
-        self.status.setStyleSheet(f"QLabel {{ background: {p.tint(.12, color)}; border: 1px solid {p.tint(.45, color)};"
-                                  f" border-radius: 14px; padding: 11px 12px; margin: 0 6px; }}")
+        errors = sum(1 for d in self.devices if self.device_errors.get(d.id))
+        if kind == "ok" and errors:
+            color, shape = p.warn, "\u25b2"
+            detail += f", {errors} com erro"
+        self.status.show_state(p, color, shape, title, detail, text)
+        if news:
+            self.version_card.show_state(p, p.accent, "\u25cf", f"Versão {__version__}", f"Nova versão {news} disponível",
+                                         "Clique para ver a atualização", True)
+        elif self.last_update_check:
+            self.version_card.show_state(p, p.ok, "\u2713", f"Versão {__version__}", "Você está atualizado",
+                                         "Clique para verificar de novo", True)
+        else:
+            self.version_card.show_state(p, p.muted, "\u25cc", f"Versão {__version__}", "Atualizações não verificadas",
+                                         "Clique para verificar agora", True)
         for d in self.devices:
             it = self.nav_items.get(f"dev:{d.id}")
             if it:

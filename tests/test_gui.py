@@ -2566,3 +2566,19 @@ def test_active_profile_is_remembered_and_marked_modified(qapp, window, tmp_path
     finally:
         win3._quitting = True
         win3.close()
+
+
+def test_side_cards_show_version_and_update(qapp, window):
+    from syntra_studio import __version__, updater
+
+    window._status_key = None
+    window._update_status()
+    assert __version__ in window.version_card.text() and "Conectado" in window.status.text()
+    window.last_update_check = 1.0
+    window._status_key = None
+    window._update_status()
+    assert "atualizado" in window.version_card.text()
+    window.updates.release = updater.Release("99.0.0", "", "", None, None)
+    window._status_key = None
+    window._update_status()
+    assert "99.0.0" in window.version_card.text()
