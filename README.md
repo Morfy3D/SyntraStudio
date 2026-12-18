@@ -1,4 +1,4 @@
-<p align="center"><img src="https://raw.githubusercontent.com/MorfyLabs/.github/main/assets/syntra-v3.png" alt="Syntra Studio — RGB, jogos e perfis" width="100%"></p>
+<p align="center"><img src="./.github/assets/syntra-overview-v1.png" alt="Syntra Studio — RGB, jogos e perfis. Efeitos por LED e por zona, Perfis para jogos, Controle de ventoinhas." width="100%"></p>
 
 <!-- Syntra Studio | documentação principal -->
 
