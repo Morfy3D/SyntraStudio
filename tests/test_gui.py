@@ -2582,3 +2582,17 @@ def test_side_cards_show_version_and_update(qapp, window):
     window._status_key = None
     window._update_status()
     assert "99.0.0" in window.version_card._detail and window.version_card._tag == "NOVA"
+
+
+def test_conflict_close_keeps_button_enabled_and_finishes(qapp, window, monkeypatch):
+    from syntra_studio import conflicts
+
+    monkeypatch.setattr(conflicts, "close", lambda exes, name="": (True, "Fechado."))
+    monkeypatch.setattr(window, "scan", lambda rescan=False: None)
+    bar = window.conflict_bar
+    bar.update_found([("Razer Synapse", ["razerappengine.exe"])])
+    btn = bar.buttons[0]
+    btn.click()
+    assert btn.isEnabled()  # desabilitado, o clique iria para a barra de título e arrastaria a janela
+    _wait(qapp, lambda: not bar._closing, 3000)
+    assert not bar._closing

@@ -223,9 +223,13 @@ class _KeyboardBridge(QObject):
 class ConflictBar(QFrame):
     """Faixa no topo quando iCUE, Synapse e afins estão abertos (eles brigam pelo controle do RGB)."""
 
+    _closed = Signal(str, bool, str)
+
     def __init__(self, win: "MainWindow") -> None:
         super().__init__()
         self.win = win
+        self._closing = False
+        self._closed.connect(self._closed_done)
         self.setObjectName("conflict")
         self.setFixedHeight(48)  # mora no cabeçalho: baixa e sem quebra de linha
         self.lay = QHBoxLayout(self)
@@ -295,20 +299,31 @@ class ConflictBar(QFrame):
     def _close(self, name: str, exes: list[str]) -> None:
         from .. import conflicts
 
+        if self._closing:
+            return
+        self._closing = True
         self.win.toast(f"Fechando {name}…")
+        # o botão NÃO é desabilitado: botão desabilitado repassa o clique à barra de título, que arrasta a janela
         for b in self.buttons:
-            b.setEnabled(False)  # o fechamento confere por alguns segundos; roda fora da interface
+            if b.text().startswith("Fechar"):
+                b.setText("Fechando…")
 
-        def done(res, exc) -> None:
-            ok, msg = res if res else (False, str(exc))
-            for b in self.buttons:
-                b.setEnabled(True)
-            self.win.toast(f"{name} fechado. Procurando os dispositivos de novo…" if ok else msg, "info" if ok else "error")
-            if ok:
-                self.win.scan(rescan=True)
-            self.win._watch_conflicts(force=True)
+        def work() -> None:  # thread própria: a fila do hardware pode estar ocupada e o fechamento confere por vários segundos
+            try:
+                res = conflicts.close(exes, name)
+            except Exception as exc:  # noqa: BLE001
+                res = (False, str(exc))
+            self._closed.emit(name, bool(res[0]), res[1])
 
-        self.win.worker.submit(lambda: conflicts.close(exes, name), done)
+        threading.Thread(target=work, daemon=True, name="fechar-conflito").start()
+
+    def _closed_done(self, name: str, ok: bool, msg: str) -> None:
+        self._closing = False
+        self.found = []  # força refazer os botões com o texto "Fechar X"
+        self.win.toast(f"{name} fechado. Procurando os dispositivos de novo…" if ok else msg, "info" if ok else "error")
+        if ok:
+            self.win.scan(rescan=True)
+        self.win._watch_conflicts(force=True)
 
 
 class NotificationsPanel(QFrame):
