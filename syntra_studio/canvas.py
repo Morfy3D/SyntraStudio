@@ -66,6 +66,7 @@ class Canvas:
         self._cache: dict = {}
         self._frames = canvas_fx.FrameCache()
         self._frames_lock = threading.Lock()
+        self._smooth: dict = {}  # (aparelho, zona) -> (fonte, instante, cores já suavizadas)
 
     # -- configuração -------------------------------------------------------
     @property
@@ -127,6 +128,25 @@ class Canvas:
             self._cache[key] = pos
         return pos
 
+    SMOOTH_TAU = 0.11  # s: cada LED chega em ~63% da cor nova nesse tempo (tira o pisca-pisca dos efeitos)
+
+    def _smoothed(self, dev_id: str, zi: int, src: str, t: float, out: list[RGB]) -> list[RGB]:
+        """Suaviza no tempo o que cada LED mostra. Os efeitos do canvas foram feitos para uma imagem grande;
+        num aparelho com poucos LEDs, brasas, gotas e ondas finas mudariam de cor a cada quadro (pisca rápido)."""
+        key = (dev_id, zi)
+        prev = self._smooth.get(key)
+        if prev is not None and prev[0] == src and len(prev[2]) == len(out):
+            dt = t - prev[1]
+            if dt < 0 and dt > -1.0:
+                return prev[2]  # outro consumidor (prévia) pediu um instante já visto
+            if 0 <= dt < 0.5:
+                if dt < 0.004:
+                    return prev[2]
+                k = 1 - math.exp(-dt / self.SMOOTH_TAU)
+                out = [a.lerp(b, k) for a, b in zip(prev[2], out)]
+        self._smooth[key] = (src, t, out)
+        return out
+
     def sample(self, dev_id: str, zi: int, zone, t: float, c1: RGB, c2: RGB, speed: float, brightness: float) -> list[RGB]:
         pos = self.positions(dev_id, zi, zone)
         if not pos:
@@ -137,7 +157,7 @@ class Canvas:
         else:
             with self._frames_lock:  # motor e prévia pedem o mesmo quadro: monta uma vez
                 fn = self._frames.get(src, t, speed, c1, c2)
-            out = [fn(x, y) for x, y in pos]
+            out = self._smoothed(dev_id, zi, src, t, [fn(x, y) for x, y in pos])
         if brightness < 1:
             out = [c.scaled(brightness) for c in out]
         return out

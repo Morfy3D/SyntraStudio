@@ -42,3 +42,20 @@ def test_engine_uses_canvas_for_canvas_effect(tmp_path):
     m.apply(mouse)
     m.engine.tick()
     assert b.calls("leds")[-1].args[0] == [RGB(0, 200, 0)] * 2
+
+
+def test_canvas_smooths_flicker_between_frames():
+    from syntra_studio.canvas import Canvas
+    from syntra_studio.color import RGB
+    from syntra_studio import canvas_fx
+    from types import SimpleNamespace
+
+    cv = Canvas({"source": "fireplace"})
+    zone = SimpleNamespace(led_count=4, matrix=None)
+    cv.set_rect("d", 0, {"shape": "line", "x": .1, "y": .5, "w": .2, "h": .05, "angle": 0})
+    calls = iter([RGB(255, 0, 0), RGB(0, 0, 255)] * 2)
+    cv._frames = SimpleNamespace(get=lambda *a: (lambda x, y, c=next(calls): c))
+    a = cv.sample("d", 0, zone, 1.00, RGB(1, 1, 1), RGB(0, 0, 0), 1.0, 1.0)
+    b = cv.sample("d", 0, zone, 1.033, RGB(1, 1, 1), RGB(0, 0, 0), 1.0, 1.0)
+    assert a[0] == RGB(255, 0, 0)
+    assert b[0].r > 150 and 0 < b[0].b < 100  # não pulou para o azul de uma vez
