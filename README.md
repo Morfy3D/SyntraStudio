@@ -1,3 +1,5 @@
+<p align="center"><img src="https://raw.githubusercontent.com/Morfy3D/.github/main/assets/syntra.png" alt="Syntra Studio — RGB, jogos e perfis" width="100%"></p>
+
 <!-- Syntra Studio | documentação principal -->
 
 <p align="center">
