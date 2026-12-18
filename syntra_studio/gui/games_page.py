@@ -301,13 +301,10 @@ class GameDetail(QWidget):
         if info.kind == "chroma" and info.processes:  # luz que o jogo manda ao Razer Chroma
             from ..chroma_wrapper import RISK
 
-            card, cl = _card("Luz do próprio jogo", "A iluminação que o jogo manda ao Razer Chroma.")
-            cl.addWidget(label("Razer Synapse · recomendado", "field"))
-            self.razer_status = label("", "small", wrap=True)
-            cl.addWidget(self.razer_status)
-            cl.addWidget(_line())
+            card, cl = _card("Luz do próprio jogo", "Este jogo não tem integração própria: o Syntra recebe a luz que ele "
+                                                    "manda ao Razer Chroma por uma DLL na pasta do jogo.")
             dll_head = QHBoxLayout()
-            dll_head.addWidget(label("DLL na pasta do jogo · alternativa", "field"))
+            dll_head.addWidget(label("DLL do Syntra na pasta do jogo", "field"))
             info_dot = label("ⓘ", "muted")
             info_dot.setToolTip(RISK)
             dll_head.addWidget(info_dot)
@@ -325,51 +322,6 @@ class GameDetail(QWidget):
             drow.addWidget(self.dll_remove)
             drow.addStretch()
             cl.addLayout(drow)
-            cl.addStretch()
-            cards.append(card)
-
-        self.ult_status = None
-        if info.id == "overwatch":  # ultimate pronta e vida, lidas da tela
-            ucfg = self.win.games.ult_config("overwatch")
-            card, cl = _card("Luz que reage à partida", "Experimental: lê o HUD na tela, sem tocar no jogo.")
-            self.screen_on = ToggleSwitch("Ler o HUD na tela", bool(ucfg.get("screen_on", False)))
-            self.screen_on.setMaximumWidth(200)
-            self.screen_on.toggled.connect(self._screen_toggle)
-            self.win.theme_widget(self.screen_on)
-            cl.addWidget(self.screen_on)
-            self._screen_box = QWidget()
-            self._screen_box.setObjectName("clear")
-            sl = QVBoxLayout(self._screen_box)
-            sl.setContentsMargins(0, 0, 0, 0)
-            sl.setSpacing(8)
-            self.ult_on = ToggleSwitch("Ultimate pronta: LEDs piscam em laranja", bool(ucfg.get("on", True)))
-            self.ult_on.toggled.connect(self._ult_toggle)
-            self.win.theme_widget(self.ult_on)
-            sl.addWidget(self.ult_on)
-            self.hp_on = ToggleSwitch("Vida no teclado (dano, cura e morte)", bool(ucfg.get("hp_on", True)))
-            self.hp_on.toggled.connect(self._hp_toggle)
-            self.win.theme_widget(self.hp_on)
-            sl.addWidget(self.hp_on)
-            how = label("Como calibrar  ⓘ", "muted")
-            how.setToolTip(
-                "Calibre uma vez dentro da partida, em janela sem bordas:\n"
-                "Ctrl+Shift+U com a ultimate PRONTA (botão branco)\n"
-                "Ctrl+Shift+Y com ela CARREGANDO\n"
-                "Ctrl+Shift+H com a vida CHEIA")
-            sl.addWidget(how)
-            self.ult_status = label("", "small", wrap=True)
-            sl.addWidget(self.ult_status)
-            urow = QHBoxLayout()
-            test = button("Testar (3 s)")
-            test.clicked.connect(self._ult_test)
-            urow.addWidget(test)
-            clear = button("Apagar calibração", "quiet")
-            clear.clicked.connect(self._ult_clear)
-            urow.addWidget(clear)
-            urow.addStretch()
-            sl.addLayout(urow)
-            cl.addWidget(self._screen_box)
-            self._screen_box.setVisible(bool(ucfg.get("screen_on", False)))
             cl.addStretch()
             cards.append(card)
 
@@ -548,40 +500,11 @@ class GameDetail(QWidget):
         else:
             self.status.setText("Ativo. Abra o jogo para a luz reagir.")
         self._dll_refresh()
-        if self.ult_status is not None:
-            from .. import ow
-
-            cfg = self.win.games.ult_config("overwatch")
-            w = self.win.ult_watch
-            if cfg.get("ult_box"):
-                thr = ow.ult_threshold(cfg.get("ult_ready_ratio"), cfg.get("ult_charge_ratio"))
-                ult = "Ultimate: calibrada ✓" + ("" if cfg.get("ult_charge_ratio") is not None else
-                                                 " (falta CARREGANDO, Ctrl+Shift+Y, para ficar mais precisa)")
-                if w.last_ratio is not None:
-                    ult += f". Agora {w.last_ratio:.0%} branco, dispara com {thr:.0%}"
-                    ult += " → PRONTA, piscando." if self.win.games.ult_ready else "."
-            else:
-                ult = "Ultimate: falta calibrar (Ctrl+Shift+U com ela PRONTA)."
-            if cfg.get("hp_band"):
-                hp = "Vida: calibrada ✓" + (f". Agora {w.last_health:.0%}." if w.last_health is not None else ".")
-            else:
-                hp = "Vida: falta calibrar (Ctrl+Shift+H com a vida CHEIA)."
-            self.ult_status.setText(f"{ult}{chr(10)}{hp}")
-
     def _dll_refresh(self) -> None:
         if self.dll_status is None:
             return
         from .. import chroma_wrapper as cw
 
-        from .. import razer_sdk
-
-        rz = self.win.games._razer
-        if rz.receiving:
-            self.razer_status.setText("Synapse: recebendo a luz do jogo ✓")
-        elif razer_sdk.service_running():
-            self.razer_status.setText("Synapse: encontrado. Abra o jogo com o RGB ON GAME e este jogo ativos.")
-        else:
-            self.razer_status.setText("Synapse: não encontrado (instale o Razer Synapse com o módulo Chroma).")
         entry = self.win.games.dll_installs().get(self.info.id)
         where = entry.get("dir") if isinstance(entry, dict) else entry
         at = entry.get("at", 0.0) if isinstance(entry, dict) else 0.0
@@ -653,34 +576,6 @@ class GameDetail(QWidget):
         self.win.games.sync()
         self.win._save_timer.start()
         self._dll_refresh()
-
-    def _ult_toggle(self, on: bool) -> None:
-        self.win.games.ult_config("overwatch")["on"] = on
-        self.win._save_timer.start()
-
-    def _screen_toggle(self, on: bool) -> None:
-        self.win.games.ult_config("overwatch")["screen_on"] = on
-        self._screen_box.setVisible(on)
-        if not on:
-            self.win.games.ult_ready = False
-        self.win._save_timer.start()
-
-    def _hp_toggle(self, on: bool) -> None:
-        self.win.games.ult_config("overwatch")["hp_on"] = on
-        self.win._save_timer.start()
-
-    def _ult_test(self) -> None:
-        import time
-
-        self.win.games.ult_test_until = time.monotonic() + 3.0
-        self.win.toast("Testando: todos os LEDs piscando em laranja por 3 segundos")
-
-    def _ult_clear(self) -> None:
-        cfg = self.win.games.ult_config("overwatch")
-        for k in ("ready", "charging", "ult_box", "ult_ready_ratio", "ult_charge_ratio", "hp_band"):
-            cfg.pop(k, None)
-        self.win._save_timer.start()
-        self.refresh()
 
     def _toggle(self) -> None:
         toggle_game(self.win, self.info)
@@ -979,12 +874,14 @@ class GameHero(QWidget):
         outer.setContentsMargins(0, 0, 0, 0)
         card, cl = section()
         cl.setContentsMargins(13, 13, 20, 13)
-        card.setFixedHeight(self.HEIGHT)  # altura fixa: trocar o jogo em destaque não pode empurrar a grade
-        self.setFixedHeight(self.HEIGHT)  # nem absorver o espaço que a página reserva enquanto o painel abre
+        card.setMinimumHeight(self.HEIGHT)  # "Editar efeitos" abre as opções aqui dentro, animando a altura do card
         outer.addWidget(card)
         row = QHBoxLayout()
         row.setSpacing(0)
         cl.addLayout(row)
+        self.expander = Expander()  # as opções do jogo abrem no próprio card
+        cl.addWidget(self.expander)
+        cl.setAlignment(self.expander, Qt.AlignTop)
         self.cover = CoverView(page.art, 463, 232)
         row.addWidget(self.cover, 0, Qt.AlignVCenter)
 
@@ -1026,14 +923,6 @@ class GameHero(QWidget):
         self.sync.setAccessibleName("Sincronizar com o jogo")
         self.sync.clicked.connect(self._sync)
         side.addWidget(SyncBox(self.sync))
-        side.addSpacing(6)
-        side.addWidget(label("Perfil do jogo", "field"))
-        self.profile = QComboBox()
-        self.profile.setAccessibleName("Perfil aplicado quando o jogo abre")
-        self.profile.setToolTip("Perfil aplicado quando o jogo abre")
-        self.profile.setFixedHeight(46)
-        self.profile.activated.connect(self._profile)
-        side.addWidget(self.profile)
         side.addSpacing(6)
         self.edit = button("Editar efeitos")
         self.edit.setMinimumHeight(48)
@@ -1091,35 +980,22 @@ class GameHero(QWidget):
         if self._icons != p.name:
             self._icons = p.name
             self.edit.setIcon(make_icon("edit", p.text, 18))
-            self.profile.clear()
-        items = [("Nenhum", "")] + [(pr.name, pr.id) for pr in win.profiles.profiles]
-        current = [(self.profile.itemText(i), self.profile.itemData(i)) for i in range(self.profile.count())]
-        if current != items and not self.profile.view().isVisible():
-            self.profile.clear()
-            for name, pid in items:
-                self.profile.addItem(make_icon("profiles", p.text, 18), name, pid)
-        index = self.profile.findData(svc.profile_for(info.id))
-        if not self.profile.view().isVisible():
-            self.profile.setCurrentIndex(max(0, index))
 
     def _sync(self) -> None:
         if self.info is not None:
             toggle_game(self.win, self.info)
             self.page.refresh()
 
-    def _profile(self, _index: int) -> None:
-        if self.info is not None:
-            self.win.games.set_profile(self.info.id, self.profile.currentData() or "")
-            self.win._save_timer.start()
-
     def _edit(self) -> None:
         if self.info is None:
             return
         page = self.page
         page.search.clear()
-        if not (page.selected == self.info.id and page.expander.content is not None):
-            page.select(self.info.id)
-        QTimer.singleShot(360, page.reveal_detail)
+        if page.selected == self.info.id and page.expander.content is not None:
+            page.close_detail()  # o mesmo botão recolhe as opções
+            return
+        page.select(self.info.id)
+        QTimer.singleShot(120, page.reveal_detail)
 
 
 # ====================================================================== página
@@ -1241,7 +1117,7 @@ class GamesPage(QWidget):
         self.cards = [GameCard(self, info) for info in GAMES]
         for c in self.cards:
             c.clicked.connect(lambda _=False, c=c: self.feature(c.info.id))
-        self.expander = Expander()
+        self.expander = self.hero.expander
         self.host.resized.connect(self._relayout)
         lay.addWidget(self.host)
         self.config_box = self._build_config()
@@ -1263,7 +1139,7 @@ class GamesPage(QWidget):
         cl.addWidget(self.state)
         self.services = label("", "muted", wrap=True)
         cl.addWidget(self.services)
-        cl.addWidget(label("Com o modo ativado, a luz só muda enquanto um jogo vinculado está aberto. Fora do jogo, "
+        cl.addWidget(label("Com o modo ativado, a luz do jogo vale só enquanto ele está aberto. Ao fechar, "
                            "cada dispositivo volta ao efeito de sempre.", "muted", wrap=True))
         bl.addWidget(card)
         card, cl = section("Como a luz reage no jogo", None, icon="info")
@@ -1305,9 +1181,6 @@ class GamesPage(QWidget):
             return
         self._cols, self._card_w = cols, card_w
         shown = self.shown()
-        if self.selected and self.expander.content is not None and all(c.info.id != self.selected for c in shown):
-            self.close_detail()  # a busca escondeu o jogo aberto
-        sel_row = self._row_of(self.selected if self.expander.content is not None else None)
         while self.grid.count():
             self.grid.takeAt(0)
         for card in self.cards:
@@ -1316,14 +1189,10 @@ class GamesPage(QWidget):
         self.empty.setVisible(not shown and self.tabs.value != "config")
         for i, card in enumerate(shown):
             r = i // cols
-            grid_row = r + (1 if sel_row is not None and r > sel_row else 0)  # abre espaço abaixo da fileira
+            grid_row = r
             self.grid.addWidget(card, grid_row, i % cols, Qt.AlignLeft | Qt.AlignTop)
         for c in range(max(cols + 1, self.grid.columnCount())):  # sobra de largura vai para a coluna vazia no fim
             self.grid.setColumnStretch(c, 1 if c == cols else 0)
-        last = max(0, len(shown) - 1) // cols
-        exp_row = sel_row + 1 if sel_row is not None else last + 1
-        self.grid.addWidget(self.expander, exp_row, 0, 1, cols + 1)
-        self.expander.setVisible(sel_row is not None)
 
     def _filter(self, value: str) -> None:
         config = value == "config"
@@ -1362,7 +1231,7 @@ class GamesPage(QWidget):
         """Rola a página até as opções do jogo que acabaram de abrir."""
         area = self.expander._scroll_area()
         if area is not None and self.expander.content is not None:
-            area.ensureWidgetVisible(self.expander, 0, 24)
+            area.ensureWidgetVisible(self.hero, 0, 12)
 
     def featured_game(self):
         snap = self.snap
@@ -1391,11 +1260,7 @@ class GamesPage(QWidget):
         if gid == self.selected and self.expander.content is not None:  # clicar de novo fecha
             self.close_detail()
             return
-        same_row = self.expander.content is not None and self._row_of(gid) == self._row_of(self.selected)
-        if self.expander.content is not None and not same_row:  # outra fileira: fecha rápido e abre lá
-            self.expander.h.setDuration(170)
-            self.expander.close(after=lambda: self._open(gid))
-            return
+        same_row = self.expander.content is not None  # troca o jogo dentro do mesmo card, sem fechar
         self._open(gid, keep_height=same_row)
 
     def _open(self, gid: str, keep_height: bool = False) -> None:

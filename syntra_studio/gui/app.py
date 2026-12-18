@@ -463,9 +463,6 @@ class MainWindow(QMainWindow):
         manager.engine.game = self.games
         self.games.start()
         self.gamepads.running_games = lambda: self.games.snapshot().running  # perfis do controle por jogo
-        from .ult_watch import UltWatcher
-
-        self.ult_watch = UltWatcher(self)  # ultimate do Overwatch pronta, lida da tela
         self._games_seen: set[str] = set()
         self.canvas_feed = CanvasFeed(self)
         self.all_page = AllPage(self)
@@ -1716,15 +1713,9 @@ class MainWindow(QMainWindow):
             log.debug("verificação de programas em conflito falhou: %s", exc)
 
     def _watch_games(self) -> None:
-        """Jogo que acabou de abrir e tem um perfil vinculado: aplica o perfil."""
-        running = self.games.snapshot().running
-        for gid in running - self._games_seen:
-            pid = self.games.profile_for(gid)
-            prof = self.profiles.get(pid) if pid else None
-            if prof is not None:
-                self.apply_profile(prof)
-                self.toast(f"Perfil \"{prof.name}\" aplicado para o jogo")
-        self._games_seen = running
+        """Só acompanha quais jogos estão abertos. RGB ON GAME é um modo: a luz do jogo vale enquanto ele está aberto
+        (``GameService`` + motor) e some ao fechar; ele não aplica nem troca perfis."""
+        self._games_seen = self.games.snapshot().running
 
     # =============================================================== bandeja
     def _setup_tray(self) -> None:
@@ -1812,7 +1803,6 @@ class MainWindow(QMainWindow):
         self.round5_page.shutdown()   # para o vídeo (FFmpeg) antes de o Qt destruir a janela
         self.round5.stop()
         self.overlay.shutdown()
-        self.ult_watch.stop()
         self.photos.stop()
         self.fans.stop()  # devolve as fans para a placa-mãe/GPU antes de sair
         self.worker.shutdown()

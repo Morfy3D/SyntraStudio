@@ -387,7 +387,7 @@ def test_canvas_page_layout_and_use_all(qapp, window):
 
 
 def test_card_panel_animation_has_no_jumps(qapp, window):
-    """Abre e fecha um card da 2ª linha com a página rolada até o fim: nada pode pular entre os quadros."""
+    """"Editar efeitos" abre as opções dentro do card do topo: a grade desce e sobe sem ir e voltar."""
     from PySide6.QtCore import QPoint
     from PySide6.QtWidgets import QScrollArea
 
@@ -395,27 +395,22 @@ def test_card_panel_animation_has_no_jumps(qapp, window):
     win.resize(1500, 760)
     win.go("games")
     page = win.games_page
-    page._filter("all")  # o teste precisa de várias fileiras
+    page._filter("all")
     _wait(qapp, lambda: False, 200)
-    cols = page._cols
-    sel, below = page.cards[cols], page.cards[min(len(page.cards) - 1, 2 * cols)]
-    sa = next(w for w in page.findChildren(QScrollArea))
-    bar, vp = sa.verticalScrollBar(), sa.viewport()
+    below = page.cards[min(len(page.cards) - 1, 2 * page._cols)]
+    vp = next(w for w in page.findChildren(QScrollArea)).viewport()
     pts = []
-    page.expander.h.valueChanged.connect(lambda *_: pts.append(
-        (sel.mapTo(vp, QPoint(0, 0)).y(), below.mapTo(vp, QPoint(0, 0)).y(), bar.value())))
-    page.select(sel.info.id)
-    _wait(qapp, lambda: False, 600)
-    bar.setValue(bar.maximum())
+    page.expander.h.valueChanged.connect(lambda *_: pts.append(below.mapTo(vp, QPoint(0, 0)).y()))
+    page.hero._edit()
+    _wait(qapp, lambda: False, 700)
+    assert page.expander.content is not None and page.hero.isAncestorOf(page.expander.content)
     opened = len(pts)
-    page.select(sel.info.id)
-    _wait(qapp, lambda: False, 800)
+    page.hero._edit()  # o mesmo botão recolhe
+    _wait(qapp, lambda: False, 700)
+    assert page.expander.content is None
     for part in (pts[:opened], pts[opened:]):
-        for j in range(1, len(part)):
-            a, b = part[j - 1], part[j]
-            assert not (abs(b[0] - a[0]) > 1 and a[2] == b[2]), f"card clicado pulou: {a} -> {b}"
-            if j >= 2:
-                assert (b[1] - a[1]) * (a[1] - part[j - 2][1]) >= -4, f"card de baixo foi e voltou: {part[j-2:j+1]}"
+        for j in range(2, len(part)):
+            assert (part[j] - part[j - 1]) * (part[j - 1] - part[j - 2]) >= -4, f"a grade foi e voltou: {part[j-2:j+1]}"
 
 
 def test_power_off_device_and_single_output(qapp, window):
@@ -549,34 +544,6 @@ def test_overlay_page_and_window(qapp, window, monkeypatch):
     page._set("layout", "horizontal")
     page.tick(force=True)
     assert page.preview.width() > page.preview.height() * 3  # tudo numa linha só
-
-
-def test_overwatch_ult_section_calibrates_and_tests(qapp, window, monkeypatch):
-    win = window
-    win.go("games")
-    page = win.games_page
-    page.select("overwatch")
-    _wait(qapp, lambda: page.expander.content is not None, 1000)
-    det = page.expander.content
-    assert det.ult_status is not None and "falta" in det.ult_status.text()
-    from tests.test_ow import WHITE, img
-
-    shot = img(192, 120)
-    for y in range(60, 90):
-        for x in range(90, 110):
-            shot[y][x] = WHITE
-    monkeypatch.setattr(win.ult_watch, "read", lambda region, w, h: shot if w == 192 else img(w, h) if w == 220
-                        else [[WHITE] * w] * h)
-    ok, msg = win.ult_watch.calibrate("ult_ready")
-    assert ok and win.games.ult_config("overwatch")["ult_box"]
-    assert not win.ult_watch.calibrate("health")[0]  # não tem barra nessa imagem: avisa em vez de calibrar errado
-    det.refresh()
-    assert "Ultimate: calibrada ✓" in det.ult_status.text() and "Vida: falta" in det.ult_status.text()
-    det._ult_test()
-    assert win.games.scene().ult
-    det._ult_clear()
-    assert "ready" not in win.games.ult_config("overwatch")
-
 
 
 def test_round5_preview_size_stays_fixed_and_video_player_is_set_to_loop(qapp, window):
