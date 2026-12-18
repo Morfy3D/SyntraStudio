@@ -1638,7 +1638,8 @@ class TitleBar(QWidget, ThemedWidget):
         lay.addSpacing(24)
         box = QWidget()  # avisos (Razer Synapse aberto, driver faltando...) ficam aqui no cabeçalho
         box.setObjectName("clear")
-        box.setAttribute(Qt.WA_TransparentForMouseEvents)  # o espaço vazio continua arrastando a janela
+        # SEM WA_TransparentForMouseEvents: ele vale também para os filhos e os botões dos avisos (Fechar Synapse...)
+        # deixavam de receber o clique. O espaço vazio ainda arrasta a janela: o evento sobe para a barra de título.
         box.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         self.notices = QHBoxLayout(box)
         self.notices.setContentsMargins(0, 0, 0, 0)

@@ -2617,3 +2617,41 @@ def test_fans_page_tabs_and_fan_icon(qapp, window):
     page._set_fan_icon(fan, "fan")
     assert fans.fan_settings(window.manager.config.fans, fan)["icon"] == "fan"
     assert page.cards[fan.id].icon_kind() == "fan"
+
+
+def test_header_notice_button_receives_real_click(qapp, window, monkeypatch):
+    """O contêiner dos avisos era transparente ao mouse (vale para os filhos): o clique no botão ia para a barra
+    de título e arrastava a janela. Manda o clique pelo caminho real (mensagem do Windows)."""
+    import ctypes
+    import sys
+
+    from PySide6.QtCore import Qt
+    from syntra_studio import conflicts
+
+    if sys.platform != "win32":
+        return
+    calls = []
+    monkeypatch.setattr(conflicts, "close", lambda exes, name="": calls.append(name) or (True, "ok"))
+    monkeypatch.setattr(window, "scan", lambda rescan=False: None)
+    bar = window.conflict_bar
+    bar.update_found([("Razer Synapse", ["razerappengine.exe"])])
+    window.show()
+    qapp.processEvents()
+    btn = bar.buttons[0]
+    assert not window.titlebar.notices.parentWidget().testAttribute(Qt.WA_TransparentForMouseEvents)
+    assert window.childAt(btn.mapTo(window, btn.rect().center())) is btn
+
+
+def test_resize_cursor_does_not_stick_over_children(qapp, window):
+    from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
+    from PySide6.QtGui import QMouseEvent
+
+    window.show()
+    qapp.processEvents()
+    edge = window.root.mapToGlobal(QPoint(300, 1))  # na borda de cima
+    window._edge_cursor(edge)
+    assert window.root.cursor().shape() == Qt.SizeVerCursor
+    inside = window.titlebar.mapToGlobal(QPoint(300, 30))  # em cima do cabeçalho
+    ev = QMouseEvent(QEvent.MouseMove, QPointF(300, 30), QPointF(inside), Qt.NoButton, Qt.NoButton, Qt.NoModifier)
+    window.eventFilter(window.titlebar, ev)
+    assert window.root.cursor().shape() == Qt.ArrowCursor

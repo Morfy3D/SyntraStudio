@@ -405,6 +405,7 @@ class MainWindow(QMainWindow):
         self.root.setObjectName("root")
         self.root.setMouseTracking(True)
         self.root.installEventFilter(self)
+        QApplication.instance().installEventFilter(self)  # movimentos sobre os filhos também tiram a seta de borda
         self.setCentralWidget(self.root)
         rl = QVBoxLayout(self.root)
         rl.setSpacing(0)
@@ -987,15 +988,30 @@ class MainWindow(QMainWindow):
             e |= Qt.BottomEdge
         return e
 
+    _EDGE_CURSORS = {Qt.LeftEdge | Qt.TopEdge: Qt.SizeFDiagCursor, Qt.RightEdge | Qt.BottomEdge: Qt.SizeFDiagCursor,
+                     Qt.RightEdge | Qt.TopEdge: Qt.SizeBDiagCursor, Qt.LeftEdge | Qt.BottomEdge: Qt.SizeBDiagCursor,
+                     Qt.LeftEdge: Qt.SizeHorCursor, Qt.RightEdge: Qt.SizeHorCursor,
+                     Qt.TopEdge: Qt.SizeVerCursor, Qt.BottomEdge: Qt.SizeVerCursor}
+
+    def _edge_cursor(self, global_pos: QPoint) -> None:
+        """Cursor de redimensionar só na borda. Os filhos herdam o cursor da raiz, então ele precisa ser tirado
+        assim que o mouse sai da borda, mesmo que o movimento seja entregue a um filho (antes a seta ↕ ficava
+        presa por cima do cabeçalho)."""
+        e = self._edges_at(self.root.mapFromGlobal(global_pos))
+        shape = self._EDGE_CURSORS.get(e)
+        if shape is None:
+            if self.root.testAttribute(Qt.WA_SetCursor):
+                self.root.unsetCursor()
+        else:
+            self.root.setCursor(shape)
+
     def eventFilter(self, obj, ev) -> bool:
+        if ev.type() == QEvent.MouseMove and obj is not self.root and not ev.buttons() and isinstance(obj, QWidget):
+            if obj.window() is self:
+                self._edge_cursor(ev.globalPosition().toPoint())
         if obj is self.root:
             if ev.type() == QEvent.MouseMove and not ev.buttons():
-                e = self._edges_at(ev.position().toPoint())
-                cursors = {Qt.LeftEdge | Qt.TopEdge: Qt.SizeFDiagCursor, Qt.RightEdge | Qt.BottomEdge: Qt.SizeFDiagCursor,
-                           Qt.RightEdge | Qt.TopEdge: Qt.SizeBDiagCursor, Qt.LeftEdge | Qt.BottomEdge: Qt.SizeBDiagCursor,
-                           Qt.LeftEdge: Qt.SizeHorCursor, Qt.RightEdge: Qt.SizeHorCursor,
-                           Qt.TopEdge: Qt.SizeVerCursor, Qt.BottomEdge: Qt.SizeVerCursor}
-                self.root.setCursor(cursors.get(e, Qt.ArrowCursor))
+                self._edge_cursor(ev.globalPosition().toPoint())
             elif ev.type() == QEvent.MouseButtonPress and ev.button() == Qt.LeftButton:
                 e = self._edges_at(ev.position().toPoint())
                 if e and self.windowHandle():
