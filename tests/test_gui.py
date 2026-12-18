@@ -281,7 +281,7 @@ def test_fans_page_modes_reach_hardware(qapp, window):
     page.refresh()
     assert list(page.cards) == ["/lpc/c/control/2", "/lpc/c/control/3"]
     assert list(page.fan_panels) == ["/lpc/c/control/2", "/lpc/c/control/3"]
-    page.select("/lpc/c/control/2")  # clicar no card abre as opções
+    assert page.selected == "/lpc/c/control/2"  # a primeira fan já abre no painel de controles
     row = page.rows["/lpc/c/control/2"]
     assert page.tiles and not win.grab().isNull()  # sensores em cards por componente
     row._mode("fixed")
@@ -295,7 +295,7 @@ def test_fans_page_modes_reach_hardware(qapp, window):
     assert list(page.fan_panels) == [group]
     page._split_fan_panel(group)
     assert set(page.fan_panels) == {"/lpc/c/control/2", "/lpc/c/control/3"}
-    page.select("/lpc/c/control/2")
+    page._open("/lpc/c/control/2")
     assert "/lpc/c/control/2" in page.rows  # as opções continuam funcionais após agrupar/separar
     win.fans.stop()
 
@@ -2596,3 +2596,24 @@ def test_conflict_close_keeps_button_enabled_and_finishes(qapp, window, monkeypa
     assert btn.isEnabled()  # desabilitado, o clique iria para a barra de título e arrastaria a janela
     _wait(qapp, lambda: not bar._closing, 3000)
     assert not bar._closing
+
+
+def test_fans_page_tabs_and_fan_icon(qapp, window):
+    from syntra_studio import fans
+    from syntra_studio.gui.fan_icons import default_icon
+
+    page = window.fans_page
+    snap = fans.Snapshot(available=True, admin=True,
+                         fans=[fans.FanChannel("/x/control/1", "Pump Fan", "Placa", 2500, 90, 0, 100)],
+                         temps=[fans.Temp("t1", "CPU", "CPU", 50.0)])
+    window.fans.snapshot = lambda: snap
+    page.refresh()
+    assert default_icon("Pump Fan") == "pump" and default_icon("System Fan") == "fan"
+    page._set_tab("sens")
+    assert page.temps_box.isHidden() is False and page.fans_area.isHidden()
+    page._set_tab("fans")
+    assert page.fans_area.isHidden() is False and page.temps_box.isHidden()
+    fan = snap.fans[0]
+    page._set_fan_icon(fan, "fan")
+    assert fans.fan_settings(window.manager.config.fans, fan)["icon"] == "fan"
+    assert page.cards[fan.id].icon_kind() == "fan"
