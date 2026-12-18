@@ -44,6 +44,8 @@ def serve(backend, stdin, out) -> None:
                 op = msg.get("op")
                 if op == "read":
                     backend.slow_gpu = bool(msg.get("slow_gpu"))
+                    backend.gpu_every = int(msg.get("gpu_every", 1))
+                    backend.other_every = int(msg.get("other_every", 1))
                     fans, temps = backend.read()
                     send(_encode(fans, temps, backend))
                 elif op == "set":

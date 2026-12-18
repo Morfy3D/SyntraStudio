@@ -1552,6 +1552,11 @@ class MainWindow(QMainWindow):
             self.refresh_peripherals(gap=20.0)
         hidden = not self.isVisible() or self.isMinimized()
         self.fans.background = hidden and not self.overlay.enabled
+        # sensores só precisam ser frescos para quem os mostra: overlay, display do Isengard, LCD do WC ou a
+        # janela aberta numa tela com leituras (as curvas das fans continuam a cada segundo de qualquer jeito)
+        live = (self.overlay.enabled or self.isengard.status().detected or self.round5.status().detected
+                or (not hidden and self.current in ("home", "fans", "isengard", "round5", "overlay")))
+        self.fans.relaxed = not live
         self._update_isengard_nav()
         if self.manager.errors:
             msg = self.manager.errors.pop(0)

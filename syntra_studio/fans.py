@@ -256,6 +256,9 @@ class LhmBackend:
         self.rpm_sensors: list[RpmSensor] = []
         self.slow_gpu = False   # ninguém olhando: a placa de vídeo é lida volta sim, volta não
         self._skip_gpu = False
+        self.gpu_every = 1      # a placa de vídeo só é lida a cada N leituras (ninguém precisa do valor novo)
+        self.other_every = 1    # idem para CPU, placa-mãe, memória e discos
+        self._n = 0
         self._slow_logged: dict[str, float] = {}
 
     @staticmethod
@@ -274,7 +277,9 @@ class LhmBackend:
         while stack:
             hw = stack.pop(0)
             # ler a placa de vídeo é quase todo o custo; sem atualizar, ela mantém a última leitura
-            if not (self.slow_gpu and self._skip_gpu and str(hw.HardwareType).startswith("Gpu")):
+            is_gpu = str(hw.HardwareType).startswith("Gpu")
+            due = self._n % max(1, self.gpu_every if is_gpu else self.other_every) == 0
+            if due and not (self.slow_gpu and self._skip_gpu and is_gpu):
                 t0 = time.monotonic()
                 hw.Update()
                 self._note_slow(hw, time.monotonic() - t0)
@@ -326,6 +331,7 @@ class LhmBackend:
         self.rpm_sensors = rpm_sensors
         self.metrics = metrics
         self._skip_gpu = not self._skip_gpu  # a primeira leitura sempre inclui a placa de vídeo
+        self._n += 1
         return fans, temps
 
     def set_percent(self, control_id: str, value: float) -> None:
@@ -354,6 +360,8 @@ class RemoteLhmBackend:
         self.rpm_sensors: list[RpmSensor] = []
         self.metrics: list[Metric] = []
         self.slow_gpu = False
+        self.gpu_every = 1
+        self.other_every = 1
         self._command = command or self.default_command()
         self._proc: subprocess.Popen | None = None
         self._lock = threading.Lock()
@@ -421,7 +429,8 @@ class RemoteLhmBackend:
         return res
 
     def read(self) -> tuple[list[FanChannel], list[Temp]]:
-        res = self._call({"op": "read", "slow_gpu": self.slow_gpu})
+        res = self._call({"op": "read", "slow_gpu": self.slow_gpu, "gpu_every": self.gpu_every,
+                          "other_every": self.other_every})
         self.rpm_sensors = [RpmSensor(**x) for x in res.get("rpm", [])]
         self.metrics = [Metric(**x) for x in res.get("metrics", [])]
         return [FanChannel(**x) for x in res["fans"]], [Temp(**x) for x in res["temps"]]
@@ -453,6 +462,7 @@ class FanService:
         self.config = config          # objeto Config (usa config.fans)
         self.interval = interval
         self.background = False  # janela escondida e overlay desligado (a interface é quem avisa)
+        self.relaxed = False     # ninguém olha os sensores (nem janela nas telas deles, overlay, LCD ou display)
         self._factory = backend_factory
         self._lock = threading.Lock()
         self._snap = Snapshot()
@@ -461,6 +471,20 @@ class FanService:
         self._touched: set[str] = set()
         self._applied: dict[str, float] = {}
         self._identify: dict[str, float] = {}  # controle -> até quando fica em 100%
+
+    def cadence(self, fans: list[FanChannel]) -> tuple[int, int]:
+        """A cada quantas leituras atualizar (placa de vídeo, o resto). Sem ninguém olhando, só o que as curvas das
+        fans usam continua a cada segundo; o resto fica mais espaçado (e volta ao normal assim que alguém olha)."""
+        if not (self.relaxed or self.background):
+            return 1, 1
+        cfg = self.config.fans or {}
+        sources = []
+        for f in fans:
+            s = fan_settings(cfg, f)
+            if s["mode"] == "curve":
+                sources.append(str(s["source"]))
+        gpu_needed = any(src.startswith("/gpu") for src in sources)
+        return (1 if gpu_needed else 4), (1 if sources else 2)
 
     def identify(self, control_id: str, seconds: float = 5.0) -> None:
         """Acelera a fan a 100% por alguns segundos para achá-la no gabinete."""
@@ -513,12 +537,13 @@ class FanService:
         last = time.monotonic()
         first = True
         misses = 0
+        prev_fans: list[FanChannel] = []
         try:
             while not self._stop.is_set():
                 now = time.monotonic()
                 dt, last = now - last, now
                 try:
-                    backend.slow_gpu = self.background
+                    backend.gpu_every, backend.other_every = self.cadence(prev_fans)
                     fans, temps = backend.read()
                     rpm_sensors = list(getattr(backend, "rpm_sensors", ()) or ())
                     known_rpm_ids = {sensor.id for sensor in rpm_sensors}
@@ -539,6 +564,7 @@ class FanService:
                         raise
                     self._stop.wait(self.interval)
                     continue
+                prev_fans = fans
                 if first:
                     first = False
                     log.info("fans: %s (administrador: %s)", [f.name for f in fans] or "nenhuma", admin)

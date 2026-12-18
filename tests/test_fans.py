@@ -274,3 +274,20 @@ def test_remote_backend_reports_start_failure(tmp_path):
         assert "sem biblioteca" in str(exc)
     else:
         raise AssertionError("devia falhar")
+
+
+def test_cadence_keeps_curve_sources_fast():
+    from syntra_studio.fans import FanChannel, FanService
+
+    class Cfg:
+        fans = {"controls": {"/lpc/fan/1": {"mode": "curve", "source": "/amdcpu/0/temperature/2"}}}
+
+    f = [FanChannel("/lpc/fan/1", "Fan 1", "MB", 900.0, 50.0, 20.0, 100.0)]
+    svc = FanService(Cfg())
+    assert svc.cadence(f) == (1, 1)               # alguém olhando: tudo a cada segundo
+    svc.relaxed = True
+    assert svc.cadence(f) == (4, 1)               # curva de CPU: CPU a cada segundo, GPU espaçada
+    Cfg.fans = {"controls": {"/lpc/fan/1": {"mode": "curve", "source": "/gpu-nvidia/0/temperature/0"}}}
+    assert svc.cadence(f) == (1, 1)               # curva que usa a GPU: GPU a cada segundo
+    Cfg.fans = {}
+    assert svc.cadence(f) == (4, 2)               # sem curvas e sem ninguém olhando
