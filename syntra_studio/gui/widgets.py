@@ -737,30 +737,12 @@ class LightBar(QWidget, ThemedWidget):
         self.update()
 
     def paintEvent(self, _ev) -> None:
-        p = self.palette_
         g = QPainter(self)
         g.setRenderHint(QPainter.Antialiasing)
-        r = QRectF(self.rect())
-        rad = r.height() / 2
-        cols = self.colors
-        lit = [c for c in cols if c.r + c.g + c.b > 12]
-        if not lit:
-            g.setPen(Qt.NoPen)
-            g.setBrush(QColor(p.line))
-            g.drawRoundedRect(r, rad, rad)
-            g.end()
-            return
-        n = len(cols)
-        step = max(1, n // 48)
-        sample = cols[::step]
-        grad = QLinearGradient(r.topLeft(), r.topRight())
-        off = QColor(p.line)
-        for i, c in enumerate(sample):
-            q = QColor(c.r, c.g, c.b) if c.r + c.g + c.b > 12 else off
-            grad.setColorAt(i / max(1, len(sample) - 1), q)
-        g.setPen(Qt.NoPen)
-        g.setBrush(grad)
-        g.drawRoundedRect(r, rad, rad)
+        full = QRectF(self.rect())
+        pad = full.height() * .3 if full.height() >= 12 else 0.0  # folga para o halo
+        inner = full.adjusted(1, pad, -1, -pad)
+        paint_light(g, inner, self.colors, self.palette_)
         g.end()
 
 
@@ -1924,19 +1906,51 @@ def update_card_light(card) -> None:
 
 
 def paint_light(g: QPainter, r: QRectF, colors: list[RGB], p: Palette) -> None:
-    """A faixa de luz (cores na ordem dos LEDs); apagado vira uma linha neutra."""
+    """A faixa de luz (cores na ordem dos LEDs): trilho de vidro, halo suave, reflexo e segmentos de LED.
+
+    Apagado vira só o trilho. O halo escapa até ``r.height()`` para cima e para baixo da barra."""
     radius = r.height() / 2
+    big = r.height() >= 8
     g.setPen(Qt.NoPen)
+    track = QColor(p.line)
+    track.setAlpha(150)
+    g.setBrush(track)
+    g.drawRoundedRect(r, radius, radius)
     if not any(c.r + c.g + c.b > 12 for c in colors):
-        g.setBrush(QColor(p.line))
-        g.drawRoundedRect(r, radius, radius)
         return
     sample = colors[::max(1, len(colors) // 48)]
-    grad = QLinearGradient(r.topLeft(), r.topRight())
-    for i, c in enumerate(sample):
-        q = QColor(c.r, c.g, c.b) if c.r + c.g + c.b > 12 else QColor(p.line)
-        grad.setColorAt(i / max(1, len(sample) - 1), q)
-    if len(sample) == 1:
-        grad.setColorAt(1, QColor(sample[0].r, sample[0].g, sample[0].b))
-    g.setBrush(grad)
+
+    def ramp(alpha: int | None) -> QLinearGradient:
+        gr = QLinearGradient(r.topLeft(), r.topRight())
+        for k, c in enumerate(sample):
+            lit = c.r + c.g + c.b > 12
+            q = QColor(c.r, c.g, c.b) if lit else (QColor(p.line) if alpha is None else QColor(0, 0, 0))
+            if alpha is not None:
+                q.setAlpha(alpha if lit else 0)
+            gr.setColorAt(k / max(1, len(sample) - 1), q)
+        if len(sample) == 1:
+            gr.setColorAt(1, gr.stops()[0][1])
+        return gr
+
+    if big:
+        g.setBrush(ramp(30))
+        for grow in (r.height() * .75, r.height() * .4):
+            g.drawRoundedRect(r.adjusted(-grow * .4, -grow, grow * .4, grow), radius + grow, radius + grow)
+    g.setBrush(ramp(None))
     g.drawRoundedRect(r, radius, radius)
+    gloss = QLinearGradient(r.topLeft(), r.bottomLeft())
+    gloss.setColorAt(0, QColor(255, 255, 255, 95))
+    gloss.setColorAt(.5, QColor(255, 255, 255, 10))
+    gloss.setColorAt(1, QColor(0, 0, 0, 55))
+    g.setBrush(gloss)
+    g.drawRoundedRect(r, radius, radius)
+    if big:  # divisões finas, como LEDs separados
+        g.setPen(QPen(QColor(0, 0, 0, 38), 1))
+        step = max(7.0, r.height() * 1.1)
+        x = r.left() + step
+        while x < r.right() - 2:
+            g.drawLine(QPointF(x, r.top() + 1), QPointF(x, r.bottom() - 1))
+            x += step
+        g.setBrush(Qt.NoBrush)
+        g.setPen(QPen(QColor(255, 255, 255, 50), 1))
+        g.drawRoundedRect(r, radius, radius)

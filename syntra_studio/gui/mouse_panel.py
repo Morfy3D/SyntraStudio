@@ -249,7 +249,7 @@ class MousePanel(QWidget):
         self.effects = EffectTiles([("m:" + k, t) for k, t in mm.LED_EFFECTS], columns=5)
         self.effects.changed.connect(self._effect)
         bl.addWidget(self.effects)
-        self.preview = LightBar(8)
+        self.preview = LightBar(16)
         bl.addWidget(self.preview)
         grid = QGridLayout()
         grid.setHorizontalSpacing(14)

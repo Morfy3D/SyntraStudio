@@ -5,10 +5,10 @@ from __future__ import annotations
 import time
 
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QLinearGradient, QPainter, QPen
+from PySide6.QtGui import QColor, QFont, QImage, QLinearGradient, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import QAbstractButton, QButtonGroup, QGridLayout, QSizePolicy, QWidget
 
-from . import art, glass
+from . import art, effect_thumbs, glass
 from .widgets import FlowLayout, ThemedWidget, icon_pixmap, paint_light
 
 # efeito -> (ícone, cor do ícone)
@@ -38,10 +38,17 @@ class EffectTile(QAbstractButton, ThemedWidget):
         self.setAccessibleName(text)
         self.setToolTip(text)
         self._w = width or 104
+        self._thumb: QImage | None = None  # miniatura do efeito (feita só quando o bloco aparece)
+        self._has_thumb = effect_thumbs.has_thumb(key)
+        self._clock = QTimer(self)
+        self._clock.setInterval(90)
+        self._clock.timeout.connect(self._advance)
+        self._t0 = time.monotonic()
+        h = 96 if self._has_thumb else 80
         if width:
-            self.setFixedSize(width, 74)
+            self.setFixedSize(width, h - 6 if not self._has_thumb else h)
         else:
-            self.setFixedHeight(80)
+            self.setFixedHeight(h)
             self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
 
     def sizeHint(self) -> QSize:  # noqa: N802
@@ -50,13 +57,73 @@ class EffectTile(QAbstractButton, ThemedWidget):
     def minimumSizeHint(self) -> QSize:  # noqa: N802
         return QSize(78, self.height())
 
+    # a miniatura só anima com o mouse em cima ou quando o efeito está escolhido (economiza CPU)
+    def _animated(self) -> bool:
+        return self._has_thumb and self.isVisible() and (self.isChecked() or self.underMouse())
+
+    def _sync_clock(self) -> None:
+        if self._animated():
+            if not self._clock.isActive():
+                self._clock.start()
+        else:
+            self._clock.stop()
+
+    def _advance(self) -> None:
+        if not self._animated():
+            self._clock.stop()
+            return
+        self._thumb = effect_thumbs.render(self.key, 3.7 + (time.monotonic() - self._t0))
+        self.update()
+
+    def nextCheckState(self) -> None:  # noqa: N802
+        super().nextCheckState()
+        self._sync_clock()
+
+    def setChecked(self, on: bool) -> None:  # noqa: N802
+        super().setChecked(on)
+        self._sync_clock()
+
+    def showEvent(self, ev) -> None:  # noqa: N802
+        super().showEvent(ev)
+        self._sync_clock()
+
+    def hideEvent(self, ev) -> None:  # noqa: N802
+        self._clock.stop()
+        super().hideEvent(ev)
+
     def enterEvent(self, ev) -> None:  # noqa: N802
+        self._sync_clock()
         self.update()
         super().enterEvent(ev)
 
     def leaveEvent(self, ev) -> None:  # noqa: N802
+        if not self.isChecked():
+            self._thumb = None
+        self._sync_clock()
         self.update()
         super().leaveEvent(ev)
+
+    def _paint_thumb(self, g: QPainter, r: QRectF) -> None:
+        if self._thumb is None:
+            self._thumb = effect_thumbs.render(self.key)
+        if self._thumb is None:
+            return
+        box = QRectF(r.left() + 5, r.top() + 5, r.width() - 10, r.height() - 33)
+        clip = QPainterPath()
+        clip.addRoundedRect(box, 8, 8)
+        g.save()
+        g.setClipPath(clip)
+        g.setRenderHint(QPainter.SmoothPixmapTransform)
+        g.drawImage(box, self._thumb)
+        shade = QLinearGradient(box.topLeft(), box.bottomLeft())  # brilho de vidro por cima
+        shade.setColorAt(0, QColor(255, 255, 255, 46))
+        shade.setColorAt(.5, QColor(255, 255, 255, 0))
+        shade.setColorAt(1, QColor(0, 0, 0, 40))
+        g.fillRect(box, shade)
+        g.restore()
+        g.setBrush(Qt.NoBrush)
+        g.setPen(QPen(QColor(255, 255, 255, 40), 1))
+        g.drawRoundedRect(box, 8, 8)
 
     def paintEvent(self, _ev) -> None:  # noqa: N802
         p = self.palette_
@@ -68,7 +135,11 @@ class EffectTile(QAbstractButton, ThemedWidget):
         on = self.isChecked()
         glass.panel(g, r, p, 11, selected=on or self.underMouse() or self.hasFocus())
         color = (p.accent if self.tone == CYAN else p.amber) if p.flat else self.tone
-        g.drawPixmap(QPointF(r.center().x() - 13, r.top() + r.height() * .16), icon_pixmap(self.icon_name, color, 26))
+        if self._has_thumb:
+            self._paint_thumb(g, r)
+        else:
+            g.drawPixmap(QPointF(r.center().x() - 13, r.top() + r.height() * .16),
+                         icon_pixmap(self.icon_name, color, 26))
         f = QFont(self.font())
         f.setPixelSize(12)
         f.setWeight(QFont.DemiBold)
@@ -196,7 +267,7 @@ class SyncPreview(QWidget, ThemedWidget):
         g.setFont(f)
         g.setPen(QColor(p.muted))
         g.drawText(QRectF(x, r.center().y() - 10, room, 20), Qt.AlignVCenter | Qt.AlignLeft, self._note())
-        paint_light(g, QRectF(x, r.center().y() + 24, room, 6), self.colors, p)
+        paint_light(g, QRectF(x, r.center().y() + 22, room, 12), self.colors, p)
         g.end()
 
 
