@@ -193,6 +193,55 @@ class FrameCounter:
             return max(counts, key=counts.get, default=None)
 
 
+_PARENTS: tuple[float, dict[int, int]] = (0.0, {})
+
+
+def parent_map(max_age: float = 3.0) -> dict[int, int]:
+    """pid -> pid do processo pai (lista de processos do Windows, em cache por alguns segundos)."""
+    global _PARENTS
+    now = time.monotonic()
+    if now - _PARENTS[0] < max_age or sys.platform != "win32":
+        return _PARENTS[1]
+
+    class PROCESSENTRY32W(ctypes.Structure):
+        _fields_ = [("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD), ("th32ProcessID", wintypes.DWORD),
+                    ("th32DefaultHeapID", ctypes.c_size_t), ("th32ModuleID", wintypes.DWORD),
+                    ("cntThreads", wintypes.DWORD), ("th32ParentProcessID", wintypes.DWORD),
+                    ("pcPriClassBase", ctypes.c_long), ("dwFlags", wintypes.DWORD), ("szExeFile", ctypes.c_wchar * 260)]
+
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    k.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+    k.Process32FirstW.argtypes = k.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(PROCESSENTRY32W)]
+    k.CloseHandle.argtypes = [wintypes.HANDLE]
+    out: dict[int, int] = {}
+    snap = k.CreateToolhelp32Snapshot(0x2, 0)  # TH32CS_SNAPPROCESS
+    if snap and snap != wintypes.HANDLE(-1).value:
+        e = PROCESSENTRY32W()
+        e.dwSize = ctypes.sizeof(e)
+        ok = k.Process32FirstW(snap, ctypes.byref(e))
+        while ok:
+            out[int(e.th32ProcessID)] = int(e.th32ParentProcessID)
+            ok = k.Process32NextW(snap, ctypes.byref(e))
+        k.CloseHandle(snap)
+    _PARENTS = (now, out)
+    return out
+
+
+def related(a: int, b: int, parents: dict[int, int] | None = None) -> bool:
+    """Um dos processos descende do outro (jogo aberto por um iniciador, ex.: o launcher e o javaw do Minecraft)."""
+    parents = parent_map() if parents is None else parents
+
+    def ancestors(pid: int) -> set[int]:
+        seen: set[int] = set()
+        while pid and pid not in seen:
+            seen.add(pid)
+            pid = parents.get(pid, 0)
+        return seen
+
+    return a in ancestors(b) or b in ancestors(a)
+
+
 def foreground_pid() -> int:
     if sys.platform != "win32":
         return 0
@@ -357,7 +406,10 @@ class FpsMonitor:
         pid = foreground_pid()
         st = self.counter.stats(pid)
         if st is None:
+            # O jogo da frente não manda quadros que o ETW enxergue (ex.: OpenGL do Minecraft Java em janela). Só vale
+            # outro processo se for da mesma família (launcher <-> jogo); antes valia o que mais desenhasse, e o
+            # overlay mostrava o FPS do navegador ou do Discord como se fosse do jogo.
             other = self.counter.busiest()
-            if other is not None and other != pid:
+            if other is not None and other != pid and related(pid, other):
                 return other, self.counter.stats(other)
         return pid, st

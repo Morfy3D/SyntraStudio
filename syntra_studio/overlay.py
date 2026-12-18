@@ -10,7 +10,7 @@ import time
 from dataclasses import dataclass, field
 
 ITEMS = [  # (id, nome na tela de ajustes, grupo)
-    ("fps", "FPS", "Jogo"), ("frametime", "Tempo de quadro (ms)", "Jogo"), ("low1", "1% low", "Jogo"),
+    ("fps", "FPS", "Jogo"), ("frametime", "Tempo de quadro (ms, não é ping)", "Jogo"), ("low1", "1% low", "Jogo"),
     ("graph", "Gráfico do tempo de quadro", "Jogo"),
     ("gpu_temp", "Temperatura", "GPU"), ("gpu_load", "Uso", "GPU"), ("gpu_clock", "Clock", "GPU"),
     ("gpu_vram", "Memória de vídeo", "GPU"), ("gpu_power", "Consumo (W)", "GPU"),

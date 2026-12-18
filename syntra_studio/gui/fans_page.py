@@ -419,9 +419,11 @@ class FanCard(QAbstractButton):
         return QRectF(self.width() - 36, 8, 28, 28)
 
     def spin(self, dt: float) -> None:
-        """Avança o giro do ícone: mais rápido com o RPM (a olho, não é o giro real)."""
+        """Avança o giro do ícone. A velocidade acompanha onde o RPM atual está dentro da faixa que ESSA fan já
+        mostrou (0 até o maior RPM visto): bomba a 2500 de 4000 gira como ventoinha a 1000 de 1600."""
         rpm = self.fan.rpm or 0
-        self.angle = (self.angle + dt * (0 if rpm <= 0 else min(900.0, 90.0 + rpm * .28))) % 360.0
+        frac = 0.0 if rpm <= 0 else min(1.0, rpm / self.page.rpm_peak(self.fan))
+        self.angle = (self.angle + dt * (30.0 + 690.0 * frac if rpm > 0 else 0.0)) % 360.0
 
     def _chip(self, g: QPainter, x: float, y: float, text: str, bg: QColor, fg: QColor) -> float:
         f = QFont(self.font())
@@ -1022,6 +1024,16 @@ class FansPage(QWidget):
         self.kpis[2].set_value(pump.rpm if pump else None, "RPM")
         self.kpis[3].set_value(sum(rest) / len(rest) if rest else None, "%")
 
+    def rpm_peak(self, fan: FanChannel) -> float:
+        """Maior RPM já visto nesta fan (guardado na configuração); sem histórico, 2000 como ponto de partida."""
+        peaks = self.win.manager.config.fans.setdefault("rpm_peak", {})
+        seen = float(peaks.get(fan.id, 0) or 0)
+        cur = float(fan.rpm or 0)
+        if cur > seen:
+            peaks[fan.id] = seen = cur
+            self._peak_dirty = True
+        return max(seen, 1200.0)
+
     # -- giro dos ícones -------------------------------------------------------
     def _sync_spin(self) -> None:
         run = self.isVisible() and self._tab == "fans" and not self.win.reduce_motion
@@ -1041,6 +1053,9 @@ class FansPage(QWidget):
         for card in self.cards.values():
             card.spin(dt)
             card.update()
+        if getattr(self, "_peak_dirty", False) and now - getattr(self, "_peak_saved", 0.0) > 30.0:
+            self._peak_dirty, self._peak_saved = False, now
+            self.win._save_timer.start()
 
     def showEvent(self, ev) -> None:  # noqa: N802
         super().showEvent(ev)
