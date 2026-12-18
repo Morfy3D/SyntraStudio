@@ -13,7 +13,15 @@ import threading
 import time
 from dataclasses import dataclass
 
-from .color import RGB
+from .color import RGB, interned
+
+try:  # camadas em Rust (native/syntra_native); sem ele, tudo continua em Python
+    import syntra_native as _native
+
+    if not hasattr(_native, "apply_layer"):
+        _native = None
+except ImportError:  # pragma: no cover - sem o módulo nativo
+    _native = None
 
 LAYER_TYPES = {"reactive": "Tecla acende ao pressionar", "ripple": "Onda ao pressionar"}
 
@@ -165,6 +173,8 @@ def apply_layers(zone, colors: list[RGB], layers: list[Layer], now: float, inp: 
     vkmap = zone_keymap(zone, inp.scan_codes())
     with inp.lock:
         down, released, presses = set(inp.down), dict(inp.released), list(inp.presses)
+    if _native is not None:
+        return _apply_native(zone, colors, layers, now, vkmap, down, released, presses)
     out = list(colors)
     for layer in layers:
         if layer.kind == "reactive":
@@ -196,3 +206,42 @@ def apply_layers(zone, colors: list[RGB], layers: list[Layer], now: float, inp: 
                     if k > 0.02:
                         out[i] = out[i].lerp(layer.color, min(1.0, k))
     return out
+
+
+def _apply_native(zone, colors, layers, now, vkmap, down, released, presses) -> list[RGB]:
+    """Mesmas contas de ``apply_layers``, com a mistura LED a LED em Rust (a onda mexe em todas as teclas, por toque)."""
+    buf = bytes(v for c in colors for v in (c.r, c.g, c.b))
+    pts_packed = None
+    for layer in layers:
+        reactive: list[tuple[float, list[int]]] = []
+        ripples: list[tuple[float, float, float, float]] = []
+        if layer.kind == "reactive":
+            for vk, leds in vkmap.items():
+                if vk in down:
+                    k = 1.0
+                else:
+                    t = released.get(vk)
+                    if t is None or now - t >= layer.duration:
+                        continue
+                    k = 1 - (now - t) / layer.duration
+                reactive.append((k, leds))
+        elif layer.kind == "ripple":
+            pts = _centers(zone)
+            for vk, at in presses:
+                age = now - at
+                if age >= layer.duration or vk not in vkmap:
+                    continue
+                cx = sum(pts[i][0] for i in vkmap[vk]) / len(vkmap[vk])
+                cy = sum(pts[i][1] for i in vkmap[vk]) / len(vkmap[vk])
+                ripples.append((cx, cy, age * 16.0, 1 - age / layer.duration))
+            if ripples and pts_packed is None:
+                cached = zone.__dict__.get("_centers_packed")
+                if cached is None:
+                    import array
+
+                    cached = zone.__dict__["_centers_packed"] = array.array("d", [v for p in pts for v in p]).tobytes()
+                pts_packed = cached
+        if reactive or ripples:
+            buf = _native.apply_layer(buf, (layer.color.r, layer.color.g, layer.color.b), reactive,
+                                      pts_packed or b"", ripples)
+    return [interned(k) for k in zip(buf[0::3], buf[1::3], buf[2::3])]

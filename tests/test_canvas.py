@@ -44,7 +44,10 @@ def test_engine_uses_canvas_for_canvas_effect(tmp_path):
     assert b.calls("leds")[-1].args[0] == [RGB(0, 200, 0)] * 2
 
 
-def test_canvas_smooths_flicker_between_frames():
+def test_canvas_smooths_flicker_between_frames(monkeypatch):
+    from syntra_studio import canvas as canvas_mod
+
+    monkeypatch.setattr(canvas_mod, "_native", None)  # o teste injeta uma função de efeito: vale só para o caminho em Python
     from syntra_studio.canvas import Canvas
     from syntra_studio.color import RGB
     from syntra_studio import canvas_fx

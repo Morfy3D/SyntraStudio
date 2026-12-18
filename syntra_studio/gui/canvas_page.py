@@ -11,7 +11,7 @@ from PySide6.QtGui import QColor, QFont, QGuiApplication, QImage, QMovie, QPaint
 from PySide6.QtWidgets import QFileDialog, QHBoxLayout, QSlider, QVBoxLayout, QWidget
 
 from .. import canvas_fx
-from ..canvas import SHAPES, led_positions
+from ..canvas import SHAPES, _native, led_positions
 from .fx_gallery import FxGallery
 from ..color import RGB
 from .pages import page_base, section
@@ -33,6 +33,19 @@ def image_to_grid(img: QImage) -> list[list[RGB]]:
             row.append(RGB((c >> 16) & 255, (c >> 8) & 255, c & 255))
         rows.append(row)
     return rows
+
+
+def image_to_rgb(img: QImage) -> tuple[int, int, bytes]:
+    """Mesma redução de ``image_to_grid``, em RGB sequencial (a conversão pixel a pixel é feita em Rust)."""
+    small = img.scaled(GRID_W, GRID_H, Qt.IgnoreAspectRatio, Qt.SmoothTransformation).convertToFormat(QImage.Format_RGB32)
+    if _native is not None and hasattr(_native, "bgra_to_rgb"):
+        return GRID_W, GRID_H, _native.bgra_to_rgb(bytes(small.constBits()), GRID_W, GRID_H, small.bytesPerLine())
+    out = bytearray()
+    for y in range(GRID_H):
+        for x in range(GRID_W):
+            c = small.pixel(x, y)
+            out += bytes(((c >> 16) & 255, (c >> 8) & 255, c & 255))
+    return GRID_W, GRID_H, bytes(out)
 
 
 class CanvasFeed:
@@ -97,7 +110,7 @@ class CanvasFeed:
         if img.isNull() or now - self._last < 1 / 30:
             return
         self._last = now
-        self.canvas.set_image(image_to_grid(img))
+        self.canvas.set_image_rgb(*image_to_rgb(img))
 
     def _grab_screen(self) -> None:
         screen = QGuiApplication.primaryScreen()

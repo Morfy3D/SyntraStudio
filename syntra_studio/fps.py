@@ -19,6 +19,14 @@ from ctypes import wintypes
 log = logging.getLogger(__name__)
 
 SESSION = "SyntraStudioFPS"
+try:  # conta de FPS em Rust (native/syntra_native); sem ele, em Python
+    import syntra_native as _native
+
+    if not hasattr(_native, "fps_stats"):
+        _native = None
+except ImportError:  # pragma: no cover - sem o módulo nativo
+    _native = None
+
 WINDOW = 1.0  # segundos para o FPS
 
 
@@ -175,6 +183,11 @@ class FrameCounter:
             ts = self._main_chain(pid, now)
         if len(ts) < 2:
             return None
+        if _native is not None:
+            r = _native.fps_stats(ts, WINDOW)
+            if r is None:
+                return None
+            return {"fps": r[0], "frametime": r[1], "low1": r[2], "times": r[3]}
         end = ts[-1]
         recent = [t for t in ts if end - t <= WINDOW]
         if len(recent) < 2:

@@ -11,11 +11,24 @@ imagem que a interface atualiza (vídeo/GIF, tela) em ``set_image``.
 
 from __future__ import annotations
 
+import array
 import math
 import threading
 
 from . import canvas_fx
-from .color import BLACK, RGB
+from .color import BLACK, RGB, interned
+
+try:  # efeitos, suavização e amostragem em Rust (native/syntra_native); sem ele tudo continua em Python
+    import syntra_native as _native
+
+    if not hasattr(_native, "canvas_sample"):  # roda com um módulo antigo: usa o caminho em Python
+        _native = None
+except ImportError:  # pragma: no cover - sem o módulo nativo
+    _native = None
+
+
+def _colors(buf: bytes) -> list[RGB]:
+    return [interned(k) for k in zip(buf[0::3], buf[1::3], buf[2::3])]
 
 # Efeitos calculados (biblioteca em canvas_fx) + vídeo/GIF e tela
 SOURCES = [(e.id, e.name) for e in canvas_fx.EFFECTS] + [("media", "Vídeo ou GIF"), ("screen", "Espelhar a tela")]
@@ -62,8 +75,9 @@ class Canvas:
     def __init__(self, config: dict | None = None) -> None:
         self.config = config if config is not None else {}
         self._lock = threading.Lock()
-        self._img: list[list[RGB]] | None = None  # [linha][coluna], atualizada pela interface
+        self._img: tuple[int, int, bytes] | None = None  # (largura, altura, RGB sequencial), atualizada pela interface
         self._cache: dict = {}
+        self._packed: dict = {}  # mesma chave de _cache -> posições em f64 sequencial (para o Rust)
         self._frames = canvas_fx.FrameCache()
         self._frames_lock = threading.Lock()
         self._smooth: dict = {}  # (aparelho, zona) -> (fonte, instante, cores já suavizadas)
@@ -83,6 +97,7 @@ class Canvas:
     def set_rect(self, dev_id: str, zi: int, rect: dict) -> None:
         self.layout().setdefault(dev_id, {})[str(zi)] = rect
         self._cache.clear()
+        self._packed.clear()
 
     def auto_layout(self, devices) -> None:
         """Coloca no canvas quem ainda não tem lugar: teclado embaixo, o resto em colunas.
@@ -105,16 +120,24 @@ class Canvas:
 
     # -- imagem (vídeo/GIF/tela) -------------------------------------------
     def set_image(self, pixels: list[list[RGB]] | None) -> None:
+        if not pixels:
+            return self.set_image_rgb(0, 0, b"")
+        h, w = len(pixels), len(pixels[0])
+        self.set_image_rgb(w, h, bytes(v for row in pixels for c in row for v in (c.r, c.g, c.b)))
+
+    def set_image_rgb(self, w: int, h: int, data: bytes) -> None:
+        """Imagem já em RGB sequencial (linha a linha)."""
         with self._lock:
-            self._img = pixels
+            self._img = (w, h, data) if w and h and len(data) >= w * h * 3 else None
 
     def _pixel(self, x: float, y: float) -> RGB:
         with self._lock:
             img = self._img
         if not img:
             return BLACK
-        h, w = len(img), len(img[0])
-        return img[min(h - 1, max(0, int(y * h)))][min(w - 1, max(0, int(x * w)))]
+        w, h, data = img
+        o = (min(h - 1, max(0, int(y * h))) * w + min(w - 1, max(0, int(x * w)))) * 3
+        return interned((data[o], data[o + 1], data[o + 2]))
 
     # -- amostragem (thread do motor) ----------------------------------------
     def positions(self, dev_id: str, zi: int, zone) -> list[tuple[float, float]]:
@@ -130,28 +153,61 @@ class Canvas:
 
     SMOOTH_TAU = 0.11  # s: cada LED chega em ~63% da cor nova nesse tempo (tira o pisca-pisca dos efeitos)
 
+    def _smooth_plan(self, key: tuple, src: str, t: float, size: int):
+        """Decide a suavização: ("reuse", cores) / ("blend", cores anteriores, fator) / ("new",)."""
+        prev = self._smooth.get(key)
+        if prev is not None and prev[0] == src and len(prev[2]) == size:
+            dt = t - prev[1]
+            if dt < 0 and dt > -1.0:
+                return ("reuse", prev[2])  # outro consumidor (prévia) pediu um instante já visto
+            if 0 <= dt < 0.5:
+                if dt < 0.004:
+                    return ("reuse", prev[2])
+                return ("blend", prev[2], 1 - math.exp(-dt / self.SMOOTH_TAU))
+        return ("new",)
+
     def _smoothed(self, dev_id: str, zi: int, src: str, t: float, out: list[RGB]) -> list[RGB]:
         """Suaviza no tempo o que cada LED mostra. Os efeitos do canvas foram feitos para uma imagem grande;
         num aparelho com poucos LEDs, brasas, gotas e ondas finas mudariam de cor a cada quadro (pisca rápido)."""
         key = (dev_id, zi)
-        prev = self._smooth.get(key)
-        if prev is not None and prev[0] == src and len(prev[2]) == len(out):
-            dt = t - prev[1]
-            if dt < 0 and dt > -1.0:
-                return prev[2]  # outro consumidor (prévia) pediu um instante já visto
-            if 0 <= dt < 0.5:
-                if dt < 0.004:
-                    return prev[2]
-                k = 1 - math.exp(-dt / self.SMOOTH_TAU)
-                out = [a.lerp(b, k) for a, b in zip(prev[2], out)]
+        plan = self._smooth_plan(key, src, t, len(out))
+        if plan[0] == "reuse":
+            return plan[1]
+        if plan[0] == "blend":
+            out = [a.lerp(b, plan[2]) for a, b in zip(plan[1], out)]
         self._smooth[key] = (src, t, out)
         return out
+
+    def _packed_positions(self, dev_id: str, zi: int, zone, pos) -> bytes:
+        key = (dev_id, zi, zone.led_count, tuple(sorted((self.rect(dev_id, zi) or {}).items())))
+        packed = self._packed.get(key)
+        if packed is None:
+            packed = self._packed[key] = array.array("d", [v for p in pos for v in p]).tobytes()
+        return packed
 
     def sample(self, dev_id: str, zi: int, zone, t: float, c1: RGB, c2: RGB, speed: float, brightness: float) -> list[RGB]:
         pos = self.positions(dev_id, zi, zone)
         if not pos:
             return [BLACK] * zone.led_count
         src = self.source
+        if _native is not None:
+            packed = self._packed_positions(dev_id, zi, zone, pos)
+            if src in ("media", "screen"):
+                with self._lock:
+                    img = self._img
+                if not img:
+                    return [BLACK if brightness >= 1 else BLACK.scaled(brightness)] * len(pos)
+                return _colors(_native.sample_image(packed, img[0], img[1], img[2], brightness))
+            key = (dev_id, zi)
+            plan = self._smooth_plan(key, src, t, len(pos) * 3)
+            if plan[0] == "reuse":
+                buf = plan[1] if brightness >= 1 else _native.calibrate(plan[1], (brightness,) * 3)
+                return _colors(buf)
+            prev, k = (plan[1], plan[2]) if plan[0] == "blend" else (None, 0.0)
+            smooth, shown = _native.canvas_sample(src, packed, t, speed, (c1.r, c1.g, c1.b), (c2.r, c2.g, c2.b),
+                                                  prev, k, brightness)
+            self._smooth[key] = (src, t, smooth)
+            return _colors(shown)
         if src in ("media", "screen"):
             out = [self._pixel(x, y) for x, y in pos]
         else:
