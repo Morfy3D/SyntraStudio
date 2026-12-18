@@ -1160,19 +1160,22 @@ class MainWindow(QMainWindow):
         shape = {"ok": "●", "busy": "◐", "error": "▲"}[kind]
         title, _, detail = text.partition(", ")
         errors = sum(1 for d in self.devices if self.device_errors.get(d.id))
+        icon = "pulse"
         if kind == "ok" and errors:
-            color, shape = p.warn, "\u25b2"
+            color, icon = p.warn, "bell"
             detail += f", {errors} com erro"
-        self.status.show_state(p, color, shape, title, detail, text)
+        elif kind == "error":
+            icon = "bell"
+        self.status.show_state(p, color, icon, title, detail, text)
         if news:
-            self.version_card.show_state(p, p.accent, "\u25cf", f"Versão {__version__}", f"Nova versão {news} disponível",
-                                         "Clique para ver a atualização", True)
+            self.version_card.show_state(p, p.accent, "refresh", f"Versão {__version__}", f"Disponível: {news}",
+                                         "Clique para ver a atualização", True, tag="NOVA", dot=False)
         elif self.last_update_check:
-            self.version_card.show_state(p, p.ok, "\u2713", f"Versão {__version__}", "Você está atualizado",
+            self.version_card.show_state(p, p.ok, "check", f"Versão {__version__}", "Você está atualizado",
                                          "Clique para verificar de novo", True)
         else:
-            self.version_card.show_state(p, p.muted, "\u25cc", f"Versão {__version__}", "Atualizações não verificadas",
-                                         "Clique para verificar agora", True)
+            self.version_card.show_state(p, p.muted, "refresh", f"Versão {__version__}", "Atualizações não verificadas",
+                                         "Clique para verificar agora", True, dot=False)
         for d in self.devices:
             it = self.nav_items.get(f"dev:{d.id}")
             if it:

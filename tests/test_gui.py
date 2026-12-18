@@ -2573,12 +2573,12 @@ def test_side_cards_show_version_and_update(qapp, window):
 
     window._status_key = None
     window._update_status()
-    assert __version__ in window.version_card.text() and "Conectado" in window.status.text()
+    assert __version__ in window.version_card._title and "Conectado" in window.status._title
     window.last_update_check = 1.0
     window._status_key = None
     window._update_status()
-    assert "atualizado" in window.version_card.text()
+    assert "atualizado" in window.version_card._detail
     window.updates.release = updater.Release("99.0.0", "", "", None, None)
     window._status_key = None
     window._update_status()
-    assert "99.0.0" in window.version_card.text()
+    assert "99.0.0" in window.version_card._detail and window.version_card._tag == "NOVA"
