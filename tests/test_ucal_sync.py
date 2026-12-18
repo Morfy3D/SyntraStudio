@@ -51,6 +51,9 @@ class _Manager:
 
 
 class _Win:
+    def mark_profile_dirty(self):
+        self.profile_dirty = True
+
     def __init__(self, *devices):
         self.worker, self.manager = _Worker(), _Manager()
         self.devices = list(devices)
@@ -58,6 +61,7 @@ class _Win:
         self._save_timer = types.SimpleNamespace(start=self._saved)
         self.scanning, self.current, self.device_page = False, "", None
         self.visible = True
+        self.profile_dirty = False
         self.list_changes = []
 
     def isVisible(self):  # noqa: N802 - como o QWidget
@@ -98,7 +102,7 @@ def test_scan_reads_the_keyboard_and_hardware_wins_over_old_local_settings(tmp_p
     assert (s.mode, s.brightness, s.speed, s.color_slot) == ("hw:native_6", 0.75, 2.0, 7)
     assert s.palette == VENDOR_HEX and s.colors[0] == VENDOR_HEX[0]
     assert io.sent == []                            # ler nunca grava
-    assert win.saves >= 1 and win.current_profile is None
+    assert win.saves >= 1 and win.profile_dirty
     info = sync.info(device)
     assert info.title == "Sincronizado" and info.tone == "ok" and not info.can_save and info.can_read
 

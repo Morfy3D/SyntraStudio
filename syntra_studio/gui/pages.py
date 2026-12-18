@@ -1179,8 +1179,12 @@ class ProfilesPage(QWidget):
                 col.addWidget(w)
             rl.addLayout(col, 1)
             if win.current_profile == p.id:
-                rl.addWidget(label("Em uso", "value"))
-            apply = button("Aplicar")
+                rl.addWidget(label("Em uso (modificado)" if win.profile_dirty else "Em uso", "value"))
+                if win.profile_dirty:
+                    upd = button("Atualizar", tip="Grava as luzes atuais dentro deste perfil")
+                    upd.clicked.connect(win.update_current_profile)
+                    rl.addWidget(upd)
+            apply = button("Restaurar" if win.current_profile == p.id and win.profile_dirty else "Aplicar")
             apply.clicked.connect(lambda _=False, p=p: win.apply_profile(p))
             rl.addWidget(apply)
             more = button("", "icon", tip="Mais ações", icon=make_icon("more", win.palette.text))
@@ -1213,6 +1217,8 @@ class ProfilesPage(QWidget):
     def _overwrite(self, p: Profile) -> None:
         if confirm(self, "Substituir perfil", f"Substituir {p.name} pelas luzes atuais?", "Substituir"):
             self.win.profiles.overwrite(p.id, self.win.manager)
+            if self.win.current_profile == p.id:
+                self.win.current_profile = p.id  # deixa de estar "modificado"
             self.win.profiles_changed(f"Perfil {p.name} substituído")
 
     def _delete(self, p: Profile) -> None:

@@ -356,7 +356,9 @@ class MainWindow(QMainWindow):
         self.device_errors: dict[str, str] = {}
         self.last_mode: dict[str, str] = {}
         self.lights_on = True
-        self.current_profile: str | None = None
+        active = self.prefs.active_profile
+        self._current_profile: str | None = active if active and self.profiles.get(active) else None
+        self.profile_dirty = bool(self._current_profile and self.prefs.profile_dirty)
         self.current = "home"
         self._last_device = "all"
         self.scanning = False
@@ -1018,6 +1020,37 @@ class MainWindow(QMainWindow):
                 self.go(self.current)
         self._update_status()
 
+    @property
+    def current_profile(self) -> str | None:
+        return self._current_profile
+
+    @current_profile.setter
+    def current_profile(self, pid: str | None) -> None:
+        """Escolher (ou tirar) o perfil em uso: fica salvo para a próxima vez que o app abrir."""
+        self._current_profile = pid
+        self.profile_dirty = False
+        self._remember_profile()
+
+    def mark_profile_dirty(self) -> None:
+        """As luzes foram mexidas depois de aplicar o perfil: continua sendo "o perfil", só que modificado."""
+        if self._current_profile and not self.profile_dirty:
+            self.profile_dirty = True
+            self._remember_profile()
+            if hasattr(self, "profiles_page"):
+                self.profiles_page.rebuild()
+
+    def _remember_profile(self) -> None:
+        self.prefs.active_profile = self._current_profile or ""
+        self.prefs.profile_dirty = self.profile_dirty
+        self.save_prefs()
+
+    def update_current_profile(self) -> None:
+        """Grava o estado atual das luzes dentro do perfil em uso."""
+        p = self.profiles.overwrite(self._current_profile, self.manager) if self._current_profile else None
+        if p:
+            self.current_profile = p.id
+            self.profiles_changed(f"Perfil {p.name} atualizado")
+
     def _profile_menu(self) -> None:
         """Menu do perfil na barra de título."""
         menu = QMenu(self)
@@ -1027,6 +1060,10 @@ class MainWindow(QMainWindow):
             act.setChecked(prof.id == self.current_profile)
         if self.profiles.profiles:
             menu.addSeparator()
+        cur = self.profiles.get(self.current_profile) if self.current_profile else None
+        if cur is not None and self.profile_dirty:
+            menu.addAction(f"Atualizar \u201c{cur.name}\u201d com as luzes atuais", self.update_current_profile)
+            menu.addAction(f"Voltar ao perfil \u201c{cur.name}\u201d", lambda p=cur: self.apply_profile(p))
         menu.addAction("Salvar o estado atual como perfil…", self.create_profile)
         menu.addAction("Gerenciar perfis", lambda: self.go("profiles"))
         b = self.titlebar.profile_btn
@@ -1092,14 +1129,16 @@ class MainWindow(QMainWindow):
 
     def _update_status(self) -> None:
         cur = self.profiles.get(self.current_profile) if self.current_profile else None
-        key = (cur.name if cur else None, self.lights_on, self.palette, self.openrgb_state(),
+        key = (cur.name if cur else None, self.profile_dirty, self.lights_on, self.palette, self.openrgb_state(),
                tuple((d.id, self.device_errors.get(d.id)) for d in self.devices))
         if key == getattr(self, "_status_key", None):
             return  # nada mudou: evita refazer o estilo (caro) a cada segundo
         self._status_key = key
         prof = self.profiles.get(self.current_profile) if self.current_profile else None
-        name = prof.name if prof else "nenhum"
+        dirty = bool(prof and self.profile_dirty)
+        name = (prof.name + (" \u2022" if dirty else "")) if prof else "nenhum"
         self.titlebar.profile_btn.setText(f"Perfil: {name}")
+        self.titlebar.profile_btn.setToolTip("As luzes foram alteradas depois de aplicar este perfil" if dirty else "")
         self.power_btn.setText("Apagar luzes" if self.lights_on else "Acender luzes")
         kind, text = self.openrgb_state()
         p = self.palette
@@ -1228,7 +1267,7 @@ class MainWindow(QMainWindow):
             self.throttle.flush(key, fn)
         else:
             self.throttle.call(key, fn)
-        self.current_profile = None
+        self.mark_profile_dirty()
         self._save_timer.start()
 
     def _submit_apply(self, ids: list[str], what: str) -> None:

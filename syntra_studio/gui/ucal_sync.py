@@ -531,7 +531,7 @@ class UcalSync:
         rec.fingerprint = fingerprint(settings)
         changed = rec.fingerprint != before
         if changed:
-            self.win.current_profile = None  # o perfil escolhido não descreve mais este teclado
+            self.win.mark_profile_dirty()  # o perfil escolhido não descreve mais este teclado
             self.win._save_timer.start()
         return changed
 

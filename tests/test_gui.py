@@ -2533,3 +2533,36 @@ def test_mouse_calibration_is_one_row_until_opened(qapp, window, monkeypatch):
     assert not cal.body.isVisibleTo(cal)
     page.show_mouse_tab("mouse")
     assert cal.isHidden()                                            # na aba do ponteiro só a caixa do Windows
+
+
+def test_active_profile_is_remembered_and_marked_modified(qapp, window, tmp_path):
+    from syntra_studio.gui import app as gui
+    from syntra_studio.gui.store import UiPrefs
+
+    p = window.profiles.create("Jogo", window.manager)
+    window.current_profile = p.id
+    assert UiPrefs.load().active_profile == p.id and not UiPrefs.load().profile_dirty
+    d = window.devices[0]
+    window.manager.settings(d).colors = ["#112233"]
+    window.request_apply([d], "dev", True)                  # mexeu nas luzes depois de aplicar o perfil
+    assert window.current_profile == p.id and window.profile_dirty
+    window._update_status()
+    assert "\u2022" in window.titlebar.profile_btn.text() and "Jogo" in window.titlebar.profile_btn.text()
+    assert "alteradas" in window.titlebar.profile_btn.toolTip()
+    assert UiPrefs.load().profile_dirty
+    window.update_current_profile()                          # grava as luzes atuais no perfil
+    assert not window.profile_dirty and "#112233" in window.profiles.get(p.id).devices[d.id].settings["colors"]
+    # reabrir o app: o perfil em uso continua o mesmo; perfil apagado vira "nenhum"
+    win2 = gui.MainWindow(window.manager)
+    try:
+        assert win2.current_profile == p.id and not win2.profile_dirty
+    finally:
+        win2._quitting = True
+        win2.close()
+    window.profiles.delete(p.id)
+    win3 = gui.MainWindow(window.manager)
+    try:
+        assert win3.current_profile is None
+    finally:
+        win3._quitting = True
+        win3.close()

@@ -59,6 +59,9 @@ class UiPrefs:
     devices: dict[str, dict] = field(default_factory=dict)
     # Dispositivos que ficam de fora do controle "Todos os dispositivos"
     all_excluded: list[str] = field(default_factory=list)
+    # Perfil em uso (lembrado entre sessões) e se as luzes foram mexidas depois de aplicá-lo
+    active_profile: str = ""
+    profile_dirty: bool = False
     # Otimização (modo jogo): ver ``optimizer.DEFAULTS``
     optimizer: dict = field(default_factory=dict)
 
@@ -78,6 +81,8 @@ class UiPrefs:
             devices={str(k): v for k, v in devices.items() if isinstance(v, dict)},
             all_excluded=[str(x) for x in raw.get("all_excluded", []) or []],
             optimizer=raw.get("optimizer") if isinstance(raw.get("optimizer"), dict) else {},
+            active_profile=str(raw.get("active_profile") or ""),
+            profile_dirty=bool(raw.get("profile_dirty", False)),
         )
 
     # -- personalização de dispositivos e saídas ---------------------------------
