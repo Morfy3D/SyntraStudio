@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import subprocess
 import sys
+import time
 
 APPS: list[tuple[str, tuple[str, ...]]] = [
     ("iCUE", ("icue.exe", "corsair.service.exe", "cuellaccessservice.exe", "corsair.service.cpuidremote64.exe")),
@@ -27,17 +28,65 @@ def running(procs: set[str]) -> list[tuple[str, list[str]]]:
     return out
 
 
-def close(exes: list[str]) -> tuple[bool, str]:
-    """Encerra os processos. Serviços do fabricante podem exigir o Syntra aberto como administrador."""
+# Serviços que reabrem o programa quando só o processo é morto (o Windows os reinicia pela recuperação do
+# serviço, e os apps têm vigias). Parar o serviço ANTES de matar o processo evita a reabertura.
+SERVICES: dict[str, tuple[str, ...]] = {
+    "iCUE": ("CorsairService", "Corsair LLAccess Service", "CorsairHID", "CorsairGamingAudioConfig"),
+    "Razer Synapse": ("RzActionSvc", "Razer Synapse Service", "RazerCentralService", "Razer Chroma SDK Server",
+                      "Razer Chroma SDK Service", "Razer Chroma Stream Server", "Razer Game Manager Service",
+                      "RazerAppEngine"),
+    "Logitech G HUB": ("LGHUBUpdaterService",),
+    "Armoury Crate": ("ArmouryCrateService", "AsusAppService", "LightingService", "ArmouryCrate.Service"),
+    "NZXT CAM": ("NZXT CAM Service",),
+    "MSI Center": ("MSI_Central_Service", "MSI_Case_Service", "MSI_VoiceControl_Service"),
+}
+
+
+def _run(cmd: list[str], timeout: float = 20) -> subprocess.CompletedProcess:
+    return subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="ignore",
+                          creationflags=0x08000000, timeout=timeout)
+
+
+def _alive(exes: list[str]) -> list[str]:
+    try:
+        out = _run(["tasklist", "/FO", "CSV", "/NH"]).stdout.lower()
+    except Exception:  # noqa: BLE001
+        return list(exes)
+    return [e for e in exes if f'"{e}"' in out]
+
+
+def stop_services(name: str) -> None:
+    """Para os serviços do programa (sem erro se não existirem ou já estiverem parados)."""
+    for svc in SERVICES.get(name, ()):
+        try:
+            _run(["sc", "stop", svc], 15)
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def close(exes: list[str], name: str = "") -> tuple[bool, str]:
+    """Encerra o programa de vez: para os serviços, mata a árvore de processos e confere por alguns segundos
+    se ele não voltou (repete até 5 vezes). Serviços do fabricante exigem o Syntra como administrador."""
     if sys.platform != "win32":
         return False, "só no Windows"
-    failed = []
-    for exe in exes:
-        r = subprocess.run(["taskkill", "/F", "/IM", exe], capture_output=True, text=True, encoding="utf-8",
-                           errors="ignore", creationflags=0x08000000)
-        if r.returncode not in (0, 128):  # 128: já tinha fechado
-            failed.append(exe)
-    if failed:
-        return False, ("Não foi possível fechar " + ", ".join(failed) +
-                       ". Abra o Syntra como administrador e tente de novo.")
-    return True, "Fechado."
+    if name:
+        stop_services(name)
+    left = list(exes)
+    for attempt in range(5):
+        for exe in left:
+            try:
+                _run(["taskkill", "/F", "/T", "/IM", exe], 15)
+            except Exception:  # noqa: BLE001
+                pass
+        time.sleep(0.7)
+        left = _alive(exes)
+        if not left:
+            # confere de novo: alguns apps reabrem 1-2 s depois (vigia ou tarefa agendada)
+            time.sleep(1.5)
+            left = _alive(exes)
+            if not left:
+                return True, "Fechado."
+        if name and attempt == 1:
+            stop_services(name)
+    return False, ("Não foi possível manter " + ", ".join(left) + " fechado: ele volta a abrir sozinho ou precisa "
+                   "de administrador. Abra o Syntra como administrador e tente de novo.")

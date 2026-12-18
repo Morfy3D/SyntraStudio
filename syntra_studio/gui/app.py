@@ -295,11 +295,20 @@ class ConflictBar(QFrame):
     def _close(self, name: str, exes: list[str]) -> None:
         from .. import conflicts
 
-        ok, msg = conflicts.close(exes)
-        self.win.toast(f"{name} fechado. Procurando os dispositivos de novo…" if ok else msg, "info" if ok else "error")
-        if ok:
-            self.win.scan(rescan=True)
-        self.win._watch_conflicts(force=True)
+        self.win.toast(f"Fechando {name}…")
+        for b in self.buttons:
+            b.setEnabled(False)  # o fechamento confere por alguns segundos; roda fora da interface
+
+        def done(res, exc) -> None:
+            ok, msg = res if res else (False, str(exc))
+            for b in self.buttons:
+                b.setEnabled(True)
+            self.win.toast(f"{name} fechado. Procurando os dispositivos de novo…" if ok else msg, "info" if ok else "error")
+            if ok:
+                self.win.scan(rescan=True)
+            self.win._watch_conflicts(force=True)
+
+        self.win.worker.submit(lambda: conflicts.close(exes, name), done)
 
 
 class NotificationsPanel(QFrame):
