@@ -41,7 +41,7 @@ class CurveEditor(QWidget, ThemedWidget):
         self.temp: float | None = None
         self.target: float | None = None
         self._drag: int | None = None
-        self.setMinimumHeight(210)
+        self.setMinimumHeight(236)
         self.setMouseTracking(True)
         self.setAccessibleName("Curva da fan: arraste os pontos (temperatura no eixo horizontal, velocidade no vertical)")
 
@@ -50,7 +50,7 @@ class CurveEditor(QWidget, ThemedWidget):
         self.update()
 
     def _area(self) -> QRectF:
-        return QRectF(44, 10, self.width() - 56, self.height() - 38)
+        return QRectF(46, 24, self.width() - 60, self.height() - 68)
 
     def _to_px(self, t: float, p: float) -> QPointF:
         a = self._area()
@@ -68,15 +68,18 @@ class CurveEditor(QWidget, ThemedWidget):
         g.setRenderHint(QPainter.Antialiasing)
         a = self._area()
         f = QFont(self.font())
-        f.setPixelSize(10)
+        f.setPixelSize(11)
         g.setFont(f)
         grid = QColor(pal.line)
+        g.setPen(QColor(pal.text))
+        g.drawText(QRectF(a.left(), 2, a.width(), 16), Qt.AlignLeft | Qt.AlignVCenter, "Velocidade da fan (%)")
+        g.drawText(QRectF(a.left(), self.height() - 18, a.width(), 16), Qt.AlignCenter, "Temperatura (°C)")
         for t in range(int(T_MIN), int(T_MAX) + 1, 10):
             x = self._to_px(t, 0).x()
             g.setPen(QPen(grid, 1))
             g.drawLine(QPointF(x, a.top()), QPointF(x, a.bottom()))
-            g.setPen(QColor(pal.muted))
-            g.drawText(QRectF(x - 16, a.bottom() + 4, 32, 14), Qt.AlignCenter, f"{t}°")
+            g.setPen(QColor(pal.text))
+            g.drawText(QRectF(x - 18, a.bottom() + 5, 36, 14), Qt.AlignCenter, f"{t}°")
         for p in range(0, 101, 25):
             y = self._to_px(T_MIN, p).y()
             g.setPen(QPen(grid, 1))
@@ -111,10 +114,29 @@ class CurveEditor(QWidget, ThemedWidget):
             x = self._to_px(self.temp, 0).x()
             g.setPen(QPen(QColor(pal.amber), 1, Qt.DashLine))
             g.drawLine(QPointF(x, a.top()), QPointF(x, a.bottom()))
+            tag = f"{self.temp:.0f} °C" + (f" → {self.target:.0f}%" if self.target is not None else "")
+            tw = g.fontMetrics().horizontalAdvance(tag) + 12
+            bx = min(max(a.left(), x - tw / 2), a.right() - tw)
+            g.setPen(Qt.NoPen)
+            g.setBrush(QColor(pal.amber))
+            g.drawRoundedRect(QRectF(bx, a.top() - 20, tw, 17), 8, 8)
+            g.setPen(QColor("#10131c"))
+            g.drawText(QRectF(bx, a.top() - 20, tw, 17), Qt.AlignCenter, tag)
             if self.target is not None:
                 g.setPen(Qt.NoPen)
                 g.setBrush(QColor(pal.amber))
                 g.drawEllipse(self._to_px(self.temp, self.target), 5, 5)
+        if self._drag is not None:
+            t, p = self.points[self._drag]
+            c = self._to_px(t, p)
+            tag = f"{t:.0f} °C → {p:.0f}%"
+            tw = g.fontMetrics().horizontalAdvance(tag) + 12
+            bx = min(max(a.left(), c.x() - tw / 2), a.right() - tw)
+            g.setPen(Qt.NoPen)
+            g.setBrush(QColor(pal.accent))
+            g.drawRoundedRect(QRectF(bx, max(a.top(), c.y() - 28), tw, 17), 8, 8)
+            g.setPen(QColor("#10131c"))
+            g.drawText(QRectF(bx, max(a.top(), c.y() - 28), tw, 17), Qt.AlignCenter, tag)
         g.end()
 
     def _hit(self, pos) -> int | None:
