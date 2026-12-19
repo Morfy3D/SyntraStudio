@@ -172,8 +172,9 @@ QLabel#value {{ color: {p.accent}; font-size: 13px; font-family: Consolas; }}
 QLabel#channel {{ color: {p.accent}; font-size: 14px; font-weight: 600; font-family: Consolas; }}
 QLabel#warn {{ color: {p.warn}; font-size: 12px; }}
 QLabel#error {{ color: {p.error}; font-size: 12px; }}
-QLabel#toast {{ background: {p.text}; color: {p.bg}; border-radius: 10px; padding: 10px 18px; font-size: 13px; }}
-QLabel#toast[kind="error"] {{ background: {p.error}; color: {"#1B0B0D" if p.dark else "#FFFFFF"}; }}
+QLabel#toast {{ background: {p.raised}; color: {p.text}; border: 1px solid {p.line}; border-left: 4px solid {p.accent}; border-radius: 12px; padding: 11px 20px 11px 16px; font-size: 13px; font-weight: 600; }}
+QLabel#toast[kind="error"] {{ border-left: 4px solid {p.error}; }}
+QLabel#toast[kind="ok"] {{ border-left: 4px solid {p.ok}; }}
 
 QPushButton {{ background: transparent; border: 1px solid transparent; color: {p.text}; border-radius: 12px; padding: 8px 18px; font-size: 13px; font-weight: 600; }}
 QPushButton:hover {{ border: 1px solid transparent; background: transparent; }}

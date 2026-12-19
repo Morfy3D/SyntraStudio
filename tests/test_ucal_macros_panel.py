@@ -1,5 +1,6 @@
 """Tela de macros do Ucal Pro: montar a sequência, vincular a uma tecla e gravar (teclado simulado)."""
 
+from syntra_studio.gui import dialogs  # noqa: E402
 import os
 import types
 
@@ -187,7 +188,7 @@ def test_fn_key_cannot_be_assigned_and_keys_have_portuguese_names(qapp, tmp_path
 
 
 def test_bind_and_write_flow_on_a_supported_keyboard(qapp, tmp_path, monkeypatch):
-    monkeypatch.setattr(QMessageBox, "warning", lambda *a, **k: QMessageBox.Yes)
+    monkeypatch.setattr(dialogs, "warning", lambda *a, **k: QMessageBox.Yes)
     legacy = [MacroDefinition("Copiar", "once", [MacroStep("key", 0xE0, False, 0, "Ctrl esquerdo"),
                                                   MacroStep("key", 0x06, False, 0, "C"),
                                                   MacroStep("key", 0x06, True, 20, "C"),
@@ -216,15 +217,15 @@ def test_bind_and_write_flow_on_a_supported_keyboard(qapp, tmp_path, monkeypatch
 
 
 def test_cancelled_confirmation_writes_nothing(qapp, tmp_path, monkeypatch):
-    monkeypatch.setattr(QMessageBox, "warning", lambda *a, **k: QMessageBox.No)
+    monkeypatch.setattr(dialogs, "warning", lambda *a, **k: QMessageBox.No)
     panel, device = _panel(tmp_path, monkeypatch, macros=[MacroDefinition("Um", "once", [MacroStep("key", 4, False, 0, "A")])])
     panel.write_button.click()
     assert device.blobs == [] and device.written == []
 
 
 def test_delete_is_blocked_while_bound_and_renumbers_the_others(qapp, tmp_path, monkeypatch):
-    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.Yes)
-    monkeypatch.setattr(QMessageBox, "warning", lambda *a, **k: QMessageBox.Yes)
+    monkeypatch.setattr(dialogs, "question", lambda *a, **k: QMessageBox.Yes)
+    monkeypatch.setattr(dialogs, "warning", lambda *a, **k: QMessageBox.Yes)
     step = [MacroStep("key", 4, False, 0, "A"), MacroStep("key", 4, True, 0, "A")]
     panel, device = _panel(tmp_path, monkeypatch, macros=[MacroDefinition(n, "once", list(step)) for n in "ABC"])
     # F5 -> macro C (índice 2) e F6 -> macro A (índice 0)

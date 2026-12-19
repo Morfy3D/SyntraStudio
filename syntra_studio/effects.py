@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import math
 import random
+import sys
 import threading
 import time
 from dataclasses import dataclass, field
@@ -167,6 +168,21 @@ class DeviceJob:
         if self.layers:
             return True
         return any((EFFECTS_BY_ID.get(j.effect) is None) or EFFECTS_BY_ID[j.effect].animated for j in jobs)
+
+
+def _fine_timer():
+    """Pede ao Windows temporizador de 1 ms enquanto o motor roda; devolve a função que desfaz o pedido."""
+    if sys.platform != "win32":
+        return lambda: None
+    try:
+        import ctypes
+
+        winmm = ctypes.windll.winmm
+        if winmm.timeBeginPeriod(1) != 0:
+            return lambda: None
+        return lambda: winmm.timeEndPeriod(1)
+    except Exception:  # pragma: no cover
+        return lambda: None
 
 
 class EffectEngine:
@@ -332,14 +348,23 @@ class EffectEngine:
     def _run(self) -> None:
         period = 1.0 / self.fps
         last_error = ""
-        while not self._stop.is_set():
-            start = time.monotonic()
-            try:
-                self.tick()
-                last_error = ""
-            except Exception as exc:  # um quadro com erro não pode parar a luz de todos até reabrir o app
-                if repr(exc) != last_error:  # 30 quadros/s: anota uma vez
-                    last_error = repr(exc)
-                    log.exception("falha no motor de efeitos")
-                self._stop.wait(1.0)
-            self._stop.wait(max(0.0, period - (time.monotonic() - start)))
+        timer = _fine_timer()  # no Windows o relógio padrão tem passo de 15,6 ms: 30 quadros/s saíam irregulares
+        try:
+            due = time.monotonic()
+            while not self._stop.is_set():
+                try:
+                    self.tick()
+                    last_error = ""
+                except Exception as exc:  # um quadro com erro não pode parar a luz de todos até reabrir o app
+                    if repr(exc) != last_error:  # 30 quadros/s: anota uma vez
+                        last_error = repr(exc)
+                        log.exception("falha no motor de efeitos")
+                    self._stop.wait(1.0)
+                # próximo quadro no horário certo (e não "período depois do fim deste"): sem acumular atraso
+                due += period
+                now = time.monotonic()
+                if due < now - period:  # ficou muito para trás (PC suspenso, quadro lento): recomeça sem rajada
+                    due = now
+                self._stop.wait(max(0.0, due - now))
+        finally:
+            timer()

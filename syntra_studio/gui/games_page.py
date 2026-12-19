@@ -528,19 +528,11 @@ class GameDetail(QWidget):
         self.dll_remove.setVisible(ok)
 
     def _dll_install(self) -> None:
-        from PySide6.QtWidgets import QMessageBox
-
         from .. import chroma_wrapper as cw
 
-        box = QMessageBox(self)
-        box.setIcon(QMessageBox.Information)
-        box.setWindowTitle("Luz do próprio jogo")
-        box.setText(f"Instalar no {self.info.name}?")
-        box.setInformativeText(cw.RISK)
-        ok_btn = box.addButton("Instalar", QMessageBox.AcceptRole)
-        box.addButton("Cancelar", QMessageBox.RejectRole)
-        box.exec()
-        if box.clickedButton() is not ok_btn:
+        from .dialogs import ask
+
+        if not ask(self, "Luz do próprio jogo", f"Instalar no {self.info.name}?\n\n{cw.RISK}", "Instalar"):
             return
         folder = cw.process_dir(self.info.processes)
         if folder is None:
@@ -1277,7 +1269,6 @@ class GamesPage(QWidget):
         start = self.expander.height() if keep_height else 0
         self.expander.setMaximumHeight(start)
         self.expander.set_content(detail)
-        self._relayout(force=True)
         self.expander.open()
 
     def close_detail(self) -> None:

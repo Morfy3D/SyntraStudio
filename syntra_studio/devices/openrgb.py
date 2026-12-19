@@ -13,6 +13,7 @@ from __future__ import annotations
 import ctypes
 import json
 import logging
+import time
 import os
 import struct
 import sys
@@ -415,6 +416,8 @@ class OpenRGBDevice(Device):
         self.client = client
         self.ctrl = ctrl
         self._direct = False
+        self._last: list | None = None   # último quadro enviado: quadro igual não vai de novo ao USB
+        self._last_at = 0.0
         self._hw_mode: tuple[int, ORGBMode] | None = None  # modo do OpenRGB ativo
         self._build_zones()
 
@@ -475,7 +478,12 @@ class OpenRGBDevice(Device):
             if not self._direct:
                 self.client.set_custom_mode(self.ctrl.index)
                 self._direct = True
+                self._last = None
+            now = time.monotonic()
+            if colors == self._last and now - self._last_at < 5.0:
+                return  # nada mudou (efeito parado, cor igual): poupa USB e CPU; reenvia a cada 5 s por garantia
             self.client.update_leds(self.ctrl.index, colors)
+            self._last, self._last_at = colors, now
 
     # -- modos do próprio dispositivo (via OpenRGB) ---------------------------
     def hardware_effects(self) -> list[HardwareEffect]:
@@ -519,6 +527,7 @@ class OpenRGBDevice(Device):
             per_led = True
         with self.lock:
             self._direct = False
+            self._last = None
             self._hw_mode = (idx, m)
             self.client.update_mode(self.ctrl.index, idx, m)
             if per_led:
@@ -552,6 +561,7 @@ class OpenRGBDevice(Device):
                     self.client.resize_zone(self.ctrl.index, zi, size)
             self.ctrl = self.client.controller(self.ctrl.index)
             self._direct = False
+            self._last = None
             self._build_zones()
 
     def close(self) -> None:

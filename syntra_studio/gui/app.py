@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (
     QSystemTrayIcon, QVBoxLayout, QWidget,
 )
 
+from . import dialogs
 from .. import __version__, autostart, perf
 from ..config import config_dir
 from ..devices.base import Device
@@ -498,6 +499,7 @@ class MainWindow(QMainWindow):
 
         self.updates = UpdateController(self, manager.config, manager.save, self.quit)
         self.updates.available.connect(self._update_found)
+        self.updates.failure.connect(lambda title, msg: self.toast(f"{title}. {msg}"[:160], "error"))
         self.apply_theme()
 
         self._preview = QTimer(self, interval=PREVIEW_MS)
@@ -511,6 +513,8 @@ class MainWindow(QMainWindow):
         self._save_timer.timeout.connect(self._save_config)
         self._release_timer = QTimer(self, singleShot=True, interval=5000)
         self._release_timer.timeout.connect(self.release_memory)
+        # depois da abertura (detecção, fotos, páginas) o Windows ainda guarda páginas que não voltam a ser usadas
+        QTimer.singleShot(25000, self._trim_after_start)
         # o Windows manda WM_DEVICECHANGE em rajadas: espera assentar antes de conferir o teclado
         self._hotplug_timer = QTimer(self, singleShot=True, interval=1500)
         self._hotplug_timer.timeout.connect(self.ucal_sync.recheck)
@@ -960,6 +964,10 @@ class MainWindow(QMainWindow):
     def showEvent(self, ev) -> None:  # noqa: N802
         super().showEvent(ev)
         self._schedule_release()
+
+    def _trim_after_start(self) -> None:
+        gc.collect()
+        trim_working_set()
 
     def release_memory(self) -> None:
         """Minimizado ou na bandeja: solta as capas (voltam do disco) e devolve ao Windows a memória parada."""
@@ -1980,7 +1988,7 @@ def main(argv: list[str] | None = None) -> int:
             server.close()
         return rc
     except Exception as exc:  # pragma: no cover
-        QMessageBox.critical(None, "Syntra Studio", str(exc))
+        dialogs.critical(None, "Syntra Studio", str(exc))
         return 1
 
 

@@ -5,17 +5,72 @@ from __future__ import annotations
 import threading
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import QObject, Qt, QTimer, Signal
+from PySide6.QtCore import QObject, QRectF, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QLinearGradient, QPainter
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
 from .. import optimizer
 from .boost_notice import summary
 from .home_page import Bar
 from .pages import _buttons, confirm, page_base, section
-from .widgets import ToggleSwitch, button, label
+from . import glass
+from .widgets import ThemedWidget, ToggleSwitch, button, label
 
 if TYPE_CHECKING:
     from .app import MainWindow
+
+
+class Sweep(QWidget, ThemedWidget):
+    """Faixa fina com um brilho que corre da esquerda para a direita enquanto algo é analisado.
+
+    Só existe (e só gasta CPU) enquanto ``running``; parada fica escondida e sem temporizador.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._pos = 0.0
+        self._timer = QTimer(self, interval=33)
+        self._timer.timeout.connect(self._tick)
+        self.setFixedHeight(4)
+        self.hide()
+
+    def run(self, on: bool) -> None:
+        if on:
+            self.show()
+            self._timer.start()
+        else:
+            self._timer.stop()
+            self.hide()
+
+    def _tick(self) -> None:
+        self._pos = (self._pos + 0.018) % 1.35
+        self.update()
+
+    def paintEvent(self, _ev) -> None:  # noqa: N802
+        g = QPainter(self)
+        g.setRenderHint(QPainter.Antialiasing)
+        r = QRectF(self.rect())
+        g.setPen(Qt.NoPen)
+        g.setBrush(glass.alpha("#8C9BFF", .16))
+        g.drawRoundedRect(r, 2, 2)
+        w = r.width() * .35
+        x = r.left() + (r.width() + w) * (self._pos / 1.35) - w
+        grad = QLinearGradient(x, 0, x + w, 0)
+        p = self.palette_
+        a, b = QColor(p.accent if p.flat else "#4C6BFF"), QColor(p.amber if p.flat else "#B04BFF")
+        for c in (a, b):
+            c.setAlpha(0)
+        grad.setColorAt(0, a)
+        a2, b2 = QColor(a), QColor(b)
+        a2.setAlpha(255)
+        b2.setAlpha(255)
+        grad.setColorAt(.4, a2)
+        grad.setColorAt(.7, b2)
+        grad.setColorAt(1, b)
+        g.setClipRect(r)
+        g.setBrush(grad)
+        g.drawRoundedRect(QRectF(x, r.top(), w, r.height()), 2, 2)
+        g.end()
 
 
 class _Jobs(QObject):
@@ -31,6 +86,7 @@ class OptimizePage(QWidget):
         super().__init__()
         self.win = win
         self.setObjectName("optimizePage")
+        self._clean_text = ""
         self._jobs = _Jobs(self)
         self._jobs.scanned.connect(self._scanned)
         self._jobs.cleaned.connect(self._cleaned)
@@ -71,6 +127,8 @@ class OptimizePage(QWidget):
         self.ram_result = label("", "small", wrap=True)
         rl.addWidget(self.ram_text)
         rl.addWidget(self.ram_bar)
+        self.ram_sweep = Sweep()
+        rl.addWidget(self.ram_sweep)
         rl.addLayout(_buttons(self.ram_btn))
         rl.addWidget(self.ram_result)
         lay.addWidget(rsec)
@@ -103,6 +161,8 @@ class OptimizePage(QWidget):
             row.addWidget(sw, 0, Qt.AlignVCenter)
             cl.addLayout(row)
         self.total = label("", "small", wrap=True)
+        self.clean_sweep = Sweep()
+        cl.addWidget(self.clean_sweep)
         cl.addWidget(self.total)
         self.scan_btn = button("Analisar")
         self.scan_btn.clicked.connect(self._scan)
@@ -204,6 +264,9 @@ class OptimizePage(QWidget):
     def _busy_ui(self, busy: bool) -> None:
         for b in (self.now, self.ram_btn, self.scan_btn, self.clean_btn):
             b.setEnabled(not busy)
+        if not busy:
+            self.ram_sweep.run(False)
+            self.clean_sweep.run(False)
 
     def _optimize_now(self) -> None:
         if self._busy:
@@ -221,6 +284,7 @@ class OptimizePage(QWidget):
         if self._busy:
             return
         self.ram_result.setText("Liberando…")
+        self.ram_sweep.run(True)
         self._run(lambda: optimizer.free_ram(self.win.boost.playing()), self._jobs.ram)
 
     def _ram_done(self, rep) -> None:
@@ -230,7 +294,7 @@ class OptimizePage(QWidget):
         self.ram_result.setText(f"{optimizer.format_bytes(rep.freed)} liberados de {rep.processes} programas{extra}."
                                 if rep.freed or rep.processes else "Não foi possível liberar memória agora.")
         self._update_ram()
-        self.win.toast(f"RAM liberada: {optimizer.format_bytes(rep.freed)}")
+        self.win.toast(f"RAM liberada: {optimizer.format_bytes(rep.freed)}", "ok")
 
     def _selected(self) -> list[str]:
         return [cid for cid, sw in self.cats.items() if sw.isChecked()]
@@ -242,6 +306,7 @@ class OptimizePage(QWidget):
         for lbl in self.sizes.values():
             lbl.setText("…")
         self.total.setText("Analisando…")
+        self.clean_sweep.run(True)
         self._run(lambda: optimizer.scan(chosen), self._jobs.scanned)
 
     def _scanned(self, rep) -> None:
@@ -251,8 +316,14 @@ class OptimizePage(QWidget):
             item = rep.items.get(cid)
             lbl.setText(optimizer.format_bytes(item.bytes) if item else "")
         picked = sum(rep.items[c].bytes for c in self._selected() if c in rep.items)
-        self.total.setText(f"Dá para liberar {optimizer.format_bytes(picked)} com o que está marcado "
-                           f"({optimizer.format_bytes(rep.bytes)} no total).")
+        left = (f"Restam {optimizer.format_bytes(picked)} em uso por outros programas (feche-os e limpe de novo)."
+                if picked else "Tudo limpo nos itens marcados.")
+        if self._clean_text:
+            self.total.setText(f"{self._clean_text} {left}")
+            self._clean_text = ""
+        else:
+            self.total.setText(f"Dá para liberar {optimizer.format_bytes(picked)} com o que está marcado "
+                               f"({optimizer.format_bytes(rep.bytes)} no total).")
 
     def _clean(self) -> None:
         if self._busy:
@@ -266,6 +337,7 @@ class OptimizePage(QWidget):
                        f"Vai apagar: {names}.\n\nIsso não pode ser desfeito. Arquivos em uso são ignorados.", "Limpar"):
             return
         self.total.setText("Limpando…")
+        self.clean_sweep.run(True)
         self._run(lambda: optimizer.clean(chosen), self._jobs.cleaned)
 
     def _cleaned(self, rep) -> None:
@@ -274,11 +346,16 @@ class OptimizePage(QWidget):
         skipped = sum(i.errors for i in rep.items.values())
         text = f"{optimizer.format_bytes(rep.bytes)} liberados ({rep.files} arquivos)."
         if skipped:
-            text += f" {skipped} estavam em uso e foram mantidos."
+            text += f" {skipped} arquivos estão em uso por outros programas e foram mantidos."
         self.total.setText(text)
+        self._clean_text = text
         for cid in rep.items:
-            self.sizes[cid].setText("0 B")
-        self.win.toast(f"Limpeza concluída: {optimizer.format_bytes(rep.bytes)}")
+            self.sizes[cid].setText("…")
+        self.win.toast(f"Limpeza concluída: {optimizer.format_bytes(rep.bytes)} liberados", "ok")
+        self._rescan()  # mostra o que realmente sobrou (arquivo em uso, lixeira que o Windows não esvaziou)
+
+    def _rescan(self) -> None:
+        self._run(lambda: optimizer.scan(list(optimizer.CATEGORY_IDS)), self._jobs.scanned)
 
     # -- teclas de aderência --------------------------------------------------------
     def _sync_hotkeys(self) -> None:

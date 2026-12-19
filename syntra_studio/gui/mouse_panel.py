@@ -14,6 +14,7 @@ from PySide6.QtGui import QColor, QGuiApplication
 from PySide6.QtWidgets import (QColorDialog, QComboBox, QFileDialog, QGridLayout, QHBoxLayout, QInputDialog, QListWidget,
                                QMessageBox, QPlainTextEdit, QSlider, QSpinBox, QVBoxLayout, QWidget)
 
+from . import dialogs
 from .. import config, mouse_hid, mouse_mem, mouse_model as mm
 from .effect_tiles import SWATCHES, EffectTiles, HueStrip, Swatch
 from .pages import section
@@ -729,7 +730,7 @@ class MousePanel(QWidget):
         ops, problem = mouse_mem.plan_dpi(base, stages)
         if problem or not ops:
             return
-        ask = QMessageBox.question(
+        ask = dialogs.question(
             self, "Gravar DPI no mouse",
             "O Syntra vai gravar na memória do mouse:\n\n" + "\n".join("• " + o.label for o in ops)
             + "\n\nEle grava bloco a bloco, relê o mouse para conferir e guarda uma cópia do que o mouse tinha antes "
@@ -756,7 +757,7 @@ class MousePanel(QWidget):
         ops = mouse_mem.plan_restore(base, backup)
         if not ops:
             return
-        ask = QMessageBox.question(self, "Restaurar o mouse",
+        ask = dialogs.question(self, "Restaurar o mouse",
                                    "Devolver ao mouse o DPI que ele tinha na primeira leitura desta sessão?\n\n"
                                    + "\n".join("• " + o.label for o in ops))
         if ask != QMessageBox.Yes:
@@ -793,7 +794,7 @@ class MousePanel(QWidget):
         self._diag_start("Perguntando a bateria…", work)
 
     def _diag_read(self) -> None:
-        ask = QMessageBox.question(
+        ask = dialogs.question(
             self, "Ler memória do mouse",
             "O Syntra vai enviar ao mouse só comandos de LEITURA da memória (nada é gravado) e mostrar o que ele responder. "
             "O DPI da tela passa a ser o que o mouse guarda (alterações de DPI ainda não gravadas, nesta tela, são trocadas).\n\n"

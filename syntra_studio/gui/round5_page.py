@@ -33,6 +33,7 @@ from PySide6.QtWidgets import (
     QLineEdit, QColorDialog, QVBoxLayout, QWidget,
 )
 
+from . import dialogs
 from .. import config as config_module
 from .. import overlay as overlay_module
 from .. import round5_model as model
@@ -1264,7 +1265,7 @@ class Round5Page(QWidget):
 
         paths = [p for p in self._library() if model.media_kind(p) in kinds and Path(p).is_file()]
         if not paths:
-            QMessageBox.information(self, title, "A Biblioteca não tem mídias desse tipo. Adicione na aba Biblioteca.")
+            dialogs.information(self, title, "A Biblioteca não tem mídias desse tipo. Adicione na aba Biblioteca.")
             return None
         dialog = _PickDialog(self, paths)
         dialog.setWindowTitle(title)
@@ -1697,7 +1698,7 @@ class Round5Page(QWidget):
         theme = model.get_theme(cfg, self._selected_theme_id())
         if theme is None:
             return
-        answer = QMessageBox.question(self, "Excluir perfil", f"Excluir o perfil \"{theme['name']}\"?")
+        answer = dialogs.question(self, "Excluir perfil", f"Excluir o perfil \"{theme['name']}\"?")
         if answer != QMessageBox.Yes:
             return
         model.delete_theme(cfg, theme["id"])
@@ -1938,7 +1939,7 @@ class Round5Page(QWidget):
             try:
                 shutil.copy2(source, target)
             except OSError as exc:
-                QMessageBox.warning(self, "Importação de mídia", f"Não foi possível copiar {source.name}:\n{exc}")
+                dialogs.warning(self, "Importação de mídia", f"Não foi possível copiar {source.name}:\n{exc}")
                 continue
             library.append(str(target))
             imported = str(target)
@@ -2018,11 +2019,11 @@ class Round5Page(QWidget):
 
     def _send_selected(self) -> None:
         if not self._selected_path or not self._selected_path.is_file():
-            QMessageBox.information(self, "ROUND5", "Selecione uma imagem, GIF ou vídeo na Biblioteca.")
+            dialogs.information(self, "ROUND5", "Selecione uma imagem, GIF ou vídeo na Biblioteca.")
             return
         status = self.win.round5.status()
         if not status.detected:
-            QMessageBox.warning(self, "ROUND5", "O controlador ainda não foi identificado.")
+            dialogs.warning(self, "ROUND5", "O controlador ainda não foi identificado.")
             return
 
         if self._sending:

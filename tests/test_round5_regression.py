@@ -3,6 +3,7 @@
 Os testes usam um serviço de LCD falso (sem hardware). O que depende do LCD físico (cores reais, 30 FPS contínuos,
 reconexão USB) fica fora e está listado no relatório de testes como bloqueado.
 """
+from syntra_studio.gui import dialogs  # noqa: E402
 import os
 import time
 
@@ -280,7 +281,7 @@ def test_video_that_disappeared_from_disk_is_reported_and_not_sent(env, qapp, tm
 
     win, page = env
     shown = []
-    monkeypatch.setattr(QMessageBox, "information", lambda *a, **k: shown.append(a[2]))
+    monkeypatch.setattr(dialogs, "information", lambda *a, **k: shown.append(a[2]))
     ghost = tmp_path / "apagado.mp4"                                # está na biblioteca, mas não existe mais
     win.manager.config.round5["media"] = [str(ghost)]
     page.refresh()

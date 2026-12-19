@@ -7,11 +7,45 @@ import threading
 import webbrowser
 
 from PySide6.QtCore import QObject, Qt, Signal
-from PySide6.QtWidgets import QMessageBox, QProgressDialog, QWidget
+from PySide6.QtWidgets import QDialog, QVBoxLayout, QWidget
 
 from .. import updater
+from .home_page import Bar
+from .widgets import label
 
 log = logging.getLogger(__name__)
+
+
+class _DownloadDialog(QDialog):
+    """Janela de progresso no visual do app (barra em degradê, sem botão: o download é curto)."""
+
+    def __init__(self, parent: QWidget) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Syntra Studio")
+        self.setWindowFlag(Qt.WindowContextHelpButtonHint, False)
+        self.setWindowFlag(Qt.WindowCloseButtonHint, False)
+        self.setModal(True)
+        self.setMinimumWidth(380)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(24, 22, 24, 22)
+        lay.setSpacing(10)
+        self.title = label("Baixando atualização", "h2")
+        self.note = label("0%", "muted", wrap=True)
+        self.bar = Bar()
+        for w in (self.title, self.note, self.bar):
+            lay.addWidget(w)
+        theme = getattr(parent, "theme_widget", None)
+        if theme:
+            theme(self.bar)
+
+    def set_percent(self, pct: int) -> None:
+        self.bar.set_share(pct / 100)
+        self.note.setText(f"{pct}%")
+
+    def installing(self) -> None:
+        self.title.setText("Instalando")
+        self.note.setText("O Syntra Studio vai reabrir sozinho.")
+        self.bar.set_share(1.0)
 
 
 class UpdateController(QObject):
@@ -20,6 +54,7 @@ class UpdateController(QObject):
     _progress = Signal(int, int)
     _downloaded = Signal(object)       # Path
     _download_failed = Signal(str)
+    failure = Signal(str, str)         # título, detalhe (a janela mostra como aviso)
     available = Signal(object, bool)   # Release | None, pedido pelo usuário (não silencioso)
 
     def __init__(self, parent: QWidget, config, save_config, quit_app) -> None:
@@ -30,7 +65,7 @@ class UpdateController(QObject):
         self.quit_app = quit_app
         self._busy = False
         self.release = None  # atualização encontrada (aparece no sino)
-        self._dialog: QProgressDialog | None = None
+        self._dialog: _DownloadDialog | None = None
         self._found.connect(self._on_found)
         self._failed.connect(self._on_failed)
         self._progress.connect(self._on_progress)
@@ -58,7 +93,7 @@ class UpdateController(QObject):
     def _on_failed(self, msg: str, silent: bool) -> None:
         self._busy = False
         if not silent:
-            QMessageBox.warning(self.parent_widget, "Atualizações", f"Não foi possível verificar atualizações.\n\n{msg}")
+            self.failure.emit("Não foi possível verificar atualizações", msg)
 
     def _on_found(self, release, silent: bool) -> None:
         """A janela mostra o resultado no sino; aqui só guardamos e avisamos."""
@@ -86,11 +121,7 @@ class UpdateController(QObject):
     # -- download e instalação ----------------------------------------------
     def _start_download(self, release) -> None:
         self._busy = True
-        dlg = QProgressDialog("Baixando atualização…", "Cancelar", 0, 100, self.parent_widget)
-        dlg.setWindowTitle("Syntra Studio")
-        dlg.setWindowModality(Qt.WindowModal)
-        dlg.setAutoClose(False)
-        dlg.setCancelButton(None)  # o download é curto; cancelar no meio deixaria lixo
+        dlg = _DownloadDialog(self.parent_widget)
         dlg.show()
         self._dialog = dlg
 
@@ -106,24 +137,23 @@ class UpdateController(QObject):
 
     def _on_progress(self, done: int, total: int) -> None:
         if self._dialog and total:
-            self._dialog.setValue(min(100, done * 100 // total))
+            self._dialog.set_percent(min(100, done * 100 // total))
 
     def _on_download_failed(self, msg: str) -> None:
         self._busy = False
         if self._dialog:
             self._dialog.close()
-        QMessageBox.warning(self.parent_widget, "Atualização", f"Falha ao baixar a atualização.\n\n{msg}")
+        self.failure.emit("Falha ao baixar a atualização", msg)
 
     def _on_downloaded(self, path) -> None:
         if self._dialog:
-            self._dialog.setLabelText("Instalando… o Syntra Studio vai reabrir sozinho.")
-            self._dialog.setValue(100)
+            self._dialog.installing()
         try:
             updater.launch_installer(path)
         except Exception as exc:
             self._busy = False
             if self._dialog:
                 self._dialog.close()
-            QMessageBox.warning(self.parent_widget, "Atualização", f"Não foi possível iniciar o instalador.\n\n{exc}")
+            self.failure.emit("Não foi possível iniciar o instalador", str(exc))
             return
         self.quit_app()

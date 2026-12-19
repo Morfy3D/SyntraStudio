@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
     QComboBox, QFrame, QHBoxLayout, QLineEdit, QMessageBox, QPushButton, QSizePolicy, QVBoxLayout, QWidget,
 )
 
+from . import dialogs
 from ..devices.ucal import default_mapping
 from ..ucal_macros import (
     EVENT_SIZE, MAX_BLOB_BYTES, MAX_DELAY_MS, MAX_MACROS, MAX_NAME_CHARS, PROVEN_REPEATS, MacroDefinition, MacroStep,
@@ -554,7 +555,7 @@ class UcalMacroPanel:
                             self._say("A camada tem um modo de repetição desconhecido; exclusão bloqueada.", "error")
                             return
                         renumber.setdefault(layer, {})[slot] = (macro_index - 1, mode)
-        answer = QMessageBox.question(
+        answer = dialogs.question(
             self.box, "Excluir macro",
             f"Excluir '{macro.name}' do rascunho local? O teclado só recebe a nova lista depois de gravar.",
             QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
@@ -853,7 +854,7 @@ class UcalMacroPanel:
         except Exception as exc:
             self._say(f"Revise os macros antes de gravar: {exc}", "error")
             return
-        answer = QMessageBox.warning(
+        answer = dialogs.warning(
             self.box,
             "Gravar macros no Ucal Pro",
             "O teclado não permite ler os macros de volta. O Syntra guarda uma cópia local e um backup das "

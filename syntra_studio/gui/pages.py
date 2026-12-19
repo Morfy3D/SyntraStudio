@@ -126,15 +126,8 @@ def page_base(title_widget: QWidget, subtitle: str | QWidget = "", actions: list
 
 
 def confirm(parent: QWidget, title: str, text: str, ok: str) -> bool:
-    box = QMessageBox(parent)
-    box.setWindowTitle(title)
-    box.setText(text)
-    box.setIcon(QMessageBox.Question)
-    yes = box.addButton(ok, QMessageBox.AcceptRole)
-    cancel = box.addButton("Cancelar", QMessageBox.RejectRole)
-    box.setDefaultButton(cancel)
-    box.exec()
-    return box.clickedButton() is yes
+    from .dialogs import ask
+    return ask(parent, title, text, ok)
 
 
 class NameDialog(QDialog):

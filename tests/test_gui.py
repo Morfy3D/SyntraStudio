@@ -1,5 +1,6 @@
 """Testes da interface Syntra Studio: armazenamento, limitação de envio e a janela."""
 
+from syntra_studio.gui import dialogs  # noqa: E402
 import json
 import os
 
@@ -1391,10 +1392,10 @@ def test_mouse_diagnostic_is_read_only_and_asks_before_reading(qapp, window, mon
     wait()
     assert "FF02" in panel.diag_out.toPlainText().upper() and "achado." in panel.diag_out.toPlainText()
     assert calls["read"] == 0                                   # listar não lê nem envia nada
-    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.No)
+    monkeypatch.setattr(dialogs, "question", lambda *a, **k: QMessageBox.No)
     panel.diag_read.click()
     assert calls["read"] == 0                                   # sem confirmação, nada é enviado
-    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.Yes)
+    monkeypatch.setattr(dialogs, "question", lambda *a, **k: QMessageBox.Yes)
     panel.diag_read.click()
     wait()
     assert calls["read"] == 1 and "00 01 02 03" in panel.diag_out.toPlainText()
@@ -1478,7 +1479,7 @@ def test_mouse_dpi_read_adopts_the_mouse_then_writes_checks_and_restores(qapp, w
     monkeypatch.setattr(mouse_hid, "read_battery", lambda **_k: (mouse_hid.query_battery(fake, 20), "ok"))
     monkeypatch.setattr(mouse_hid, "write_and_verify",
                         lambda plan, **k: real_write(plan, open_transport=lambda s, r: fake, collections=lambda: cols, timeout_ms=20))
-    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.Yes)
+    monkeypatch.setattr(dialogs, "question", lambda *a, **k: QMessageBox.Yes)
 
     def wait():
         for _ in range(300):
@@ -1837,7 +1838,7 @@ def test_k619_read_button_asks_first_and_saves_the_dump(qapp, window, monkeypatc
     calls = []
     monkeypatch.setattr(k619_hid, "read_keyboard", lambda: calls.append(1) or k619_hid.Dump(note="sem teclado"))
 
-    monkeypatch.setattr(QMessageBox, "question", staticmethod(lambda *a, **k: QMessageBox.No))
+    monkeypatch.setattr(dialogs, "question", staticmethod(lambda *a, **k: QMessageBox.No))
     reader.start()
     assert calls == [] and not reader.busy                      # sem confirmação, nada acontece
 
@@ -1848,7 +1849,7 @@ def test_k619_read_button_asks_first_and_saves_the_dump(qapp, window, monkeypatc
     monkeypatch.setattr(reader, "_done", lambda text: (where.append(QThread.currentThread() is qapp.thread()), orig(text)))
     reader._bridge.done.disconnect()
     reader._bridge.done.connect(reader._done)
-    monkeypatch.setattr(QMessageBox, "question", staticmethod(lambda *a, **k: QMessageBox.Yes))
+    monkeypatch.setattr(dialogs, "question", staticmethod(lambda *a, **k: QMessageBox.Yes))
     reader.start()
     assert _wait(qapp, lambda: not reader.busy)
     assert where == [True]                                       # o resultado chega na thread da interface
@@ -1932,7 +1933,7 @@ def test_k619_light_only_the_store_button_writes_and_only_after_confirming(qapp,
         page._set("brightness", 0.3)
         page._set("speed", 0.8)
     assert not called
-    monkeypatch.setattr(QMessageBox, "question", staticmethod(lambda *a, **k: QMessageBox.No))
+    monkeypatch.setattr(dialogs, "question", staticmethod(lambda *a, **k: QMessageBox.No))
     page._set_mode(21)
     assert page.store_btn.isEnabled()            # o Personalizado também grava, mas só pelo botão e depois de confirmar
     page.store()
@@ -1951,7 +1952,7 @@ def test_k619_light_store_read_and_restore_flow(qapp, window, tmp_path, monkeypa
     from syntra_studio import k619_hid, k619_proto as kp
 
     page, km = _k619_light(qapp, window, tmp_path, monkeypatch)
-    monkeypatch.setattr(QMessageBox, "question", staticmethod(lambda *a, **k: QMessageBox.Yes))
+    monkeypatch.setattr(dialogs, "question", staticmethod(lambda *a, **k: QMessageBox.Yes))
     dump = (Path(__file__).parent / "fixtures" / "k619-leitura-real.txt").read_text(encoding="utf-8")
     original = kp.data_of(kp.parse_dump(dump, "C6"))
     seen = []

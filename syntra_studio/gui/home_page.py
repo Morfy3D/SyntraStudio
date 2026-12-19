@@ -5,8 +5,8 @@ from __future__ import annotations
 from collections import deque
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import QPointF, QRectF, QSize, Qt
-from PySide6.QtGui import QBrush, QColor, QFont, QLinearGradient, QPainter, QPainterPath, QPen
+from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer
+from PySide6.QtGui import QBrush, QColor, QFont, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import QAbstractButton, QFrame, QGridLayout, QHBoxLayout, QSizePolicy, QVBoxLayout, QWidget
 
 from .. import fans as fan_model
@@ -86,11 +86,26 @@ class Ring(QWidget, ThemedWidget):
         self.color = color
         self.load: float | None = None
         self.temp: float | None = None
+        self._shown = 0.0   # valor desenhado: desliza até ``load`` (o texto já mostra o valor novo)
+        self._glide = QTimer(self, interval=33)
+        self._glide.timeout.connect(self._step)
         self.setFixedSize(138, 164)
+
+    def _step(self) -> None:
+        goal = self.load or 0.0
+        self._shown += (goal - self._shown) * 0.28
+        if abs(goal - self._shown) < 0.2 or not self.isVisible():
+            self._shown = goal
+            self._glide.stop()
+        self.update()
 
     def set_values(self, load: float | None, temp: float | None) -> None:
         if (load, temp) != (self.load, self.temp):
             self.load, self.temp = load, temp
+            if self.isVisible() and abs((load or 0.0) - self._shown) > 0.5:
+                self._glide.start()
+            else:
+                self._shown = load or 0.0
             self.setAccessibleName(f"{self.name}: uso {self._pct()}, temperatura {self._temp()}")
             self.update()
 
@@ -109,8 +124,8 @@ class Ring(QWidget, ThemedWidget):
         g.setBrush(glass.alpha(color, .06))
         g.setPen(QPen(glass.alpha("#8C9BFF", .22), 8))
         g.drawEllipse(r)
-        if self.load:
-            span = -round(360 * 16 * min(100.0, self.load) / 100)
+        if self._shown > 0.2:
+            span = -round(360 * 16 * min(100.0, self._shown) / 100)
             g.setPen(QPen(QColor(color), 8, Qt.SolidLine, Qt.RoundCap))
             g.drawArc(r, 225 * 16, span)
         g.setPen(QColor(p.text))
@@ -134,11 +149,25 @@ class Bar(QWidget, ThemedWidget):
     def __init__(self) -> None:
         super().__init__()
         self.share = 0.0
+        self._shown = 0.0
+        self._glide = QTimer(self, interval=33)
+        self._glide.timeout.connect(self._step)
         self.setFixedHeight(12)
+
+    def _step(self) -> None:
+        self._shown += (self.share - self._shown) * 0.28
+        if abs(self.share - self._shown) < .004 or not self.isVisible():
+            self._shown = self.share
+            self._glide.stop()
+        self.update()
 
     def set_share(self, share: float) -> None:
         if abs(share - self.share) > .002:
             self.share = share
+            if self.isVisible():
+                self._glide.start()
+            else:
+                self._shown = share
             self.update()
 
     def paintEvent(self, _ev) -> None:  # noqa: N802
@@ -148,13 +177,13 @@ class Bar(QWidget, ThemedWidget):
         g.setPen(Qt.NoPen)
         g.setBrush(glass.alpha("#8C9BFF", .2))
         g.drawRoundedRect(r, 5, 5)
-        if self.share > 0:
+        if self._shown > 0:
             grad = QLinearGradient(r.topLeft(), r.topRight())
             p = self.palette_
             grad.setColorAt(0, QColor(p.accent if p.flat else "#4C6BFF"))
             grad.setColorAt(1, QColor(p.amber if p.flat else "#B04BFF"))
             g.setBrush(grad)
-            g.drawRoundedRect(QRectF(r.left(), r.top(), max(10.0, r.width() * min(1.0, self.share)), r.height()), 5, 5)
+            g.drawRoundedRect(QRectF(r.left(), r.top(), max(10.0, r.width() * min(1.0, self._shown)), r.height()), 5, 5)
         g.end()
 
 
@@ -286,6 +315,8 @@ class CoverView(QWidget, ThemedWidget):
         super().__init__()
         self.covers = covers
         self.gid = ""
+        self._pix = None   # capa já recortada e reduzida ao tamanho da caixa (reescalar a cada quadro piscava)
+        self._pix_key = None
         self.setFixedSize(width, height)
         covers.loaded.connect(self._loaded)
 
@@ -298,11 +329,22 @@ class CoverView(QWidget, ThemedWidget):
             self.gid = gid
             self.update()
 
+    def _cover_pix(self, img, r: QRectF):
+        dpr = self.devicePixelRatioF()
+        w, h = round(r.width() * dpr), round(r.height() * dpr)
+        key = (img.cacheKey(), w, h)
+        if key != self._pix_key:
+            scaled = img.scaled(w, h, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
+            y = round((scaled.height() - h) * .35)  # recorte central, um pouco mais para o alto
+            pix = QPixmap.fromImage(scaled.copy((scaled.width() - w) // 2, y, w, h))
+            pix.setDevicePixelRatio(dpr)
+            self._pix, self._pix_key = pix, key
+        return self._pix
+
     def paintEvent(self, _ev) -> None:  # noqa: N802
         p = self.palette_
         g = QPainter(self)
         g.setRenderHint(QPainter.Antialiasing)
-        g.setRenderHint(QPainter.SmoothPixmapTransform)
         r = QRectF(self.rect()).adjusted(1, 1, -1, -1)
         clip = QPainterPath()
         clip.addRoundedRect(r, 12, 12)
@@ -313,14 +355,7 @@ class CoverView(QWidget, ThemedWidget):
             g.fillRect(r, glass.alpha("#6A5CC8", .3))
             g.drawPixmap(QPointF(r.center().x() - 20, r.center().y() - 20), icon_pixmap("pad", p.muted, 40))
         else:
-            # recorte central na proporção do espaço
-            ratio = r.width() / r.height()
-            w, h = img.width(), img.height()
-            if w / h > ratio:
-                sw, sh = h * ratio, h
-            else:
-                sw, sh = w, w / ratio
-            g.drawImage(r, img, QRectF((w - sw) / 2, (h - sh) * .35, sw, sh))
+            g.drawPixmap(r.toRect().topLeft(), self._cover_pix(img, r))
         g.restore()
         g.setPen(QPen(glass.alpha("#8C9BFF", .35), 1))
         g.setBrush(Qt.NoBrush)

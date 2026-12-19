@@ -16,6 +16,7 @@ from PySide6.QtCore import QObject, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QLinearGradient, QPainter, QPen
 from PySide6.QtWidgets import QBoxLayout, QHBoxLayout, QMessageBox, QSlider, QVBoxLayout, QWidget
 
+from . import dialogs
 from .. import config, k619_hid, k619_proto
 from .. import k619_model as km
 from ..color import RGB
@@ -478,7 +479,7 @@ class K619Light(QWidget):
             what.append(f"velocidade {look.speed} de {k619_proto.SPEED_LEVELS}")
         if d.mode in k619_proto.MODE_OPTS and k619_proto.MODE_OPTS[d.mode].color:
             what.append("colorido" if look.color == k619_proto.MULTI else f"cor {d.color}")
-        ask = QMessageBox.question(
+        ask = dialogs.question(
             self, "Gravar no teclado",
             "O Syntra vai ler o perfil de luz do K619, guardar um backup e gravar: " + ", ".join(what) + ".\n"
             "Depois relê a memória do teclado para conferir. Nada além da luz é alterado (teclas e macros ficam como estão)."
@@ -496,7 +497,7 @@ class K619Light(QWidget):
         d = self.draft
         colors = km.custom_colors(d)
         skipped = km.skipped_keys(d)
-        ask = QMessageBox.question(
+        ask = dialogs.question(
             self, "Gravar no teclado",
             f"O Syntra vai gravar no K619 a imagem pintada ({len(colors)} teclas com cor) e passar o teclado para o modo "
             "Personalizado, depois de guardar um backup do perfil de luz.\n"
@@ -520,7 +521,7 @@ class K619Light(QWidget):
     def restore(self) -> None:
         if self.busy or self.restore_data is None:
             return
-        ask = QMessageBox.question(self, "Voltar ao que estava",
+        ask = dialogs.question(self, "Voltar ao que estava",
                                    "Devolver ao teclado o perfil de luz que ele tinha antes da primeira gravação desta sessão?")
         if ask != QMessageBox.Yes:
             return

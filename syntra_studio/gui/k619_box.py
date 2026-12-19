@@ -11,6 +11,7 @@ import time
 from PySide6.QtCore import QObject, Signal
 from PySide6.QtWidgets import QHBoxLayout, QMessageBox, QPlainTextEdit
 
+from . import dialogs
 from .. import config, k619_hid
 from .pages import section
 from .widgets import button, label
@@ -54,7 +55,7 @@ class K619Reader(QObject):
     def start(self) -> None:
         if self.busy:
             return
-        ask = QMessageBox.question(
+        ask = dialogs.question(
             self.box, "Ler do teclado",
             "O Syntra vai listar as interfaces USB do Redragon Horus K619 e ler dois blocos de configuração dele (só leitura, "
             "como o software oficial faz ao abrir). Nada será gravado no teclado.\n\nContinuar?")

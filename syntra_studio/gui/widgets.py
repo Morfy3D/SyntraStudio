@@ -1014,7 +1014,8 @@ class Toast(QLabel):
         self.setProperty("kind", kind)
         repolish(self)
         self.setText(text)
-        self.setMaximumWidth(min(560, self.parentWidget().width() - 48))
+        limit = min(560, self.parentWidget().width() - 48)
+        self.setFixedWidth(max(120, min(limit, self.fontMetrics().horizontalAdvance(text) + 64)))  # uma linha, se couber
         self.adjustSize()
         self.place()
         self.raise_()
